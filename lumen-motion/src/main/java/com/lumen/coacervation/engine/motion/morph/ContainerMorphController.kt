@@ -15,6 +15,11 @@ import android.widget.TextView
 import androidx.annotation.MainThread
 import androidx.core.view.doOnPreDraw
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
+import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
+import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
+import java.lang.ref.WeakReference
 import com.lumen.coacervation.engine.motion.InterruptibleMotionContinuation
 import com.lumen.coacervation.engine.motion.InterruptibleMotionPhase as MotionState
 import com.lumen.coacervation.engine.motion.InterruptibleMotionPolicy
@@ -126,6 +131,8 @@ public class ContainerMorphController @JvmOverloads constructor(
     private enum class BackTarget { NONE, FINISH_ACTIVITY, INTERNAL, BLOCKED }
 
     private val registry = ContainerMorphOriginRegistry.of(destination)
+    private val recoilTarget = WeakReference(registry.recoilTarget())
+    private val recoilMomentum = ReturnRecoilMomentum()
     private val density get() = activity.resources.displayMetrics.density
     private var motionGeometry: ContainerMorphGeometry? = null
     private var motionAnimator: ValueAnimator? = null
@@ -250,6 +257,7 @@ public class ContainerMorphController @JvmOverloads constructor(
         predictiveMotionActive = true
         motionState = MotionState.PREDICTIVE_BACK
         motionSession.reset(gestureStartExpansion, SystemClock.uptimeMillis())
+        resetRecoilMomentum(gestureStartExpansion)
     }
 
     /** 预测式返回进度 0..1。 */
@@ -349,6 +357,7 @@ public class ContainerMorphController @JvmOverloads constructor(
         if (!interactiveCommit) prepareExitMotion(ContainerMorphContentTiming.TIMED)
         motionState = MotionState.CLOSING
         val currentExpansion = host.expansion
+        if (!interactiveCommit) resetRecoilMomentum(currentExpansion)
         if (!ValueAnimator.areAnimatorsEnabled() || currentExpansion <= 0.001f) {
             applyMotionExpansion(0f)
             finishAfterMotion()
@@ -397,7 +406,8 @@ public class ContainerMorphController @JvmOverloads constructor(
         animator.interpolator = if (continuation != null) LinearInterpolator() else interpolator
         animator.addUpdateListener { valueAnimator ->
             if (motionSession.owns(token) && motionAnimator === animator) {
-                applyMotionExpansion(continuation?.value(valueAnimator.animatedFraction)
+                applyMotionExpansion(continuation?.value(valueAnimator.animatedFraction,
+                    if (targetExpansion == 0f) ReturnRecoilPolicy.ARRIVAL_SLOPE else 0f)
                     ?: (startExpansion + expansionDelta * valueAnimator.animatedFraction))
             }
         }
@@ -418,9 +428,18 @@ public class ContainerMorphController @JvmOverloads constructor(
     }
 
     private fun applyMotionExpansion(expansion: Float) {
-        motionSession.sample(expansion, SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        motionSession.sample(expansion, now)
         val geometry = motionGeometry
         if (geometry != null) {
+            if (motionState == MotionState.CLOSING || motionState == MotionState.PREDICTIVE_BACK) {
+                val from = geometry.collapsedBounds
+                val to = geometry.expandedBounds
+                recoilMomentum.sample(from.left + (to.left - from.left) * expansion,
+                    from.top + (to.top - from.top) * expansion,
+                    from.right + (to.right - from.right) * expansion,
+                    from.bottom + (to.bottom - from.bottom) * expansion, now)
+            }
             host.applyExpansion(geometry = geometry, value = expansion, titleMode = motionTitleMode,
                 contentTiming = motionContentTiming)
         } else {
@@ -446,6 +465,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     private fun finishAfterMotion() {
         if (finishingAfterMotion || activity.isFinishing || activity.isDestroyed) return
         finishingAfterMotion = true
+        startSourceRecoil()
         val finishToken = motionSession.invalidate()
         motionState = MotionState.FINISHED
         host.blockInteraction(true)
@@ -456,6 +476,30 @@ public class ContainerMorphController @JvmOverloads constructor(
             activity.finish()
             ContainerMorphLauncher.suppressLegacyTransition(activity)
         }
+    }
+
+    private fun resetRecoilMomentum(expansion: Float) {
+        val geometry = motionGeometry ?: return
+        recoilMomentum.reset(geometry.collapsedBounds, geometry.expandedBounds,
+            expansion, SystemClock.uptimeMillis())
+    }
+
+    private fun startSourceRecoil() {
+        val entry = recoilTarget.get() ?: return
+        if (registry.recoilTarget() !== entry || !entry.isAttachedToWindow || !entry.isShown ||
+            !ValueAnimator.areAnimatorsEnabled()) return
+        val geometry = motionGeometry ?: return
+        val live = resolveMotionGeometry(preferLiveOrigin = true) ?: return
+        val from = geometry.collapsedBounds
+        val to = live.collapsedBounds
+        val tolerance = 4f * density
+        if (abs(from.left - to.left) > tolerance || abs(from.top - to.top) > tolerance ||
+            abs(from.right - to.right) > tolerance || abs(from.bottom - to.bottom) > tolerance) return
+        val spring = LumenSpringSpec.DEFAULT
+        val impulse = ReturnRecoilPolicy.impulse(
+            recoilMomentum.velocities(SystemClock.uptimeMillis(), AnimatorDurationScale.current(activity)),
+            entry.width.toFloat(), entry.height.toFloat(), density, spring)
+        ElasticReturnRecoil.start(entry, impulse, spring)
     }
 
     private fun cancelMotionAnimator() {

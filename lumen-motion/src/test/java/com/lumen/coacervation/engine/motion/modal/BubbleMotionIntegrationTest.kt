@@ -41,7 +41,7 @@ class BubbleMotionIntegrationTest {
         assertTrue(source.contains("bubbleSourceLocation[1] - bubbleRootLocation[1]"))
         assertTrue(source.contains("bubbleLayer?.setAnchor(localAnchor)"))
         assertTrue(source.contains("bubbleLayer?.setPlacement(placement)"))
-        assertTrue(source.contains("if (!bubbleController.isClosing) pendingAnchoredAfterClose.set(after)"))
+        assertTrue(source.contains("if (!bubbleController.isClosing) {\n                    recoilGeneration = presentationGeneration\n                    pendingAnchoredAfterClose.set(after)\n                }"))
         assertTrue(source.contains("removeOnGlobalLayoutListener(bubbleLayoutListener)"))
         assertTrue(source.contains("updateBubbleGeometry() || container.isLayoutRequested"))
     }

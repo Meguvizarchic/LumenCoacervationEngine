@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.motion.MotionRect
 import com.lumen.coacervation.engine.motion.declaredCornerRadius
 import java.lang.ref.WeakReference
@@ -179,8 +180,11 @@ public class ContainerMorphOriginRegistry private constructor() {
         windowReference = WeakReference(sourceWindow)
     }
 
+    internal fun recoilTarget(): View? = entryReference.get()
+
     fun clear(entry: View?) {
         if (entry != null && entryReference.get() !== entry) return
+        entryReference.get()?.let(ElasticReturnRecoil::cancel)
         entryReference.clear()
         titleReference.clear()
         windowReference.clear()

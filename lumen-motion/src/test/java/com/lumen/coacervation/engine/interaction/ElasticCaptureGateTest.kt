@@ -45,7 +45,8 @@ class ElasticCaptureGateTest {
         assertTrue(continuing.contains("if (highlightHost !== view)"))
         assertTrue(continuing.indexOf("highlight?.forView(view)") < continuing.indexOf("releaseHighlight()"))
         assertTrue(continuing.contains("view.addOnAttachStateChangeListener(targetAttachListener)"))
-        for (forbidden in listOf("removeVisual(", "leases.acquire(", "pressAxis.reset(", "overflowPortal =")) {
+        for (forbidden in listOf("removeVisual(", "leases.acquire(", "pressAxis.reset(",
+            "handoffScaleX.reset(", "handoffScaleY.reset(", "recoilHandoff =", "overflowPortal =")) {
             assertFalse(forbidden, continuing.contains(forbidden))
         }
         val release = MotionSource.functions(controller, "releaseHighlight").single()
@@ -54,6 +55,74 @@ class ElasticCaptureGateTest {
         assertTrue(controller.contains("if (view === highlightHost) clear()"))
     }
 
+    @Test fun recoilHandoffCapturesBothScalesAfterTuningWithoutWritingTheDownPose() {
+        val controller = MotionSource.file("ElasticInteractionController")
+        val begin = MotionSource.functions(controller, "begin").single()
+        val capture = "recoilHandoff = previousOwner?.returnRecoil == true"
+        assertTrue(begin.contains(capture))
+        assertTrue(begin.indexOf(capture) < begin.indexOf("previousOwner?.relinquish?.invoke()"))
+        val handoff = begin.after("if (recoilHandoff) {").before("} else {")
+        assertTrue(handoff.contains("pressAxis.reset()"))
+        assertTrue(handoff.contains("recoilPose = observed"))
+        val residuals = begin.after("if (recoilPose != null) {").before("if (!continuing) {")
+        assertTrue(begin.indexOf("if (recoilPose != null)") > begin.indexOf("limit = ElasticDeformationTuning.travelLimit("))
+        assertTrue(residuals.contains("ElasticMotionPolicy.scale(pressAxis.value, xAxis.value, yAxis.value, limit, scale)"))
+        for (axis in listOf("X", "Y")) {
+            val lower = axis.lowercase()
+            assertTrue(residuals.contains("handoffScale$axis.reset(recoilPose.scale$axis / original.scale$axis -"))
+            assertTrue(residuals.contains("ElasticDeformationTuning.scale(scale.$lower, deformation)"))
+            assertTrue(begin.contains("${lower}Axis.reset(observed.translation$axis - owned.original.translation$axis)"))
+        }
+        val activate = MotionSource.functions(controller, "activatePreparedPress").single()
+        for (body in listOf(begin, activate)) {
+            assertFalse(body.contains("applyVisual()"))
+            assertFalse(Regex("\\.(?:scale[XY]|translation[XY]|pivot[XY])\\s*=(?!=)").containsMatchIn(body))
+        }
+        assertTrue(activate.contains("scheduleFrame()"))
+    }
+
+    @Test fun returningGroupAndItsLocalRegrabKeepPriorityWithoutAcceptingForeignScale() {
+        val controller = MotionSource.file("ElasticInteractionController")
+        val resolve = MotionSource.functions(controller, "resolveMotionGroup").single()
+        val returning = "if (leases.owner(candidate)?.returnRecoil == true) return candidate"
+        val regrab = "if (recoilHandoff && candidate === target && leases.owner(candidate) === transformOwner) return candidate"
+        for (priority in listOf(returning, regrab)) {
+            assertTrue(resolve.contains(priority))
+            assertTrue(resolve.indexOf(priority) < resolve.indexOf("ElasticMotionGroupPolicy.promotionDepth("))
+        }
+        val hit = MotionSource.functions(controller, "hitTarget").single()
+        assertTrue(hit.contains("val returningGroup = leases.owner(view)?.returnRecoil == true"))
+        assertTrue(hit.contains("if ((!ownGroup && !returningGroup) ||"))
+        assertTrue(hit.contains("resolveMotionGroup(childHit.view, resultPath) !== view) return Hit(null)"))
+        val stable = MotionSource.functions(controller, "stableTransformAtDown").single()
+        assertTrue(stable.contains("view.scaleX == owned.writtenScaleX && view.scaleY == owned.writtenScaleY"))
+    }
+
+    @Test fun handoffResidualsParticipateInSchedulingAndTeardownStillYieldsForeignProperties() {
+        val controller = MotionSource.file("ElasticInteractionController")
+        val frame = MotionSource.functions(controller, "animateFrame").single()
+        val rest = frame.after("val rest =").before("val expired =")
+        val settle = frame.after("if (rest || expired) {").before("applyVisual()")
+        val drag = MotionSource.functions(controller, "dragTo").single()
+        val remove = MotionSource.functions(controller, "removeVisual").single()
+        for (axis in listOf("X", "Y")) {
+            assertTrue(frame.contains("handoffScale$axis.advance(seconds, 0f, springSpec.stiffness, springSpec.dampingRatio)"))
+            assertTrue(rest.contains("handoffScale$axis.atRest(0f, .0003f)"))
+            assertTrue(drag.contains("!handoffScale$axis.atRest(0f, .0003f)"))
+            assertTrue(settle.contains("handoffScale$axis.reset()"))
+            assertTrue(remove.contains("handoffScale$axis.reset()"))
+            assertTrue(remove.contains("if (view.scale$axis == owned.writtenScale$axis) view.scale$axis = owned.original.scale$axis"))
+            assertTrue(remove.contains("if (view.translation$axis == owned.written$axis) view.translation$axis = owned.original.translation$axis"))
+        }
+        assertTrue(remove.contains("recoilHandoff = false"))
+        assertTrue(frame.contains("if (!rest && !expired) scheduleFrame()"))
+        assertTrue(remove.contains("leases.owns(view, owned)"))
+        assertTrue(MotionSource.functions(controller, "relinquish").single()
+            .contains("removeVisual(restore = false, releaseLease = false)"))
+        val geometry = MotionSource.functions(controller, "matches").single()
+        assertTrue(geometry.contains("v.scaleX == (owned?.writtenScaleX ?: scaleX)"))
+        assertTrue(geometry.contains("v.scaleY == (owned?.writtenScaleY ?: scaleY)"))
+    }
 
     private fun source(relative: String): String =
         MotionSource.file(relative.substringAfterLast('/').removeSuffix(".kt"))

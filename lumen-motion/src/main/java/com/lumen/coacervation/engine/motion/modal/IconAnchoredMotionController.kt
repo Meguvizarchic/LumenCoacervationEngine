@@ -15,6 +15,10 @@ import com.lumen.coacervation.engine.motion.InterruptibleMotionSession
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.MotionTimeDomain
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import kotlin.math.roundToInt
 
 /**
@@ -74,6 +78,9 @@ public class IconAnchoredMotionController(
 
     private val frame = IconAnchoredMotionFrameBuffer()
     private val session = InterruptibleMotionSession()
+    private val returnMomentum = ReturnRecoilMomentum()
+    private var returnRecoilArmed = false
+    internal var onReturnRecoil: ((ReturnRecoilEdges) -> ElasticReturnRecoil?)? = null
     private var animator: ValueAnimator? = null
     private var geometry: IconAnchoredMotionGeometry? = null
     private var contentTiming = IconAnchoredContentTiming.TIMED
@@ -196,7 +203,10 @@ public class IconAnchoredMotionController(
         predictiveActive = true
         predictiveStartExpansion = expansion
         state = MotionState.PREDICTIVE_BACK
-        session.reset(expansion, SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        session.reset(expansion, now)
+        returnMomentum.reset(resolved.collapsedBounds, resolved.expandedBounds, expansion, now)
+        returnRecoilArmed = ValueAnimator.areAnimatorsEnabled()
         return true
     }
 
@@ -208,6 +218,7 @@ public class IconAnchoredMotionController(
 
     fun cancelPredictiveBack() {
         if (!predictiveActive) return
+        returnRecoilArmed = false
         predictiveActive = false
         state = MotionState.CANCELLING_BACK
         animateTo(
@@ -231,6 +242,12 @@ public class IconAnchoredMotionController(
             geometry = resolved
         }
         val retarget = InterruptibleMotionPolicy.preserveFrame(state)
+        if (!hadInteractiveStart) {
+            geometry?.let {
+                returnMomentum.reset(it.collapsedBounds, it.expandedBounds, expansion, SystemClock.uptimeMillis())
+            }
+            returnRecoilArmed = ValueAnimator.areAnimatorsEnabled()
+        }
         predictiveActive = false
         cancelAnimator()
         state = MotionState.CLOSING
@@ -258,8 +275,13 @@ public class IconAnchoredMotionController(
         return true
     }
 
+    internal fun invalidateReturnRecoil() {
+        returnRecoilArmed = false
+    }
+
     /** 窗口尺寸变化（旋转、分屏、输入法）时旧矩形失效，直接落到稳定端。 */
     fun handleWindowSizeChange() {
+        returnRecoilArmed = false
         if (isClosing) {
             cancelAnimator()
             apply(0f)
@@ -272,10 +294,12 @@ public class IconAnchoredMotionController(
     }
 
     fun cancelMotion() {
-        titleMotion?.dispose()
+        returnRecoilArmed = false
         cancelAnimator()
         session.invalidate()
         state = MotionState.FINISHED
+        // dispose may synchronously release the pending source-frame callback.
+        titleMotion?.dispose()
         // 硬关（activeConfirmDialog?.dismiss()）会停在半路，卡片背景不能留着半透明的 alpha：
         // 这张 drawable 属于被关掉的弹窗，但复用同一个 container 的路径会看到残留。
         contentBackground?.alpha = 255
@@ -344,7 +368,8 @@ public class IconAnchoredMotionController(
         created.addUpdateListener { valueAnimator ->
             if (session.owns(token) && animator === created) {
                 apply(
-                    continuation?.value(valueAnimator.animatedFraction)
+                    continuation?.value(valueAnimator.animatedFraction,
+                        if (target == 0f) ReturnRecoilPolicy.ARRIVAL_SLOPE else 0f)
                         ?: (start + delta * valueAnimator.animatedFraction)
                 )
             }
@@ -390,9 +415,14 @@ public class IconAnchoredMotionController(
         } else {
             base.copy(expandedBounds = liveExpanded)
         }
+        geometry = current
         expansion = clamped
-        session.sample(clamped, SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        session.sample(clamped, now)
         IconAnchoredMotionSpec.fillFrame(frame, clamped, current, contentTiming)
+        if (state == MotionState.CLOSING || state == MotionState.PREDICTIVE_BACK) {
+            returnMomentum.sample(frame.left, frame.top, frame.right, frame.bottom, now)
+        }
         layer.applyFrame(frame.left, frame.top, frame.right, frame.bottom, frame.radiusPx)
         layer.alpha = frame.surfaceAlpha
         content.alpha = frame.contentAlpha
@@ -409,9 +439,26 @@ public class IconAnchoredMotionController(
     }
 
     private fun finish() {
+        if (state != MotionState.CLOSING) return
         state = MotionState.FINISHED
         session.invalidate()
+        val token = session.generation
         val title = titleMotion
-        if (title != null) title.finishAfterSourceDraw(onClosed) else onClosed()
+        val recoil = returnRecoilArmed && expansion == 0f && geometry?.isUsable == true &&
+            ValueAnimator.areAnimatorsEnabled()
+        returnRecoilArmed = false
+        // 来源开始内收时，尚在等待源帧的飞行标题必须跟随同一个仿射变换，不能先停一拍。
+        if (recoil) {
+            val driver = onReturnRecoil?.invoke(returnMomentum.velocities(
+                SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)))
+            if (title != null) driver?.follow(title)
+        }
+        val complete = {
+            if (session.owns(token)) {
+                session.invalidate()
+                onClosed()
+            }
+        }
+        if (title != null) title.finishAfterSourceDraw(complete) else complete()
     }
 }

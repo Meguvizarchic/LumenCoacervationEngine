@@ -12,6 +12,10 @@ import com.lumen.coacervation.engine.motion.InterruptibleMotionPolicy
 import com.lumen.coacervation.engine.motion.InterruptibleMotionSession
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.MotionTimeDomain
+import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 
 /**
  * 锚定气泡的展开/收起驱动。
@@ -51,6 +55,9 @@ public class BubbleMotionController(
     private val predictiveBackInterpolator = PathInterpolator(0f, 0f, 0f, 1f)
 
     private val session = InterruptibleMotionSession()
+    private val returnMomentum = ReturnRecoilMomentum()
+    private var returnRecoilArmed = false
+    internal var onReturnRecoil: ((ReturnRecoilEdges) -> ElasticReturnRecoil?)? = null
     private var animator: ValueAnimator? = null
     private var state = MotionState.PREPARING_ENTRY
     private var predictiveActive = false
@@ -108,7 +115,10 @@ public class BubbleMotionController(
         predictiveActive = true
         predictiveStartExpansion = expansion
         state = MotionState.PREDICTIVE_BACK
-        session.reset(expansion, SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        session.reset(expansion, now)
+        returnRecoilArmed = layer.sampleReturnMomentum(returnMomentum, now, reset = true) &&
+            ValueAnimator.areAnimatorsEnabled()
         return true
     }
 
@@ -120,6 +130,7 @@ public class BubbleMotionController(
 
     fun cancelPredictiveBack() {
         if (!predictiveActive) return
+        returnRecoilArmed = false
         predictiveActive = false
         state = MotionState.CANCELLING_BACK
         animateTo(
@@ -136,6 +147,10 @@ public class BubbleMotionController(
         if (isClosing) return true
         val hadInteractiveStart = predictiveActive
         val retarget = InterruptibleMotionPolicy.preserveFrame(state)
+        if (!hadInteractiveStart) {
+            returnRecoilArmed = layer.sampleReturnMomentum(returnMomentum, SystemClock.uptimeMillis(), reset = true) &&
+                ValueAnimator.areAnimatorsEnabled()
+        }
         predictiveActive = false
         cancelAnimator()
         state = MotionState.CLOSING
@@ -163,13 +178,19 @@ public class BubbleMotionController(
         return true
     }
 
+    internal fun invalidateReturnRecoil() {
+        returnRecoilArmed = false
+    }
+
     fun handleWindowSizeChange() {
+        returnRecoilArmed = false
         if (isClosing) return
         cancelAnimator()
         snapToExpanded()
     }
 
     fun cancelMotion() {
+        returnRecoilArmed = false
         cancelAnimator()
         session.invalidate()
         state = MotionState.FINISHED
@@ -209,7 +230,8 @@ public class BubbleMotionController(
         created.addUpdateListener { valueAnimator ->
             if (session.owns(token) && animator === created) {
                 apply(
-                    continuation?.value(valueAnimator.animatedFraction)
+                    continuation?.value(valueAnimator.animatedFraction,
+                        if (target == 0f) ReturnRecoilPolicy.ARRIVAL_SLOPE else 0f)
                         ?: (start + delta * valueAnimator.animatedFraction)
                 )
             }
@@ -240,15 +262,26 @@ public class BubbleMotionController(
     private fun apply(value: Float) {
         val clamped = value.coerceIn(0f, 1f)
         expansion = clamped
-        session.sample(clamped, SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        session.sample(clamped, now)
         layer.applyFrame(clamped, entryShape)
+        if (state == MotionState.CLOSING || state == MotionState.PREDICTIVE_BACK) {
+            if (!layer.sampleReturnMomentum(returnMomentum, now)) returnRecoilArmed = false
+        }
         onContentMoved()
         onFrame(clamped)
     }
 
     private fun finish() {
+        if (state != MotionState.CLOSING) return
         state = MotionState.FINISHED
         session.invalidate()
+        val recoil = returnRecoilArmed && expansion == 0f && ValueAnimator.areAnimatorsEnabled()
+        returnRecoilArmed = false
+        if (recoil) {
+            onReturnRecoil?.invoke(returnMomentum.velocities(
+                SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)))
+        }
         onClosed()
     }
 }

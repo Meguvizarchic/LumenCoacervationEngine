@@ -27,12 +27,17 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
+import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.interaction.LumenElasticInteraction
 import com.lumen.coacervation.engine.motion.LumenEasing
+import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.MorphCornerPolicy
 import com.lumen.coacervation.engine.motion.MorphCornerMode
 import com.lumen.coacervation.engine.motion.declaredCornerRadius
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -93,7 +98,9 @@ public class ModalSubPanelOrigin internal constructor(
     public val coverBounds: MotionRect?,
     internal val parentDialog: Dialog,
     internal val parentContainer: View
-)
+) {
+    internal var returnRecoilAnchor: WeakReference<View>? = null
+}
 
 /**
  * 弹窗的打开与关闭（适配标准 §13）：图标/条目锚点形变、锚定气泡、覆盖式子面板、标题迁移、背板压暗、
@@ -117,6 +124,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
     private val styleContent: (View) -> Unit = {}
 ) {
     private val density get() = activity.resources.displayMetrics.density
+    private var presentationGeneration = 0L
+    private val subPanelRecoilAnchors = WeakHashMap<Dialog, WeakReference<View>>()
 
     /** 后续锚点面板的折叠端规则；呈现时固定，不改变已经显示的面板。 */
     public var anchorCornerMode: MorphCornerMode = MorphCornerMode.DECLARED
@@ -206,9 +215,12 @@ public class LumenModalPresenter @JvmOverloads constructor(
      * 覆盖式子面板：在父面板里的 [source] 被点击的**那一刻**调用，同时抓来源矩形与父面板可见表面。
      * 之后交给 [presentSubPanel]。父面板不关闭，子面板的展开端正好盖住它，收起时再露出它。
      */
-    public fun captureSubPanel(parentDialog: Dialog, parentContainer: View, source: View): ModalSubPanelOrigin =
-        ModalSubPanelOrigin(anchorBounds(source), source.declaredCornerRadius(),
+    public fun captureSubPanel(parentDialog: Dialog, parentContainer: View, source: View): ModalSubPanelOrigin {
+        ElasticReturnRecoil.cancel(source)
+        return ModalSubPanelOrigin(anchorBounds(source), source.declaredCornerRadius(),
             surfaceBounds(parentDialog, parentContainer), parentDialog, parentContainer)
+            .also { it.returnRecoilAnchor = WeakReference(source) }
+    }
 
     /**
      * 把卡片摆到 [origin] 的父面板矩形上并从来源控件长出来（第四条面板路径）。
@@ -224,6 +236,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         onBackDismiss: () -> Unit = {},
         titleView: TextView? = null
     ) {
+        origin.returnRecoilAnchor?.let { subPanelRecoilAnchors[dialog] = it }
         present(dialog, container, onExpanded = onExpanded, onBackDismiss = onBackDismiss,
             anchorBounds = origin.anchorBounds, coverBounds = origin.coverBounds,
             anchorCornerRadiusPx = origin.anchorCornerRadiusPx, titleView = titleView)
@@ -266,6 +279,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
 
     /** Activity 销毁前调用：硬关当前弹窗（不播动画）。 */
     public fun onDestroy() {
+        presentationGeneration++
+        subPanelRecoilAnchors.clear()
         activeDialog?.dismiss()
         activeDialog = null
     }
@@ -365,7 +380,11 @@ public class LumenModalPresenter @JvmOverloads constructor(
         anchorCornerRadiusPx: Float = Float.NaN,
         titleView: TextView? = null
     ) {
+        var recoilGeneration = ++presentationGeneration
+        val capturedRecoilAnchor = subPanelRecoilAnchors.remove(dialog)
+        val returnRecoilAnchor = anchor?.let { WeakReference(it) } ?: capturedRecoilAnchor
         elastic?.clear()
+        returnRecoilAnchor?.get()?.let { ElasticReturnRecoil.cancel(it) }
         val cornerMode = anchorCornerMode
         container.tag = ElasticInteractionController.CONTAINER_TAG
         // 子面板要盖在父面板上，父面板就不能被硬关；关闭时再把它还回 activeDialog。
@@ -380,6 +399,18 @@ public class LumenModalPresenter @JvmOverloads constructor(
         val cornerRadiusPx = style.cornerRadiusDp * density
         // 由 dismiss 传进来的一次性收尾回调；为空时用弹窗自己的 onBackDismiss。每次弹窗独立一份，不能提到字段上。
         val pendingAnchoredAfterClose = AtomicReference<(() -> Unit)?>(null)
+        fun startReturnRecoil(velocities: ReturnRecoilEdges): ElasticReturnRecoil? {
+            val source = returnRecoilAnchor?.get() ?: return null
+            if (presentationGeneration != recoilGeneration || activity.isFinishing || activity.isDestroyed ||
+                !dialog.isShowing || dialog.window?.decorView?.isAttachedToWindow != true ||
+                !source.isAttachedToWindow || !source.isShown) return null
+            val spring = LumenSpringSpec.DEFAULT
+            val impulse = ReturnRecoilPolicy.impulse(velocities, source.width.toFloat(), source.height.toFloat(),
+                source.resources.displayMetrics.density, spring)
+            return ElasticReturnRecoil.start(source, impulse, spring) { view ->
+                lumen.notifyPositionChanged(view)
+            }
+        }
         // 静态来源矩形只服务"来源在另一张弹窗里"：气泡要拿来源 ImageView 做图案交接，拿不到 View 就没有气泡可言。
         val capturedAnchorBounds = anchorBounds
             ?.takeIf { anchor == null && anchorStyle == ModalAnchorStyle.CONTAINER && it.isValid }
@@ -601,7 +632,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
                         (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
                     }
                 }
-            )
+            ).also { it.onReturnRecoil = ::startReturnRecoil }
         } else {
             null
         }
@@ -647,7 +678,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
                         (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
                     }
                 }
-            )
+            ).also { it.onReturnRecoil = ::startReturnRecoil }
         } else {
             null
         }
@@ -655,11 +686,17 @@ public class LumenModalPresenter @JvmOverloads constructor(
         val anchoredCloser: ((Boolean, (() -> Unit)?) -> Boolean)? = when {
             bubbleController != null -> { interactive, after ->
                 // 关闭按钮后紧接返回键不能覆盖第一次关闭的业务回调。
-                if (!bubbleController.isClosing) pendingAnchoredAfterClose.set(after)
+                if (!bubbleController.isClosing) {
+                    recoilGeneration = presentationGeneration
+                    pendingAnchoredAfterClose.set(after)
+                }
                 bubbleController.requestClose(interactive)
             }
             morphController != null -> { interactive, after ->
-                if (!morphController.isClosing) pendingAnchoredAfterClose.set(after)
+                if (!morphController.isClosing) {
+                    recoilGeneration = presentationGeneration
+                    pendingAnchoredAfterClose.set(after)
+                }
                 morphController.requestClose(interactive)
             }
             else -> null
@@ -727,6 +764,15 @@ public class LumenModalPresenter @JvmOverloads constructor(
             ViewTreeObserver.OnGlobalLayoutListener { updateBubbleGeometry() }
                 .also { root.viewTreeObserver.addOnGlobalLayoutListener(it) }
         } else null
+        val recoilLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val hadLayout = oldRight > oldLeft && oldBottom > oldTop
+            if (hadLayout && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                bubbleController?.invalidateReturnRecoil()
+                morphController?.invalidateReturnRecoil()
+            }
+        }
+        root.addOnLayoutChangeListener(recoilLayoutListener)
+        container.addOnLayoutChangeListener(recoilLayoutListener)
         morphLayer?.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val hadLayout = (oldRight - oldLeft) > 0 && (oldBottom - oldTop) > 0
             val resized = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
@@ -884,6 +930,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
             }
         }
         dialog.setOnDismissListener {
+            root.removeOnLayoutChangeListener(recoilLayoutListener)
+            container.removeOnLayoutChangeListener(recoilLayoutListener)
             releaseElasticInteraction()
             // 其他入口硬关（呈现新弹窗时的 activeDialog?.dismiss()）也要收掉在途 animator。
             morphController?.cancelMotion()

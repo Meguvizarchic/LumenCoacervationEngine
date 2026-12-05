@@ -79,6 +79,9 @@ public class ElasticInteractionController(
     private val xAxis = ElasticSpringAxis()
     private val yAxis = ElasticSpringAxis()
     private val pressAxis = ElasticSpringAxis()
+    private val handoffScaleX = ElasticSpringAxis()
+    private val handoffScaleY = ElasticSpringAxis()
+    private var recoilHandoff = false
     private val drag = ElasticVector()
     private val scale = ElasticVector(1f, 1f)
     private val rootLocation = IntArray(2)
@@ -111,7 +114,7 @@ public class ElasticInteractionController(
     /** 等效 pivot（组坐标）；NaN 表示整轴可见，沿用 View 自身的 pivot。 */
     private var deformPivotX = Float.NaN
     private var deformPivotY = Float.NaN
-    private var lease: ElasticTransformLeases.Lease<ElasticInteractionController>? = null
+    private var lease: ElasticTransformLeases.Lease<ElasticViewTransformOwner>? = null
     private var highlight: TouchHighlight? = null
     private var highlightAttached = false
     private var overflowPortal: ElasticOverflowPortal? = null
@@ -157,6 +160,8 @@ public class ElasticInteractionController(
         }
     }
     private val frame = Choreographer.FrameCallback { time -> animateFrame(time) }
+    private val transformOwner = ElasticViewTransformOwner(
+        relinquish = { target?.let(::relinquish) }, cancel = ::clear)
 
     init {
         root.addOnAttachStateChangeListener(rootAttachListener)
@@ -350,6 +355,7 @@ public class ElasticInteractionController(
         // 命中的控件丢失，捕获门槛（看命中控件的 pressed 状态）随之失效——
         // GitHub 图标的形变组是外层角标 FrameLayout，永远不 pressed。
         val continuing = target === group && lease?.let { leases.owns(group, it) } == true
+        var recoilPose: ElasticTransform? = null
         if (continuing) {
             stopFrames()
             path.clear()
@@ -365,17 +371,23 @@ public class ElasticInteractionController(
             // 先取调参：宿主 lambda 抛异常时还没有动过任何视觉与租约。
             val tuning = effectTuning()
             removeVisual(restore = true, releaseLease = true)
-            leases.owner(group)?.relinquish(group)
+            val previousOwner = leases.owner(group)
+            recoilHandoff = previousOwner?.returnRecoil == true
+            previousOwner?.relinquish?.invoke()
             val observed = ElasticTransform(group.translationX, group.translationY, group.scaleX, group.scaleY)
-            val owned = leases.acquire(group, this, observed)
+            val owned = leases.acquire(group, transformOwner, observed)
             lease = owned
             target = group
             xAxis.reset(observed.translationX - owned.original.translationX)
             yAxis.reset(observed.translationY - owned.original.translationY)
             deformation = tuning.dragDeformation
-            // 接手回弹中的控件：按本次倍率下的按压深度反推，渲染尺寸才连续。
-            pressAxis.reset(ElasticDeformationTuning.pressFromScale(
-                observed.scaleX / owned.original.scaleX, deformation))
+            if (recoilHandoff) {
+                pressAxis.reset()
+                recoilPose = observed
+            } else {
+                pressAxis.reset(ElasticDeformationTuning.pressFromScale(
+                    observed.scaleX / owned.original.scaleX, deformation))
+            }
             highlight = TouchHighlight(view, density, highlightColor, tuning.dragGlowIntensity, tuning.dragGlowRadius)
             view.addOnAttachStateChangeListener(targetAttachListener)
         }
@@ -395,6 +407,14 @@ public class ElasticInteractionController(
             ElasticMotionPolicy.positionLimit(group.width, group.height, density), deformation)
         groupWidth = group.width
         groupHeight = group.height
+        if (recoilPose != null) {
+            val original = lease?.original ?: return
+            ElasticMotionPolicy.scale(pressAxis.value, xAxis.value, yAxis.value, limit, scale)
+            handoffScaleX.reset(recoilPose.scaleX / original.scaleX -
+                ElasticDeformationTuning.scale(scale.x, deformation))
+            handoffScaleY.reset(recoilPose.scaleY / original.scaleY -
+                ElasticDeformationTuning.scale(scale.y, deformation))
+        }
         if (!continuing) {
             var prepared: ElasticOverflowPortal? = null
             prepared = ElasticOverflowPortal.prepare(group, root, ::validGeometry) {
@@ -436,7 +456,8 @@ public class ElasticInteractionController(
         lastMoveTime = eventTime
         highlight?.moveTo(downLocalX + dx, downLocalY + dy)
         applyVisual()
-        if (!pressAxis.atRest(1f, .0003f)) scheduleFrame()
+        if (!pressAxis.atRest(1f, .0003f) || !handoffScaleX.atRest(0f, .0003f) ||
+            !handoffScaleY.atRest(0f, .0003f)) scheduleFrame()
     }
 
     private fun animateFrame(timeNanos: Long) {
@@ -450,11 +471,16 @@ public class ElasticInteractionController(
         lastFrameNanos = timeNanos
         val pressed = if (motion == Motion.RELEASE) 0f else 1f
         pressAxis.advance(seconds, pressed, springSpec.stiffness, springSpec.dampingRatio)
+        if (recoilHandoff) {
+            handoffScaleX.advance(seconds, 0f, springSpec.stiffness, springSpec.dampingRatio)
+            handoffScaleY.advance(seconds, 0f, springSpec.stiffness, springSpec.dampingRatio)
+        }
         if (motion == Motion.RELEASE) {
             xAxis.advance(seconds, 0f, springSpec.stiffness, springSpec.dampingRatio)
             yAxis.advance(seconds, 0f, springSpec.stiffness, springSpec.dampingRatio)
         }
         val rest = pressAxis.atRest(pressed, .0003f) &&
+            handoffScaleX.atRest(0f, .0003f) && handoffScaleY.atRest(0f, .0003f) &&
             (motion != Motion.RELEASE || (xAxis.atRest(0f, .025f * density) &&
                 yAxis.atRest(0f, .025f * density)))
         // 回弹以弹簧静止为准；安全阀按当前弹簧自适应，不再用固定 720ms 提前截断。
@@ -466,6 +492,8 @@ public class ElasticInteractionController(
         }
         if (rest || expired) {
             pressAxis.reset(pressed)
+            handoffScaleX.reset()
+            handoffScaleY.reset()
         }
         applyVisual()
         if (!rest && !expired) scheduleFrame() else lastFrameNanos = 0L
@@ -481,9 +509,9 @@ public class ElasticInteractionController(
         var tx = original.translationX + xAxis.value
         var ty = original.translationY + yAxis.value
         var sx = original.scaleX * ElasticVisibleExtent.scale(
-            ElasticDeformationTuning.scale(scale.x, deformation), groupWidth, deformExtentX, capPx)
+            ElasticDeformationTuning.scale(scale.x, deformation) + handoffScaleX.value, groupWidth, deformExtentX, capPx)
         var sy = original.scaleY * ElasticVisibleExtent.scale(
-            ElasticDeformationTuning.scale(scale.y, deformation), groupHeight, deformExtentY, capPx)
+            ElasticDeformationTuning.scale(scale.y, deformation) + handoffScaleY.value, groupHeight, deformExtentY, capPx)
         // 裁剪拟合与方向保护都以等效 pivot 为准：拟合出的平移是"可见段中心"的位移，
         // 写回 View 前再换算回真实 pivot。整轴可见时等效 pivot 就是 View 的 pivot，结果逐位不变。
         val pivotX = if (deformPivotX.isNaN()) view.pivotX else deformPivotX
@@ -527,6 +555,11 @@ public class ElasticInteractionController(
             node = node.parent as? View ?: break
         }
         if (chain.size < 2) return view
+        // A returning child must hand off its own lease, not keep moving inside a newly pressed parent.
+        for (candidate in chain) {
+            if (leases.owner(candidate)?.returnRecoil == true) return candidate
+            if (recoilHandoff && candidate === target && leases.owner(candidate) === transformOwner) return candidate
+        }
         val nodes = ArrayList<ElasticGroupNode>(chain.size)
         for (v in chain) nodes.add(ElasticGroupNode(
             hasSurface = v.background?.alpha ?: 0 > 0,
@@ -769,6 +802,9 @@ public class ElasticInteractionController(
 
     private fun removeVisual(restore: Boolean, releaseLease: Boolean) {
         stopFrames()
+        handoffScaleX.reset()
+        handoffScaleY.reset()
+        recoilHandoff = false
         overflowPortal?.detach()
         overflowPortal = null
         val view = target
@@ -915,11 +951,12 @@ public class ElasticInteractionController(
                 }
                 val childHit = hitTarget(child, point[0], point[1], resultPath, depth + 1)
                 if (childHit != null) {
-                    // A promoted header may regrab its own scaled group during release. A different
-                    // child group, foreign lease or unrelated scaled ancestor must still yield.
+                    // Only the resolved group may hand off a return recoil or regrab its own scale.
                     if (childHit.view != null && (view.scaleX != 1f || view.scaleY != 1f)) {
                         val owned = lease
-                        if (view !== target || owned == null || !leases.owns(view, owned) ||
+                        val ownGroup = view === target && owned != null && leases.owns(view, owned)
+                        val returningGroup = leases.owner(view)?.returnRecoil == true
+                        if ((!ownGroup && !returningGroup) ||
                             resolveMotionGroup(childHit.view, resultPath) !== view) return Hit(null)
                     }
                     return childHit
@@ -972,7 +1009,7 @@ public class ElasticInteractionController(
         private val pivotX = source.pivotX
         private val pivotY = source.pivotY
 
-        fun matches(owned: ElasticTransformLeases.Lease<ElasticInteractionController>?): Boolean {
+        fun matches(owned: ElasticTransformLeases.Lease<ElasticViewTransformOwner>?): Boolean {
             val v = view.get() ?: return false
             return v.isAttachedToWindow && v.visibility == View.VISIBLE && v.isEnabled &&
                 v.parent === parent.get() && v.width == width && v.height == height &&
@@ -1129,6 +1166,6 @@ public class ElasticInteractionController(
         private const val HIGHLIGHT_BASE_ALPHA = 32
         /** 速度归一化参考 = limit × 20，与 releaseVelocity 的 clamp 同口径。 */
         private const val VELOCITY_REF_FACTOR = 20f
-        private val leases = ElasticTransformLeases<View, ElasticInteractionController>()
+        private val leases = ElasticViewTransforms.leases
     }
 }

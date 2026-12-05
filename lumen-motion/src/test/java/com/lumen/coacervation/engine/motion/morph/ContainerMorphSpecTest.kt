@@ -81,9 +81,11 @@ class SettingsBackupMotionSpecTest {
     }
 
     @Test
-    fun closeCurveSettlesAtEndpointAndKeepsBoundedContinuationTime() {
-        assertEquals(1f, ContainerMorphSpec.CLOSE_EASING_Y2, 0f)
-        assertEquals(1f, ContainerMorphSpec.COMMIT_EASING_Y2, 0f)
+    fun closeCurveArrivesWithMomentumAndKeepsBoundedContinuationTime() {
+        assertEquals(.25f, (1f - ContainerMorphSpec.CLOSE_EASING_Y2) /
+            (1f - ContainerMorphSpec.CLOSE_EASING_X2), .000001f)
+        assertEquals(.25f, (1f - ContainerMorphSpec.COMMIT_EASING_Y2) /
+            (1f - ContainerMorphSpec.COMMIT_EASING_X2), .000001f)
         assertTrue(ContainerMorphSpec.CLOSE_EASING_X2 > ContainerMorphSpec.COMMIT_EASING_X1)
         assertEquals(300L, ContainerMorphSpec.closeDurationMs(300L, 1f, 80L))
         assertEquals(150L, ContainerMorphSpec.closeDurationMs(300L, 0.5f, 80L))

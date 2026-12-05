@@ -182,7 +182,7 @@ class ModalMotionRefinementTest {
         assertTrue(controller.contains("titleMotion?.prepare(expansion)"))
         assertTrue(controller.contains("titleMotion?.apply(clamped)"))
         assertTrue(controller.contains("titleMotion?.expanded()"))
-        assertTrue(controller.contains("title.finishAfterSourceDraw(onClosed)"))
+        assertTrue(controller.contains("title.finishAfterSourceDraw(complete)"))
         assertTrue(controller.contains("titleMotion?.dispose()"))
         assertEquals(1, Regex("InterruptibleMotionPolicy.remainingDuration\\(").findAll(controller).count())
     }
@@ -318,6 +318,10 @@ class ModalMotionRefinementTest {
         val helper = MotionSource.function("dismissAfterFinalFrame")
         assertTrue(helper.contains("decor.postOnAnimation { finish() }"))
         assertTrue(helper.contains("if (dialog.isShowing) runCatching { dialog.dismiss() }"))
+        // 只延迟移窗；来源四边回弹在收拢端启动，不能跟着 dismiss 再等一帧。
+        assertFalse(helper.contains("ReturnRecoil"))
+        assertFalse(present.contains("pendingReturnRecoil"))
+        assertEquals(2, Regex(Regex.escape("it.onReturnRecoil = ::startReturnRecoil")).findAll(present).count())
     }
 
 

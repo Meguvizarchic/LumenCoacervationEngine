@@ -17,6 +17,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.graphics.withSave
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 
 /** 三个顶栏气泡专用：玻璃表面、原生内容、图标轮廓独立，不缩放文字或改变布局。 */
 @SuppressLint("ViewConstructor")
@@ -148,6 +149,19 @@ public class BubblePanelLayer(
     fun setPlacement(value: BubblePlacement) { placement = value }
     fun setAnchor(value: MotionRect) {
         sourceBounds.set(value.left, value.top, value.right, value.bottom)
+    }
+
+    internal fun sampleReturnMomentum(momentum: ReturnRecoilMomentum, now: Long, reset: Boolean = false): Boolean {
+        if (!prepared || placement?.isUsable != true || sourceBounds.isEmpty ||
+            content.width <= 0 || content.height <= 0 || frameBounds.isEmpty ||
+            !frameBounds.left.isFinite() || !frameBounds.top.isFinite() ||
+            !frameBounds.right.isFinite() || !frameBounds.bottom.isFinite()) return false
+        if (reset) {
+            momentum.reset(frameBounds.left, frameBounds.top, frameBounds.right, frameBounds.bottom, now)
+        } else {
+            momentum.sample(frameBounds.left, frameBounds.top, frameBounds.right, frameBounds.bottom, now)
+        }
+        return true
     }
 
     fun prepare() {

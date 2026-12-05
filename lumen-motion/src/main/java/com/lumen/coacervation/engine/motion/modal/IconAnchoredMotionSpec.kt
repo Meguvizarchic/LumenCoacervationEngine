@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.motion.modal
 
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 
 /**
  * 图标锚点形变的纯数学层（无 Android 依赖，可 JVM 直测）。
@@ -110,17 +111,17 @@ public object IconAnchoredMotionSpec {
     const val ENTER_EASING_X2 = 0.2f
     const val ENTER_EASING_Y2 = 1f
 
-    /** 普通关闭：中段完成主要位移，末尾稳定减速。 */
+    /** 普通关闭：抵达来源时保留内收速度，直接交给四边回弹。 */
     const val CLOSE_EASING_X1 = 0.4f
     const val CLOSE_EASING_Y1 = 0f
     const val CLOSE_EASING_X2 = 0.2f
-    const val CLOSE_EASING_Y2 = 1f
+    const val CLOSE_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - CLOSE_EASING_X2)
 
-    /** 预测式返回松手后只做 Linear-out-slow-in 续播，承接已有手势速度。 */
+    /** 预测式返回松手后承接手势速度，末端同样不停顿。 */
     const val COMMIT_EASING_X1 = 0f
     const val COMMIT_EASING_Y1 = 0f
     const val COMMIT_EASING_X2 = 0.2f
-    const val COMMIT_EASING_Y2 = 1f
+    const val COMMIT_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - COMMIT_EASING_X2)
 
     // 图标 → 居中卡片是长对角线行程（27dp 到接近满屏）。曲线摊平后行程真正可见了，
     // 再给 40ms 让它读得清楚；关闭端不需要同样长，否则会拖。

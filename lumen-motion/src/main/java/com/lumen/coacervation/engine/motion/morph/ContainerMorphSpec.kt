@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.motion.morph
 
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import kotlin.math.roundToLong
 
 /** expansion=0 为来源卡片，expansion=1 为完整备份页面。 */
@@ -85,17 +86,17 @@ public enum class ContainerMorphContentTiming {
 
 public object ContainerMorphSpec {
 
-    /** 普通关闭使用均衡的 Fast-out-slow-in：中段完成主要位移，末尾稳定减速而不拖尾。 */
+    /** 收回端保留非零速度，直接由来源控件的弹簧吸收，不先停稳再起弹。 */
     const val CLOSE_EASING_X1 = 0.4f
     const val CLOSE_EASING_Y1 = 0f
     const val CLOSE_EASING_X2 = 0.2f
-    const val CLOSE_EASING_Y2 = 1f
+    const val CLOSE_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - CLOSE_EASING_X2)
 
     /** 预测式返回松手后承接已有速度，只做 Linear-out-slow-in 续播，避免重新缓入的停顿。 */
     const val COMMIT_EASING_X1 = 0f
     const val COMMIT_EASING_Y1 = 0f
     const val COMMIT_EASING_X2 = 0.2f
-    const val COMMIT_EASING_Y2 = 1f
+    const val COMMIT_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - COMMIT_EASING_X2)
 
     fun closeDurationMs(
         baseDurationMs: Long,

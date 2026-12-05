@@ -55,7 +55,12 @@ class ModalTitleDescriptionTest {
         assertTrue(finish.contains("handler.postDelayed(release, 80L)"))
         assertTrue(finish.indexOf("descriptions.restoreNative()") < finish.indexOf("source.invalidate()"))
         val controller = MotionSource.functions(MotionSource.file("IconAnchoredMotionController"), "finish").single()
-        assertTrue(controller.contains("title.finishAfterSourceDraw(onClosed)"))
+        assertTrue(controller.contains("title.finishAfterSourceDraw(complete)"))
+        assertTrue(controller.contains("if (session.owns(token))"))
+        val emit = controller.indexOf("onReturnRecoil?.invoke")
+        val follow = controller.indexOf("driver?.follow(title)")
+        val wait = controller.indexOf("title.finishAfterSourceDraw(complete)")
+        assertTrue("源帧等待只保护标题交接，不能延迟回弹", emit >= 0 && emit < follow && follow < wait)
         val descriptions = MotionSource.file("ModalTitleDescriptions")
         assertTrue(descriptions.contains("windowX - rootLocation[0], windowY - rootLocation[1]"))
     }

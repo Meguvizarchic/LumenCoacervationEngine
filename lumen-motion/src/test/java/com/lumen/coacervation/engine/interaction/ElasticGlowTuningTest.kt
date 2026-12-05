@@ -1,7 +1,10 @@
 package com.lumen.coacervation.engine.interaction
 
 import com.lumen.coacervation.engine.contract.MotionSource
+import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,6 +57,93 @@ class ElasticGlowTuningTest {
         assertEquals(0f, ElasticDeformationTuning.pressFromScale(Float.NaN, 1f), 0f)
     }
 
+    @Test fun recoilResidualsKeepAnisotropicScaleThroughTheFirstPressFrameAndRelease() {
+        for (deformation in listOf(0f, .25f, 1f, 2f)) {
+            for ((sx, sy) in listOf(.88f to .95f, .95f to .88f)) {
+                for (spec in listOf(LumenSpringSpec.DEFAULT, LumenSpringSpec(80f, .45f))) {
+                    val leases = ElasticTransformLeases<Any, Any>()
+                    val view = Any()
+                    val recoilOwner = Any()
+                    val touchOwner = Any()
+                    val baseline = ElasticTransform(2f, -3f, 1f, 1f)
+                    val recoil = leases.acquire(view, recoilOwner, baseline)
+                    val observed = ElasticTransform(7f, -8f, sx, sy)
+                    recoil.record(observed.translationX, observed.translationY, sx, sy)
+                    val owned = leases.acquire(view, touchOwner, observed)
+                    assertEquals(baseline, owned.original)
+                    assertFalse(leases.release(view, recoil))
+                    assertEquals(sx, owned.writtenScaleX, 0f)
+                    assertEquals(sy, owned.writtenScaleY, 0f)
+                    val press = ElasticSpringAxis()
+                    val x = ElasticSpringAxis(observed.translationX - owned.original.translationX)
+                    val y = ElasticSpringAxis(observed.translationY - owned.original.translationY)
+                    val limit = ElasticDeformationTuning.travelLimit(18f, deformation)
+                    val scale = ElasticVector()
+                    ElasticMotionPolicy.scale(press.value, x.value, y.value, limit, scale)
+                    val residualX = ElasticSpringAxis(sx / owned.original.scaleX -
+                        ElasticDeformationTuning.scale(scale.x, deformation))
+                    val residualY = ElasticSpringAxis(sy / owned.original.scaleY -
+                        ElasticDeformationTuning.scale(scale.y, deformation))
+                    fun render() {
+                        ElasticMotionPolicy.scale(press.value, x.value, y.value, limit, scale)
+                        scale.x = ElasticVisibleExtent.scale(
+                            ElasticDeformationTuning.scale(scale.x, deformation) + residualX.value, 200, 200f, 6f)
+                        scale.y = ElasticVisibleExtent.scale(
+                            ElasticDeformationTuning.scale(scale.y, deformation) + residualY.value, 100, 100f, 6f)
+                    }
+                    fun advance(target: Float) {
+                        press.advance(1f / 120f, target, spec.stiffness, spec.dampingRatio)
+                        residualX.advance(1f / 120f, 0f, spec.stiffness, spec.dampingRatio)
+                        residualY.advance(1f / 120f, 0f, spec.stiffness, spec.dampingRatio)
+                    }
+                    render()
+                    assertEquals(sx, scale.x, 1e-6f)
+                    assertEquals(sy, scale.y, 1e-6f)
+                    advance(1f)
+                    render()
+                    assertTrue(abs(scale.x - sx) < .003f)
+                    assertTrue(abs(scale.y - sy) < .003f)
+                    assertTrue(abs(scale.x - scale.y) > .06f)
+                    assertEquals(5f, x.value, 0f)
+                    assertEquals(-5f, y.value, 0f)
+                    // 松手时残差尚未静止，仍须随两条位移轴归零。
+                    assertFalse(residualX.atRest(0f, .0003f))
+                    assertFalse(residualY.atRest(0f, .0003f))
+                    repeat(360) {
+                        advance(0f)
+                        x.advance(1f / 120f, 0f, spec.stiffness, spec.dampingRatio)
+                        y.advance(1f / 120f, 0f, spec.stiffness, spec.dampingRatio)
+                    }
+                    assertTrue(press.atRest(0f, .0003f))
+                    assertTrue(residualX.atRest(0f, .0003f))
+                    assertTrue(residualY.atRest(0f, .0003f))
+                    assertTrue(x.atRest(0f, .025f))
+                    assertTrue(y.atRest(0f, .025f))
+                    render()
+                    assertEquals(1f, scale.x, .0003f)
+                    assertEquals(1f, scale.y, .0003f)
+                    assertEquals(baseline, owned.original)
+                    assertTrue(leases.release(view, owned))
+                }
+            }
+        }
+    }
+
+    @Test fun residualSpringUsesTheSameCurveAcrossFrameRatesAndDoesNotAlterOrdinaryPress() {
+        val once = ElasticSpringAxis(-.12f)
+        val split = ElasticSpringAxis(-.12f)
+        once.advance(.1f, 0f)
+        repeat(12) { split.advance(.1f / 12f, 0f) }
+        assertEquals(once.value, split.value, 1e-6f)
+        assertEquals(once.velocity, split.velocity, 1e-5f)
+        val zero = ElasticSpringAxis()
+        for (rate in listOf(30, 60, 90, 120)) {
+            repeat(rate) { zero.advance(1f / rate, 0f) }
+            assertEquals(0f, zero.value, 0f)
+            assertEquals(0f, zero.velocity, 0f)
+        }
+    }
+
     @Test fun radiusScalesLinearly() {
         assertEquals(50f, ElasticGlowTuning.radius(100f, .5f), 0f)
         assertEquals(200f, ElasticGlowTuning.radius(100f, 2f), 0f)
@@ -74,8 +164,8 @@ class ElasticGlowTuningTest {
         // 形变倍率进入行程上限（邻居钳制在其后）、按压/拉伸缩放（绝对拉伸上限在其后）与接手时的按压反推。
         assertTrue(controller.contains("deformation = tuning.dragDeformation"))
         assertTrue(controller.contains("limit = ElasticDeformationTuning.travelLimit( ElasticMotionPolicy.positionLimit(group.width, group.height, density), deformation) groupWidth"))
-        assertTrue(controller.contains("ElasticVisibleExtent.scale( ElasticDeformationTuning.scale(scale.x, deformation), groupWidth, deformExtentX, capPx)"))
-        assertTrue(controller.contains("ElasticVisibleExtent.scale( ElasticDeformationTuning.scale(scale.y, deformation), groupHeight, deformExtentY, capPx)"))
+        assertTrue(controller.contains("ElasticVisibleExtent.scale( ElasticDeformationTuning.scale(scale.x, deformation) + handoffScaleX.value, groupWidth, deformExtentX, capPx)"))
+        assertTrue(controller.contains("ElasticVisibleExtent.scale( ElasticDeformationTuning.scale(scale.y, deformation) + handoffScaleY.value, groupHeight, deformExtentY, capPx)"))
         assertTrue(controller.contains("ElasticDeformationTuning.pressFromScale( observed.scaleX / owned.original.scaleX, deformation)"))
         // 光晕自己的行程参考不随形变倍率缩放：倍率为 0 时 smoothStep(0, 0, x) 会退化。
         assertTrue(controller.contains("private val limitPx = ElasticMotionPolicy.positionLimit(view.width, view.height, density)"))

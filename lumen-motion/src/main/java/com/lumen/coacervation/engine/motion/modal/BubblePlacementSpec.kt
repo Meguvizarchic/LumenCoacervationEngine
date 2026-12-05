@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.motion.modal
 
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 
 /**
  * 锚定气泡的摆放计算（纯数学，无 Android 依赖，可 JVM 直测）。
@@ -52,12 +53,12 @@ public object BubbleMotionSpec {
     const val CLOSE_EASING_X1 = 0.4f
     const val CLOSE_EASING_Y1 = 0f
     const val CLOSE_EASING_X2 = 0.2f
-    const val CLOSE_EASING_Y2 = 1f
+    const val CLOSE_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - CLOSE_EASING_X2)
 
     const val COMMIT_EASING_X1 = 0f
     const val COMMIT_EASING_Y1 = 0f
     const val COMMIT_EASING_X2 = 0.2f
-    const val COMMIT_EASING_Y2 = 1f
+    const val COMMIT_EASING_Y2 = 1f - ReturnRecoilPolicy.ARRIVAL_SLOPE * (1f - COMMIT_EASING_X2)
 
     const val ENTER_DURATION_MS = 245L
     const val CLOSE_DURATION_MS = 280L

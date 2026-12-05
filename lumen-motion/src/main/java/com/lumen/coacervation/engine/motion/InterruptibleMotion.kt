@@ -57,11 +57,13 @@ public class InterruptibleMotionContinuation(
             else 3f * (if (raw > 0f) 1f - start else start).coerceAtLeast(0f)
         raw.coerceIn(-cap, cap)
     }
-    fun value(fraction: Float): Float {
+    fun value(fraction: Float): Float = value(fraction, 0f)
+
+    internal fun value(fraction: Float, arrivalSlope: Float): Float {
         val t = fraction.coerceIn(0f, 1f)
         val t2 = t * t
         val t3 = t2 * t
         return ((2f*t3 - 3f*t2 + 1f)*start + (t3 - 2f*t2 + t)*tangent +
-            (-2f*t3 + 3f*t2)*target).coerceIn(0f, 1f)
+            (-2f*t3 + 3f*t2)*target + (t3 - t2)*delta*arrivalSlope).coerceIn(0f, 1f)
     }
 }
