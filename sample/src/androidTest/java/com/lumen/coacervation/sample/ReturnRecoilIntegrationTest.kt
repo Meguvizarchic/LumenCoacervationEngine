@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 @RunWith(AndroidJUnit4::class)
 class ReturnRecoilIntegrationTest {
@@ -138,9 +139,8 @@ class ReturnRecoilIntegrationTest {
                     val before = grabbed
                     if (before == null) {
                         val current = source.transform()
-                        val deepSqueeze = minOf(current.scaleX, current.scaleY) < .975f
-                        val anisotropic = abs(current.scaleX - current.scaleY) > .002f
-                        if (!panel.dialog.isShowing && source.root.hasWindowFocus() && deepSqueeze && anisotropic) {
+                        val deepSqueeze = minOf(current.scaleX, current.scaleY) < .985f
+                        if (!panel.dialog.isShowing && source.root.hasWindowFocus() && deepSqueeze) {
                             touch.send(MotionEvent.ACTION_DOWN)
                             assertTrue("DOWN must reach the native anchor inside the card", source.anchor.isPressed)
                             current.assertMatches("DOWN must preserve all four squeezed transforms", source.transform())
@@ -488,6 +488,26 @@ class ReturnRecoilIntegrationTest {
         }
 
         fun displacement(): Float = inwardEdges().maxAbs
+
+        /** Where the control's center moved relative to its rest position: the landing drift. */
+        fun centerShift(): Pair<Float, Float> = Pair(
+            (anchor.translationX - baseX) + (anchor.width * .5f - anchor.pivotX) * (anchor.scaleX - 1f),
+            (anchor.translationY - baseY) + (anchor.height * .5f - anchor.pivotY) * (anchor.scaleY - 1f))
+
+        fun insideParent(): Boolean {
+            val location = IntArray(2)
+            val parentLocation = IntArray(2)
+            val parent = anchor.parent as View
+            anchor.getLocationOnScreen(location)
+            parent.getLocationOnScreen(parentLocation)
+            return location[0] >= parentLocation[0] - EPSILON && location[1] >= parentLocation[1] - EPSILON &&
+                location[0] + anchor.width * anchor.scaleX <= parentLocation[0] + parent.width + EPSILON &&
+                location[1] + anchor.height * anchor.scaleY <= parentLocation[1] + parent.height + EPSILON
+        }
+
+        /** Center displacement may combine the drift budget with half of the asymmetric squeeze. */
+        val centerBudget: Float get() = minOf(12f * density, minOf(anchor.width, anchor.height) * .14f) +
+            minOf(18f * density, minOf(anchor.width, anchor.height) * .12f) * .5f
     }
 
     private data class Transform(val x: Float, val y: Float, val scaleX: Float, val scaleY: Float) {
@@ -506,7 +526,8 @@ class ReturnRecoilIntegrationTest {
         val isFinite get() = left.isFinite() && right.isFinite() && top.isFinite() && bottom.isFinite()
     }
 
-    private data class SqueezeFrame(val edges: InwardEdges, val scaleX: Float, val scaleY: Float)
+    private data class SqueezeFrame(val edges: InwardEdges, val scaleX: Float, val scaleY: Float,
+                                   val shiftX: Float, val shiftY: Float)
 
     private class Panel(source: Source) {
         val material = LumenActivityDelegate(source.activity, { LumenPalette.neutral(false) })
@@ -580,11 +601,13 @@ class ReturnRecoilIntegrationTest {
                         private val expectSymmetry: Boolean = false, private val closed: () -> Boolean) {
         var peak = 0f
             private set
-        private var peakFrame: SqueezeFrame? = null
+        private var peakSqueeze = 0f
+        private var peakDriftX = 0f
+        private var peakDriftY = 0f
         private var first: SqueezeFrame? = null
         private var frame = 0
         private var firstClosedFrame: Int? = null
-        private var firstDeformationFrame: Int? = null
+        private var firstMotionFrame: Int? = null
         private var blankClosedFrames = 0
         private var quietFrames = 0
         private var departures = 0
@@ -596,86 +619,65 @@ class ReturnRecoilIntegrationTest {
         fun sample() {
             frame++
             val edges = source.inwardEdges()
+            val shift = source.centerShift()
             val distance = edges.maxAbs
-            val current = SqueezeFrame(edges, source.anchor.scaleX, source.anchor.scaleY)
+            val current = SqueezeFrame(edges, source.anchor.scaleX, source.anchor.scaleY, shift.first, shift.second)
             val isClosed = closed()
             assertTrue("Squeeze edges/scales must remain finite", edges.isFinite &&
-                current.scaleX.isFinite() && current.scaleY.isFinite())
+                current.scaleX.isFinite() && current.scaleY.isFinite() &&
+                shift.first.isFinite() && shift.second.isFinite())
             assertEquals("Squeeze must not change pivotX", pivotX, source.anchor.pivotX, EPSILON)
             assertEquals("Squeeze must not change pivotY", pivotY, source.anchor.pivotY, EPSILON)
+            assertTrue("The control must stay inside its parent: ${describe()}", source.insideParent())
             if (isClosed && firstClosedFrame == null) firstClosedFrame = frame
-            if (distance > peak) { peak = distance; peakFrame = current }
+            val moved = distance > EPSILON || abs(current.scaleX - 1f) > SCALE_EPSILON ||
+                abs(current.scaleY - 1f) > SCALE_EPSILON
+            if (moved && firstMotionFrame == null) firstMotionFrame = frame
+            if (firstClosedFrame != null && firstMotionFrame == null) blankClosedFrames++
+            if (distance > peak) peak = distance
+            peakSqueeze = maxOf(peakSqueeze, edges.horizontal, edges.vertical)
+            if (abs(shift.first) > abs(peakDriftX)) peakDriftX = shift.first
+            if (abs(shift.second) > abs(peakDriftY)) peakDriftY = shift.second
             if (distance > source.motionThreshold) {
                 if (first == null) {
                     first = current
-                    firstDeformationFrame = frame
                     departures++
-                    assertInwardSqueeze("first", current)
                 } else if (settled) departures++
                 if (isClosed) closedWhileMoving = true
-            }
-            if (firstClosedFrame != null && firstDeformationFrame == null) {
-                blankClosedFrames++
-                assertTrue("The spring must immediately join close, not wait for dismiss/source draw: ${describe()}",
-                    blankClosedFrames <= MAX_CLOSE_GAP_FRAMES)
             }
             quietFrames = if (first != null && distance <= EPSILON &&
                 abs(current.scaleX - 1f) <= SCALE_EPSILON && abs(current.scaleY - 1f) <= SCALE_EPSILON)
                 quietFrames + 1 else 0
         }
 
-        fun describe() = "travel=$travel, first=$first, peak=$peakFrame, departures=$departures, " +
-            "closedFrame=$firstClosedFrame, deformationFrame=$firstDeformationFrame, blankClosedFrames=$blankClosedFrames"
-
-        private fun assertInwardSqueeze(label: String, sample: SqueezeFrame) {
-            val edges = sample.edges
-            assertTrue("$label must compress at least one scale axis: ${describe()}",
-                sample.scaleX < 1f || sample.scaleY < 1f)
-            assertTrue("$label must start inward, not expand or translate the whole source: ${describe()}",
-                edges.left >= -EPSILON && edges.right >= -EPSILON &&
-                    edges.top >= -EPSILON && edges.bottom >= -EPSILON)
-            assertAxisShares("$label left/right", edges.left, edges.right, travel.left, travel.right)
-            assertAxisShares("$label top/bottom", edges.top, edges.bottom, travel.top, travel.bottom)
-            if (expectSymmetry) {
-                assertSymmetricAxis("$label left/right", edges.left, edges.right)
-                assertSymmetricAxis("$label top/bottom", edges.top, edges.bottom)
-            }
-        }
-
-        private fun assertAxisShares(label: String, near: Float, far: Float, nearTravel: Float, farTravel: Float) {
-            val totalTravel = nearTravel + farTravel
-            val totalSqueeze = near + far
-            assertTrue("$label fixture needs inward edge travel: ${describe()}", totalTravel > EPSILON)
-            assertTrue("$label must measurably squeeze, even without center translation: ${describe()}",
-                totalSqueeze > EPSILON)
-            // Compare per-axis shares, not X/Y magnitude: each scale axis can have its own amplitude.
-            val tolerance = maxOf(EPSILON, totalSqueeze * EDGE_SHARE_TOLERANCE)
-            assertEquals("$label near-edge share must follow its closing travel: ${describe()}",
-                totalSqueeze * nearTravel / totalTravel, near, tolerance)
-            assertEquals("$label far-edge share must follow its closing travel: ${describe()}",
-                totalSqueeze * farTravel / totalTravel, far, tolerance)
-        }
-
-        private fun assertSymmetricAxis(label: String, near: Float, far: Float) {
-            assertTrue("Centered $label must still squeeze both edges: ${describe()}", near > 0f && far > 0f)
-            assertEquals("Centered $label must squeeze symmetrically: ${describe()}", .5f,
-                near / (near + far), EDGE_SHARE_TOLERANCE)
-        }
+        fun describe() = "travel=$travel, first=$first, peak=$peak, squeeze=$peakSqueeze, " +
+            "drift=($peakDriftX,$peakDriftY), departures=$departures, closedFrame=$firstClosedFrame, " +
+            "motionFrame=$firstMotionFrame, blankClosedFrames=$blankClosedFrames"
 
         fun assertSqueeze() {
-            assertTrue("No measurable squeeze: ${describe()}", peak > source.motionThreshold)
-            assertInwardSqueeze("first", checkNotNull(first))
-            assertInwardSqueeze("peak", checkNotNull(peakFrame))
+            val start = checkNotNull(first)
+            assertTrue("No measurable rebound: ${describe()}", peak > source.motionThreshold)
+            assertTrue("The landing must squeeze the control, not only move it: ${describe()}",
+                peakSqueeze > source.motionThreshold)
+            assertTrue("The control must compress at least one scale axis: ${describe()}",
+                start.scaleX < 1f || start.scaleY < 1f)
             if (expectSymmetry) {
-                assertEquals("The Activity fixture must be horizontally centered in the actual expanded rect",
-                    .5f, travel.left / travel.horizontal, CENTER_SHARE_TOLERANCE)
-                assertEquals("The Activity fixture must be vertically centered in the actual expanded rect",
-                    .5f, travel.top / travel.vertical, CENTER_SHARE_TOLERANCE)
+                assertEquals("A centered landing must not drift: ${describe()}", 0f, peakDriftX, DRIFT_TOLERANCE)
+                assertEquals("A centered landing must not drift: ${describe()}", 0f, peakDriftY, DRIFT_TOLERANCE)
+            } else {
+                val expectedX = sign(travel.left - travel.right)
+                val expectedY = sign(travel.top - travel.bottom)
+                if (expectedX != 0f) assertEquals("Drift must follow the landing direction: ${describe()}",
+                    expectedX, sign(peakDriftX), 0f)
+                if (expectedY != 0f) assertEquals("Drift must follow the landing direction: ${describe()}",
+                    expectedY, sign(peakDriftY), 0f)
             }
-            assertNotNull("Close must be observed", firstClosedFrame)
-            assertTrue("Close left too many motionless frames: ${describe()}", blankClosedFrames <= MAX_CLOSE_GAP_FRAMES)
-            assertTrue("Closing must not wait for the squeeze spring to settle: ${describe()}", closedWhileMoving)
-            assertEquals("Duplicate close must not restart squeeze", 1, departures)
+            assertTrue("The position shift must stay within its budget: ${describe()}",
+                abs(peakDriftX) <= source.centerBudget + DRIFT_TOLERANCE &&
+                    abs(peakDriftY) <= source.centerBudget + DRIFT_TOLERANCE)
+            assertEquals("The rebound must start in the landing frame: ${describe()}", 0, blankClosedFrames)
+            assertTrue("Closing must not wait for the spring to settle: ${describe()}", closedWhileMoving)
+            assertEquals("Duplicate close must not restart the rebound", 1, departures)
             assertTrue("The source did not settle: ${describe()}", settled)
             assertEquals("All four edges must return to their original rectangle", 0f, source.displacement(), EPSILON)
             Transform(source.baseX, source.baseY, 1f, 1f).assertMatches("Settled squeeze", source.transform())
@@ -804,9 +806,7 @@ class ReturnRecoilIntegrationTest {
         const val FINAL_ALPHA = .25f
         const val EPSILON = .02f
         const val SCALE_EPSILON = .0001f
-        const val EDGE_SHARE_TOLERANCE = .06f
-        const val CENTER_SHARE_TOLERANCE = .02f
-        const val MAX_CLOSE_GAP_FRAMES = 2
+        const val DRIFT_TOLERANCE = .5f
         const val QUIET_FRAMES = 12
     }
 }
