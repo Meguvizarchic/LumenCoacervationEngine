@@ -4,9 +4,14 @@ import android.animation.ValueAnimator
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import com.lumen.coacervation.engine.motion.RecoilPose
+import com.lumen.coacervation.engine.motion.RecoilSession
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
+import com.lumen.coacervation.engine.motion.ReturnRecoilPlan
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import com.lumen.coacervation.engine.motion.ReturnRecoilPose
 import java.lang.ref.WeakReference
@@ -46,6 +51,24 @@ internal class ReturnRecoilState {
         pendingDriftY = other.pendingDriftY
     }
 
+    fun settleVelocities() {
+        left.velocity = 0f
+        top.velocity = 0f
+        right.velocity = 0f
+        bottom.velocity = 0f
+        driftX.velocity = 0f
+        driftY.velocity = 0f
+    }
+
+    fun clearPending() {
+        pendingLeft = 0f
+        pendingTop = 0f
+        pendingRight = 0f
+        pendingBottom = 0f
+        pendingDriftX = 0f
+        pendingDriftY = 0f
+    }
+
     fun settled(tolerance: Float): Boolean =
         left.atRest(0f, tolerance) && top.atRest(0f, tolerance) && right.atRest(0f, tolerance) &&
             bottom.atRest(0f, tolerance) && driftX.atRest(0f, tolerance) && driftY.atRest(0f, tolerance) &&
@@ -69,12 +92,12 @@ internal object ElasticViewTransforms {
 
 internal class ElasticReturnRecoil private constructor(
     view: View,
-    impulse: ReturnRecoilEdges,
-    private val spring: LumenSpringSpec,
-    private val driftSpring: LumenSpringSpec,
+    landing: ReturnRecoilLanding,
+    baseSpring: LumenSpringSpec,
+    baseDriftSpring: LumenSpringSpec,
     private val onPositionChanged: (View) -> Unit,
     previous: ReturnRecoilState?
-) : Choreographer.FrameCallback, View.OnAttachStateChangeListener {
+) : Choreographer.FrameCallback, View.OnAttachStateChangeListener, RecoilSession {
     private val reference = WeakReference(view)
     private val choreographer = Choreographer.getInstance()
     private val owner = ElasticViewTransformOwner(
@@ -82,6 +105,8 @@ internal class ElasticReturnRecoil private constructor(
     private val lease = ElasticViewTransforms.leases.acquire(view, owner,
         ElasticTransform(view.translationX, view.translationY, view.scaleX, view.scaleY))
     private val state = owner.state.also { if (previous != null) it.copyFrom(previous) }
+    /** 接手时已经带着的姿态（上一段落地的余势、预拉的残余）。 */
+    private val base = ReturnRecoilState().also { it.copyFrom(state) }
     private val parent = WeakReference(view.parent)
     private val layoutLeft = view.left
     private val layoutTop = view.top
@@ -89,12 +114,30 @@ internal class ElasticReturnRecoil private constructor(
     private val height = view.height.toFloat()
     private val pivotX = view.pivotX
     private val pivotY = view.pivotY
-    private val tolerance = .025f * view.resources.displayMetrics.density
-    private val deadlineSeconds = ElasticMotionPolicy.safetySettleMillis(spring) / 1000f
+    private val density = view.resources.displayMetrics.density
+    private val tolerance = ReturnRecoilPolicy.restTolerance(width, height, density)
+    private val spring = ReturnRecoilPolicy.springFor(width, height, density, baseSpring)
+    private val driftSpring = ReturnRecoilPolicy.springFor(width, height, density, baseDriftSpring)
+    private val textSpring = ReturnRecoilPolicy.springFor(width, height, density, ReturnRecoilPolicy.TEXT_SPRING)
+    private val rampTau = ReturnRecoilPolicy.rampTau(width, height, density)
+    private val deadlineSeconds = maxOf(ElasticMotionPolicy.safetySettleMillis(spring),
+        ElasticMotionPolicy.safetySettleMillis(driftSpring),
+        ElasticMotionPolicy.safetySettleMillis(textSpring)) / 1000f
     private val room = ReturnRecoilEdges()
     private val insets = ReturnRecoilEdges()
     private val pose = ReturnRecoilPose()
     private val followers = ArrayList<Follower>(1)
+    private val textPressers = ArrayList<TextPresser>(2)
+    private val textAxis = ElasticSpringAxis()
+    private var textPending = 0f
+    private val plan: ReturnRecoilPlan
+    private val peak = ReturnRecoilEdges()
+    private var peakDriftX = 0f
+    private var peakDriftY = 0f
+    private var pressed = false
+    private var released = false
+    private var lastPressProgress = 0f
+    private var lastPressNanos = 0L
     private var driftX = 0f
     private var driftY = 0f
     private var lastFrameNanos = System.nanoTime()
@@ -103,27 +146,158 @@ internal class ElasticReturnRecoil private constructor(
 
     init {
         outwardRoom(view, room)
-        val density = view.resources.displayMetrics.density
-        val bounded = ReturnRecoilPolicy.retargetImpulse(impulse,
+        val planned = ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)
+        plan = ReturnRecoilPolicy.withinBudget(planned,
             state.left.value + state.right.value, state.top.value + state.bottom.value,
             width, height, density, spring)
-        val plan = ReturnRecoilPolicy.plan(bounded, width, height, density, room, spring, driftSpring)
-        state.pendingLeft += plan.squeeze.left
-        state.pendingTop += plan.squeeze.top
-        state.pendingRight += plan.squeeze.right
-        state.pendingBottom += plan.squeeze.bottom
-        state.pendingDriftX += plan.driftX
-        state.pendingDriftY += plan.driftY
-        // The landing frame itself already moves: no dead frame between the collapse and the rebound.
-        if (step(1f / (view.display?.refreshRate?.takeIf { it > 30f } ?: 60f))) {
-            apply()
-            view.addOnAttachStateChangeListener(this)
-            choreographer.postFrameCallback(this)
-            lastFrameNanos = System.nanoTime()
-        } else stop()
+        val rate = ReturnRecoilPolicy.landingRate(spring)
+        val floatRate = ReturnRecoilPolicy.landingRate(driftSpring)
+        peak.left = plan.squeeze.left / rate * PRESS_SHARE
+        peak.top = plan.squeeze.top / rate * PRESS_SHARE
+        peak.right = plan.squeeze.right / rate * PRESS_SHARE
+        peak.bottom = plan.squeeze.bottom / rate * PRESS_SHARE
+        peakDriftX = plan.driftX / floatRate * PRESS_SHARE
+        peakDriftY = plan.driftY / floatRate * PRESS_SHARE
+        view.addOnAttachStateChangeListener(this)
     }
 
-    fun follow(view: View) {
+    /**
+     * Seek the control's deformation to [progress] of the landing: 0 while the surface has only
+     * started to dissolve, 1 once it has arrived. Dragging back reverses it, so a predictive
+     * gesture and the collapse share one continuous curve.
+     */
+    override fun press(progress: Float) {
+        if (stopped || released) return
+        val view = reference.get()
+        if (view == null || !owns(view)) {
+            stop()
+            return
+        }
+        val clamped = progress.coerceIn(0f, 1f)
+        val now = System.nanoTime()
+        val seconds = if (lastPressNanos == 0L) 0f else ((now - lastPressNanos).coerceAtLeast(0L) / 1_000_000_000f)
+        // Two presses inside one frame must not turn a short interval into an explosive slope.
+        val rate = if (seconds > 0f) {
+            ((clamped - lastPressProgress) / seconds).coerceIn(-PRESS_RATE_LIMIT, PRESS_RATE_LIMIT)
+        } else 0f
+        lastPressProgress = clamped
+        lastPressNanos = now
+        pressed = true
+        state.clearPending()
+        val shape = clamped * clamped
+        val slope = 2f * clamped * rate
+        // 从接手的姿态过渡到本段落地的姿态：直接覆盖的话，落地窗口一开就会先归零再重新长。
+        val fade = 1f - shape
+        state.left.value = base.left.value * fade + peak.left * shape
+        state.left.velocity = base.left.velocity * fade + peak.left * slope
+        state.top.value = base.top.value * fade + peak.top * shape
+        state.top.velocity = base.top.velocity * fade + peak.top * slope
+        state.right.value = base.right.value * fade + peak.right * shape
+        state.right.velocity = base.right.velocity * fade + peak.right * slope
+        state.bottom.value = base.bottom.value * fade + peak.bottom * shape
+        state.bottom.velocity = base.bottom.velocity * fade + peak.bottom * slope
+        state.driftX.value = base.driftX.value * fade + peakDriftX * shape
+        state.driftX.velocity = base.driftX.velocity * fade + peakDriftX * slope
+        state.driftY.value = base.driftY.value * fade + peakDriftY * shape
+        state.driftY.velocity = base.driftY.velocity * fade + peakDriftY * slope
+        apply()
+    }
+
+    /**
+     * Hand over to the spring. After a press phase the matched velocity carries on, so the
+     * rebound continues the same curve; without one the landing ramps in from rest.
+     */
+    override fun release() {
+        if (stopped || released) return
+        released = true
+        if (!pressed) {
+            state.pendingLeft += plan.squeeze.left
+            state.pendingTop += plan.squeeze.top
+            state.pendingRight += plan.squeeze.right
+            state.pendingBottom += plan.squeeze.bottom
+            state.pendingDriftX += plan.driftX
+            state.pendingDriftY += plan.driftY
+        }
+        // A hand-over may only spend the elastic energy the compression budget still has, whether
+        // the pose was pressed into place or the impulse is still being ramped in.
+        val x = ReturnRecoilPolicy.velocityGain(state.left.value + state.right.value,
+            state.left.velocity + state.right.velocity,
+            ReturnRecoilPolicy.compressionLimit(width, density), spring)
+        val y = ReturnRecoilPolicy.velocityGain(state.top.value + state.bottom.value,
+            state.top.velocity + state.bottom.velocity,
+            ReturnRecoilPolicy.compressionLimit(height, density), spring)
+        val floatLimit = ReturnRecoilPolicy.driftLimit(width, height, density)
+        val fx = ReturnRecoilPolicy.velocityGain(state.driftX.value, state.driftX.velocity, floatLimit, driftSpring)
+        val fy = ReturnRecoilPolicy.velocityGain(state.driftY.value, state.driftY.velocity, floatLimit, driftSpring)
+        state.left.velocity *= x
+        state.right.velocity *= x
+        state.top.velocity *= y
+        state.bottom.velocity *= y
+        state.driftX.velocity *= fx
+        state.driftY.velocity *= fy
+        if (textPressers.isNotEmpty()) {
+            // The landing amount is how much of the compression budget the landing actually spends.
+            val rate = ReturnRecoilPolicy.landingRate(spring)
+            val amount = ((plan.squeeze.left + plan.squeeze.right) / rate /
+                ReturnRecoilPolicy.compressionLimit(width, density) +
+                (plan.squeeze.top + plan.squeeze.bottom) / rate /
+                ReturnRecoilPolicy.compressionLimit(height, density)) * .5f
+            textPending = ReturnRecoilPolicy.textDepth(amount) * ReturnRecoilPolicy.landingRate(textSpring)
+        }
+        start()
+    }
+
+    /** Drop the momentum that is still being released; the control simply floats back to rest. */
+    override fun calm() {
+        state.clearPending()
+        state.settleVelocities()
+        textPending = 0f
+        textAxis.velocity = 0f
+        if (pressed && !released) {
+            released = true
+            start()
+        } else if (!released) stop()
+    }
+
+    override fun cancel() {
+        stop()
+    }
+
+    override fun pose(): RecoilPose = RecoilPose(
+        squeezeLeft = state.left.value / width,
+        squeezeTop = state.top.value / height,
+        squeezeRight = state.right.value / width,
+        squeezeBottom = state.bottom.value / height,
+        driftX = state.driftX.value,
+        driftY = state.driftY.value,
+        velocityLeft = state.left.velocity / width,
+        velocityTop = state.top.velocity / height,
+        velocityRight = state.right.velocity / width,
+        velocityBottom = state.bottom.velocity / height,
+        velocityDriftX = state.driftX.velocity,
+        velocityDriftY = state.driftY.velocity,
+        sourceWidth = width,
+        sourceHeight = height
+    )
+
+    /** Let every text block inside [container] be pressed on its own curve when the surface lands. */
+    override fun pressTextsIn(container: View) {
+        if (stopped) return
+        fun add(view: View, depth: Int) {
+            if (textPressers.size >= 4) return
+            if (view is TextView && view !== reference.get() && view.isAttachedToWindow &&
+                view.width > 0 && view.height > 0 && view.scaleX == 1f && view.scaleY == 1f) {
+                textPressers.add(TextPresser(view))
+                return
+            }
+            if (view is ViewGroup && depth < 2) {
+                for (index in 0 until view.childCount) add(view.getChildAt(index), depth + 1)
+            }
+        }
+        add(container, 0)
+    }
+
+    override fun follow(view: View) {
         val source = reference.get() ?: return
         if (stopped || !view.isAttachedToWindow || view === source || view.scaleX <= 0f || view.scaleY <= 0f) return
         val sourceLocation = IntArray(2)
@@ -138,23 +312,12 @@ internal class ElasticReturnRecoil private constructor(
     override fun doFrame(frameTimeNanos: Long) {
         if (stopped) return
         val view = reference.get()
-        if (view == null || !view.isAttachedToWindow || !view.isShown ||
-            view.parent !== parent.get() || view.left != layoutLeft || view.top != layoutTop ||
-            view.width.toFloat() != width || view.height.toFloat() != height ||
-            view.pivotX != pivotX || view.pivotY != pivotY ||
-            !ElasticViewTransforms.leases.owns(view, lease) ||
-            view.translationX != lease.writtenX || view.translationY != lease.writtenY ||
-            view.scaleX != lease.writtenScaleX || view.scaleY != lease.writtenScaleY ||
-            !ValueAnimator.areAnimatorsEnabled()) {
+        if (view == null || !owns(view)) {
             stop()
             return
         }
-        val durationScale = AnimatorDurationScale.current(view.context)
-        if (durationScale <= 0f) {
-            stop()
-            return
-        }
-        val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) / durationScale
+        val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) /
+            AnimatorDurationScale.current(view.context)
         lastFrameNanos = frameTimeNanos
         if (!step(seconds)) {
             stop()
@@ -164,8 +327,29 @@ internal class ElasticReturnRecoil private constructor(
         choreographer.postFrameCallback(this)
     }
 
+    private fun owns(view: View): Boolean =
+        view.isAttachedToWindow && view.isShown &&
+            view.parent === parent.get() && view.left == layoutLeft && view.top == layoutTop &&
+            view.width.toFloat() == width && view.height.toFloat() == height &&
+            view.pivotX == pivotX && view.pivotY == pivotY &&
+            ElasticViewTransforms.leases.owns(view, lease) &&
+            view.translationX == lease.writtenX && view.translationY == lease.writtenY &&
+            view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY &&
+            ValueAnimator.areAnimatorsEnabled() && AnimatorDurationScale.current(view.context) > 0f
+
+    private fun start() {
+        val view = reference.get() ?: return
+        if (!step(1f / (view.display?.refreshRate?.takeIf { it > 30f } ?: 60f))) {
+            stop()
+            return
+        }
+        apply()
+        choreographer.postFrameCallback(this)
+        lastFrameNanos = System.nanoTime()
+    }
+
     private fun step(seconds: Float): Boolean {
-        val release = ReturnRecoilPolicy.rampRelease(seconds)
+        val release = ReturnRecoilPolicy.rampRelease(seconds, rampTau)
         val keep = 1f - release
         state.left.velocity += state.pendingLeft * release
         state.pendingLeft *= keep
@@ -185,8 +369,16 @@ internal class ElasticReturnRecoil private constructor(
         state.bottom.advance(seconds, 0f, spring.stiffness, spring.dampingRatio)
         state.driftX.advance(seconds, 0f, driftSpring.stiffness, driftSpring.dampingRatio)
         state.driftY.advance(seconds, 0f, driftSpring.stiffness, driftSpring.dampingRatio)
+        val textRelease = ReturnRecoilPolicy.rampRelease(seconds, rampTau)
+        textAxis.velocity += textPending * textRelease
+        textPending *= 1f - textRelease
+        textAxis.advance(seconds, 0f, textSpring.stiffness, textSpring.dampingRatio)
         elapsedSeconds += seconds
-        return !state.settled(tolerance) && elapsedSeconds < deadlineSeconds
+        // The text axis is a scale, not a length: it needs its own rest tolerance, and the landing
+        // is over only once the frame and the text have both come to rest.
+        val textSettled = textAxis.atRest(0f, TEXT_REST_TOLERANCE) &&
+            kotlin.math.abs(textPending) < TEXT_REST_PENDING
+        return !(state.settled(tolerance) && textSettled) && elapsedSeconds < deadlineSeconds
     }
 
     private fun apply() {
@@ -208,6 +400,11 @@ internal class ElasticReturnRecoil private constructor(
         while (index < followers.size) {
             if (followers[index].apply()) index++ else followers.removeAt(index).restore()
         }
+        val depth = textAxis.value.coerceIn(0f, TEXT_DEPTH_MAX)
+        index = 0
+        while (index < textPressers.size) {
+            if (textPressers[index].apply(depth)) index++ else textPressers.removeAt(index).restore()
+        }
     }
 
     private fun stop(restore: Boolean = true, release: Boolean = true) {
@@ -216,6 +413,8 @@ internal class ElasticReturnRecoil private constructor(
         choreographer.removeFrameCallback(this)
         for (index in followers.indices) followers[index].restore()
         followers.clear()
+        for (index in textPressers.indices) textPressers[index].restore()
+        textPressers.clear()
         val view = reference.get() ?: return
         view.removeOnAttachStateChangeListener(this)
         if (!ElasticViewTransforms.leases.owns(view, lease)) return
@@ -231,6 +430,33 @@ internal class ElasticReturnRecoil private constructor(
 
     override fun onViewAttachedToWindow(view: View) = Unit
     override fun onViewDetachedFromWindow(view: View) = stop()
+
+    private inner class TextPresser(view: View) {
+        private val reference = WeakReference(view)
+        private val pivotX = view.pivotX
+        private val pivotY = view.pivotY
+        private var writtenScaleX = view.scaleX
+        private var writtenScaleY = view.scaleY
+
+        fun apply(depth: Float): Boolean {
+            val view = reference.get() ?: return false
+            if (!view.isAttachedToWindow || view.scaleX != writtenScaleX || view.scaleY != writtenScaleY ||
+                view.pivotX != pivotX || view.pivotY != pivotY) return false
+            writtenScaleX = 1f - depth
+            writtenScaleY = 1f - depth
+            view.scaleX = writtenScaleX
+            view.scaleY = writtenScaleY
+            view.invalidate()
+            return true
+        }
+
+        fun restore() {
+            val view = reference.get() ?: return
+            if (view.scaleX == writtenScaleX) view.scaleX = 1f
+            if (view.scaleY == writtenScaleY) view.scaleY = 1f
+            view.invalidate()
+        }
+    }
 
     private inner class Follower(view: View, private val anchorLeft: Float, private val anchorTop: Float) {
         private val reference = WeakReference(view)
@@ -276,13 +502,25 @@ internal class ElasticReturnRecoil private constructor(
     }
 
     companion object {
-        fun start(view: View, impulse: ReturnRecoilEdges, spring: LumenSpringSpec,
-                  onPositionChanged: (View) -> Unit = ::invalidateSurfaces): ElasticReturnRecoil? {
+        /** The pressed pose stops short of the peak; the spring's matched velocity carries the rest. */
+        private const val PRESS_SHARE = .6f
+        private const val TEXT_DEPTH_MAX = .08f
+        /** The text axis is a scale fraction, so its rest tolerance is a share of the text size. */
+        private const val TEXT_REST_TOLERANCE = .0005f
+        private const val TEXT_REST_PENDING = .01f
+        /** Fastest press the hand-over velocity is derived from, in landing progress per second. */
+        private const val PRESS_RATE_LIMIT = 60f
+
+        fun start(view: View, landing: ReturnRecoilLanding,
+                  spring: LumenSpringSpec = ReturnRecoilPolicy.LANDING_SPRING,
+                  onPositionChanged: (View) -> Unit = ::invalidateSurfaces,
+                  seed: ReturnRecoilState? = null): ElasticReturnRecoil? {
             if (!view.isAttachedToWindow || !view.isShown || !ValueAnimator.areAnimatorsEnabled() ||
                 view.width <= 0 || view.height <= 0 || view.scaleX <= 0f || view.scaleY <= 0f ||
-                !impulse.left.isFinite() || !impulse.top.isFinite() ||
-                !impulse.right.isFinite() || !impulse.bottom.isFinite() ||
-                (impulse.left == 0f && impulse.top == 0f && impulse.right == 0f && impulse.bottom == 0f)) return null
+                !landing.travel.left.isFinite() || !landing.travel.top.isFinite() ||
+                !landing.travel.right.isFinite() || !landing.travel.bottom.isFinite() ||
+                (landing.travel.left == 0f && landing.travel.top == 0f &&
+                    landing.travel.right == 0f && landing.travel.bottom == 0f && !landing.hasTitle)) return null
             val previous = ElasticViewTransforms.leases.owner(view)
             if (previous != null && !previous.returnRecoil) return null
             val current = ElasticViewTransforms.leases.current(view)
@@ -292,15 +530,49 @@ internal class ElasticReturnRecoil private constructor(
                 previous.cancel()
                 return null
             }
-            val previousState = previous?.state
+            // 显式带来的姿态优先：它是按本控件几何换算过的，不能再被上一位占用者的原值覆盖。
+            val previousState = seed ?: previous?.state
             previous?.relinquish?.invoke()
-            return ElasticReturnRecoil(view, impulse, spring, ReturnRecoilPolicy.DRIFT_SPRING,
+            return ElasticReturnRecoil(view, landing, spring, ReturnRecoilPolicy.DRIFT_SPRING,
                 onPositionChanged, previousState)
         }
 
         fun cancel(view: View) {
             ElasticViewTransforms.leases.owner(view)?.cancel?.invoke()
         }
+
+        /**
+         * 接手另一段正在弹的回弹：姿态与动量一起换算到 [view] 的几何上，弹簧从交接处继续，
+         * 不再补一次冲量。控件几何变了（收起后变矮）时用它换驱动，形变与速度都不跳。
+         */
+        internal fun resume(view: View, from: RecoilSession, spring: LumenSpringSpec,
+                            onPositionChanged: (View) -> Unit): ElasticReturnRecoil? {
+            val driver = start(view, RESUME_LANDING, spring, onPositionChanged,
+                seedOf(from.pose(), view)) ?: return null
+            driver.pressed = true
+            driver.release()
+            return driver
+        }
+
+        /** 姿态按目标几何换算：压缩比例不变，浮移与速度补偿成局部到屏幕的映射连续。 */
+        internal fun seedOf(pose: RecoilPose, view: View): ReturnRecoilState = ReturnRecoilState().apply {
+            left.value = pose.squeezeLeft * view.width
+            top.value = pose.squeezeTop * view.height
+            right.value = pose.squeezeRight * view.width
+            bottom.value = pose.squeezeBottom * view.height
+            left.velocity = pose.velocityLeft * view.width
+            top.velocity = pose.velocityTop * view.height
+            right.velocity = pose.velocityRight * view.width
+            bottom.velocity = pose.velocityBottom * view.height
+            // 挤压比例换算后上/左沿会挪位，用浮移（连同它的速度）补回去，映射整体不变。
+            driftX.value = pose.driftX + pose.squeezeLeft * pose.sourceWidth - left.value
+            driftY.value = pose.driftY + pose.squeezeTop * pose.sourceHeight - top.value
+            driftX.velocity = pose.velocityDriftX + pose.velocityLeft * pose.sourceWidth - left.velocity
+            driftY.velocity = pose.velocityDriftY + pose.velocityTop * pose.sourceHeight - top.velocity
+        }
+
+        /** 只承载姿态的空落地：接手时不再产生新的挤压量。 */
+        private val RESUME_LANDING = ReturnRecoilLanding(ReturnRecoilEdges(), ReturnRecoilEdges(), hasTitle = true)
 
         private fun outwardRoom(view: View, out: ReturnRecoilEdges) {
             val location = IntArray(2)
@@ -319,6 +591,25 @@ internal class ElasticReturnRecoil private constructor(
                 top = minOf(top, (location[1] - bounds[1]).toFloat())
                 right = minOf(right, (bounds[0] + parent.width - location[0] - view.width).toFloat())
                 bottom = minOf(bottom, (bounds[1] + parent.height - location[1] - view.height).toFloat())
+                // A row must not float or expand into the neighbour it is stacked against.
+                val siblings = FloatArray(parent.childCount * 4) { Float.NaN }
+                for (index in 0 until parent.childCount) {
+                    val sibling = parent.getChildAt(index)
+                    if (sibling === view || sibling.visibility != View.VISIBLE ||
+                        sibling.width <= 0 || sibling.height <= 0) continue
+                    sibling.getLocationOnScreen(bounds)
+                    siblings[index * 4] = bounds[0].toFloat()
+                    siblings[index * 4 + 1] = bounds[1].toFloat()
+                    siblings[index * 4 + 2] = (bounds[0] + sibling.width).toFloat()
+                    siblings[index * 4 + 3] = (bounds[1] + sibling.height).toFloat()
+                }
+                val gaps = FloatArray(4)
+                ElasticMotionGroupPolicy.neighborGaps(location[0].toFloat(), location[1].toFloat(),
+                    (location[0] + view.width).toFloat(), (location[1] + view.height).toFloat(), siblings, gaps)
+                if (gaps[0].isFinite()) left = minOf(left, gaps[0].coerceAtLeast(0f))
+                if (gaps[1].isFinite()) top = minOf(top, gaps[1].coerceAtLeast(0f))
+                if (gaps[2].isFinite()) right = minOf(right, gaps[2].coerceAtLeast(0f))
+                if (gaps[3].isFinite()) bottom = minOf(bottom, gaps[3].coerceAtLeast(0f))
             }
             out.left = left.coerceAtLeast(0f)
             out.top = top.coerceAtLeast(0f)
@@ -327,7 +618,7 @@ internal class ElasticReturnRecoil private constructor(
         }
 
         // Parent transforms alone do not re-record descendant glass sampling origins.
-        private fun invalidateSurfaces(view: View) {
+        internal fun invalidateSurfaces(view: View) {
             view.invalidate()
             if (view is ViewGroup) for (index in 0 until view.childCount) {
                 val child = view.getChildAt(index)

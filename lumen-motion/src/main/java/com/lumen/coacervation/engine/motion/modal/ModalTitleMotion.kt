@@ -229,6 +229,14 @@ public class ModalTitleMotion private constructor(
         apply(expansion)
     }
 
+    /** 标题从展开端飞回来源行的行程（根坐标，px）；未在迁移时返回 false。 */
+    internal fun landingTravel(out: FloatArray): Boolean {
+        if (!active) return false
+        out[0] = startX - endX
+        out[1] = startBaseline - endBaseline
+        return true
+    }
+
     fun apply(expansion: Float) {
         if (!active) return
         val p = expansion.coerceIn(0f, 1f)

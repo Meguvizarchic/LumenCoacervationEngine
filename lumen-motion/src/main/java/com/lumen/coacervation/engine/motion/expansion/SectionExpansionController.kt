@@ -8,8 +8,13 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
+import com.lumen.coacervation.engine.motion.LumenRecoil
+import com.lumen.coacervation.engine.motion.RecoilSession
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 手风琴分节的展开/收起驱动器（「兼容」「外观」「进阶/分类」共用）。
@@ -32,7 +37,9 @@ public class SectionExpansionController(
     private val chevron: View,
     private val density: Float,
     cornerRadiusDp: Float = CARD_CORNER_DP,
-    private val notifyPositionChanged: () -> Unit
+    private val notifyPositionChanged: () -> Unit,
+    /** 选择性接入落地回弹（[LumenRecoil]）：不接就完全不影响既有行为。 */
+    private val recoil: Boolean = false
 ) {
     private val spring = ExpansionMotionPolicy.Spring()
     private val featherPx = ExpansionMotionPolicy.FEATHER_DP * density
@@ -178,6 +185,28 @@ public class SectionExpansionController(
     private var pendingSetup: ViewTreeObserver.OnPreDrawListener? = null
     private var ticking = false
     private var lastFrameNanos = 0L
+    private val recoilSessions = ArrayList<RecoilSession>(2)
+    private var recoilPending = false
+    private var recoilReleased = false
+    private var anticipation: RecoilSession? = null
+    private var anticipationStartNanos = 0L
+
+    private val anticipationCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            val session = anticipation ?: return
+            // 从第一帧开始计时：早一帧建驱动、晚一帧才回调，第一步就会直接跳到窗口中段。
+            if (anticipationStartNanos == 0L) anticipationStartNanos = System.nanoTime()
+            val seconds = (System.nanoTime() - anticipationStartNanos) / 1_000_000_000f
+            val progress = (seconds / ANTICIPATION_SECONDS).coerceIn(0f, 1f)
+            session.press(sqrt(progress))
+            if (progress >= 1f) {
+                anticipation = null
+                session.release()
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
 
     /** 当前逻辑目标态；与宿主侧的布尔标志互为冗余但独立可信。 */
     var expanded = false
@@ -198,7 +227,10 @@ public class SectionExpansionController(
             val atRest = spring.step(dt)
             card.invalidate()
             if (atRest) finish(spring.target >= 0.5f)
-            else Choreographer.getInstance().postFrameCallback(this)
+            else {
+                pressRecoil()
+                Choreographer.getInstance().postFrameCallback(this)
+            }
         }
     }
 
@@ -217,6 +249,8 @@ public class SectionExpansionController(
         }
         expanded = target
         spring.target = if (target) 1f else 0f
+        // 反转或重入：上一段落地的余势先收掉，新方向到自己的落地窗口再重新起。
+        calmRecoil()
         if (target) {
             if (pendingSetup != null) return // 展开布点已排队，等首帧
             if (content.visibility == View.VISIBLE && contentHeightPx > 0) {
@@ -391,6 +425,8 @@ public class SectionExpansionController(
         if (ticking || frame == null) return
         ticking = true
         lastFrameNanos = 0L
+        // 预拉必须等几何采集完（布局已落地、卡片尺寸稳定）才起：早一帧起，卡片长高就会让驱动自行退出。
+        if (recoil && spring.target >= 0.5f) startAnticipation()
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
@@ -455,10 +491,113 @@ public class SectionExpansionController(
         card.clipBounds = null
     }
 
+    /**
+     * 落地回弹全程压在分节卡片上：卡片才有边框，标题行只是它上面的一截，压标题行会让
+     * 边框在交接那一帧从静止位跳到被压的位置。
+     */
+    private fun startRecoil(expanding: Boolean) {
+        calmRecoil()
+        val travel = contentHeightPx.toFloat()
+        if (travel <= 0f) return
+        val velocity = abs(spring.v) * travel
+        val edges = if (expanding) {
+            ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity),
+                titleTravelX = 0f, titleTravelY = travel, hasTitle = true)
+        } else {
+            ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity))
+        }
+        LumenRecoil.start(card, edges, { notifyPositionChanged() })?.let(recoilSessions::add)
+    }
+
+    /**
+     * 展开的预备：点下去那一刻卡片先被往下拉一下——手风琴是被拉动之后才不得不伸出来的，
+     * 这一下就是"有东西要被拉伸出来了"的信号，随后与展开重叠着放掉，不留空档。
+     * 只能上沿被拉下去、下沿不动，读起来才是"被拉动"而不是"被压扁"。
+     */
+    private fun startAnticipation() {
+        val travel = card.height.toFloat() * ANTICIPATION_TRAVEL
+        if (travel <= 0f) return
+        val edges = ReturnRecoilLanding(ReturnRecoilEdges(top = travel), ReturnRecoilEdges(),
+            titleTravelX = 0f, titleTravelY = travel, hasTitle = true)
+        anticipation = LumenRecoil.start(card, edges, { notifyPositionChanged() }) ?: return
+        anticipationStartNanos = 0L
+        Choreographer.getInstance().postFrameCallback(anticipationCallback)
+    }
+
+    private fun stopAnticipation(calm: Boolean) {
+        val session = anticipation ?: return
+        anticipation = null
+        Choreographer.getInstance().removeFrameCallback(anticipationCallback)
+        if (calm) session.calm() else session.cancel()
+    }
+
+    private fun pressRecoil() {
+        if (!recoil || recoilPending || recoilReleased) return
+        val expanding = spring.target >= 0.5f
+        val remaining = abs(spring.target - spring.p)
+        if (remaining > PRESS_FROM) return
+        if (recoilSessions.isEmpty()) startRecoil(expanding)
+        val progress = ((PRESS_FROM - remaining) / (PRESS_FROM - PRESS_TO)).coerceIn(0f, 1f)
+        // 驱动内部按 progress² 施压；这里先开方，让挤压在窗口里线性长出来——窗口挂在还看得见
+        // 位移的那一段，动画没停之前控件就已经被压下去了。
+        for (session in recoilSessions) session.press(sqrt(progress))
+        if (progress >= 1f) {
+            // 压满就放手：此时表面还在走（后面还有一段几乎不动的弹簧尾巴），交接带着速度，
+            // 回弹与收尾重叠。等到弹簧报静止再放，中间那约一百毫秒就是"完全收起来之后才弹"。
+            for (session in recoilSessions) session.release()
+            recoilReleased = true
+        }
+    }
+
+    /** 收起的落地帧：卡片此刻已是收起后的几何，由共享帧在布局生效后调用。 */
+    private fun landRecoil() {
+        if (!recoilPending) return
+        recoilPending = false
+        // 途中那一段已经带着速度在弹：姿态与动量原样换到收起后的几何上继续，弹簧不再补冲量。
+        val holding = recoilSessions.firstOrNull()
+        recoilSessions.clear()
+        if (holding != null) {
+            LumenRecoil.resume(card, holding) { notifyPositionChanged() }?.let(recoilSessions::add)
+                ?: holding.calm()
+            return
+        }
+        startRecoil(expanding = false)
+        for (session in recoilSessions) session.release()
+        recoilSessions.clear()
+    }
+
+    private fun calmRecoil() {
+        recoilPending = false
+        recoilReleased = false
+        stopAnticipation(calm = true)
+        for (session in recoilSessions) session.calm()
+        recoilSessions.clear()
+    }
+
+    private fun cancelRecoil() {
+        recoilPending = false
+        recoilReleased = false
+        stopAnticipation(calm = false)
+        for (session in recoilSessions) session.cancel()
+        recoilSessions.clear()
+    }
+
     /** GONE 先触发布局；退休、几何重读与所有共享属性的写回统一在下一次 preDraw。 */
     private fun finish(toExpanded: Boolean) {
         ticking = false
         retiring = true
+        if (recoil) {
+            if (!recoilReleased) {
+                if (recoilSessions.isEmpty()) startRecoil(toExpanded)
+                if (toExpanded) {
+                    for (session in recoilSessions) session.release()
+                    recoilSessions.clear()
+                }
+                // 收起：标题行保持压住，等卡片在布局生效帧接棒。
+                recoilReleased = true
+            }
+            if (!toExpanded) recoilPending = true
+        }
         content.visibility = if (toExpanded) View.VISIBLE else View.GONE
         chevron.rotation = if (toExpanded) ExpansionMotionPolicy.CHEVRON_DEGREES else 0f
         card.invalidate()
@@ -484,6 +623,7 @@ public class SectionExpansionController(
         spring.v = 0f
         spring.target = spring.p
         ticking = false
+        cancelRecoil()
         content.visibility = if (target) View.VISIBLE else View.GONE
         clearClip()
         resetOffsets()
@@ -495,6 +635,7 @@ public class SectionExpansionController(
         teardown()
         clearClip()
         resetOffsets()
+        cancelRecoil()
         rows = emptyList()
     }
 
@@ -560,6 +701,7 @@ public class SectionExpansionController(
                     retired.add(controller)
                     controller.clearClip()
                     controller.resetOffsets()
+                    controller.landRecoil()
                 }
             }
             offsets.begin()
@@ -755,6 +897,18 @@ public class SectionExpansionController(
 
         /** 与四个分节卡片 `skinCardBackground(surface, 12f)` 的圆角一致。 */
         const val CARD_CORNER_DP = 12f
+
+        /** 预压窗口：还剩这么多行程时开始压。 */
+        const val PRESS_FROM = .2f
+
+        /** 压满就放手——此时表面还在走，交接带着速度，回弹与收尾重叠。 */
+        const val PRESS_TO = .05f
+
+        /** 点按瞬间的向下预拉时长：够看清"有东西要被拉伸出来了"，又不拖慢展开。 */
+        const val ANTICIPATION_SECONDS = .11f
+
+        /** 预拉行程相对卡片高度的倍数：够大才能把上沿的让位量顶到预算附近。 */
+        const val ANTICIPATION_TRAVEL = 1.5f
 
         /** scrollY 与上一帧写入值的偏差超过它就判定"用户自己在滚"，让位。 */
         const val SCROLL_YIELD_PX = 2

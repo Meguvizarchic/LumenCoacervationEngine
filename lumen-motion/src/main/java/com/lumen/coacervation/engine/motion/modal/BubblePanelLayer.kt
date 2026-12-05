@@ -17,6 +17,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.graphics.withSave
 import com.lumen.coacervation.engine.motion.MotionRect
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 
 /** 三个顶栏气泡专用：玻璃表面、原生内容、图标轮廓独立，不缩放文字或改变布局。 */
@@ -149,6 +151,18 @@ public class BubblePanelLayer(
     fun setPlacement(value: BubblePlacement) { placement = value }
     fun setAnchor(value: MotionRect) {
         sourceBounds.set(value.left, value.top, value.right, value.bottom)
+    }
+
+    /** 气泡本体收拢到来源图标各边要走多远；几何不可用时返回 null。 */
+    internal fun returnLanding(velocity: ReturnRecoilEdges): ReturnRecoilLanding? {
+        if (!prepared || placement?.isUsable != true || sourceBounds.isEmpty ||
+            content.width <= 0 || content.height <= 0) return null
+        val travel = ReturnRecoilEdges(
+            sourceBounds.left - content.left, sourceBounds.top - content.top,
+            content.right - sourceBounds.right, content.bottom - sourceBounds.bottom)
+        if (!travel.left.isFinite() || !travel.top.isFinite() ||
+            !travel.right.isFinite() || !travel.bottom.isFinite()) return null
+        return ReturnRecoilLanding(travel, velocity)
     }
 
     internal fun sampleReturnMomentum(momentum: ReturnRecoilMomentum, now: Long, reset: Boolean = false): Boolean {

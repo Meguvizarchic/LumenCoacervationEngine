@@ -175,7 +175,7 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         background = lumen.cardBackground(palette.surface)
     }
     lateinit var expansion: SectionExpansionController
-    accordion.addView(LinearLayout(this).apply {
+    val accordionHeader = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(18), dp(16), dp(18), dp(16))
@@ -189,11 +189,12 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(chevron)
         setOnClickListener { expansion.setExpanded(!expansion.expanded) }
-    })
+    }
+    accordion.addView(accordionHeader)
     accordion.addView(accordionContent, LinearLayout.LayoutParams(-1, -2))
     content.addView(accordion, cardParams())
     expansion = SectionExpansionController(accordion, accordionContent, chevron, density,
-        notifyPositionChanged = { lumen.notifyPositionChanged() })
+        notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = true)
 
     content.addView(caption("多级手风琴拖动对照：展开第一级后，长按首级标题向下拖动；再长按第二级标题对照。"))
     content.addView(buildNestedDragCard(palette), cardParams().apply {
@@ -326,7 +327,7 @@ private fun SampleActivity.buildNestedDragCard(palette: LumenPalette): LinearLay
         card.addView(header, LinearLayout.LayoutParams(-1, -2))
         card.addView(body, LinearLayout.LayoutParams(-1, -2))
         val controller = SectionExpansionController(card, body, arrow, density,
-            notifyPositionChanged = { lumen.notifyPositionChanged() })
+            notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = true)
         nestedDragExpansions.add(controller)
         controller.setExpanded(initiallyExpanded, false)
         header.setOnClickListener { controller.setExpanded(!controller.expanded) }

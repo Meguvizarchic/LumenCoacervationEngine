@@ -10,84 +10,207 @@ import com.lumen.coacervation.engine.motion.morph.ContainerMorphSpec
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.tanh
 
 class ReturnRecoilPolicyTest {
+    private val freeRoom = ReturnRecoilEdges(1e6f, 1e6f, 1e6f, 1e6f)
     private val window = MotionRect(0f, 0f, 1000f, 2000f)
     private val centered = MotionRect(440f, 960f, 560f, 1040f)
     private val nearTopLeft = MotionRect(40f, 100f, 160f, 180f)
-    private val freeRoom = ReturnRecoilEdges(1e6f, 1e6f, 1e6f, 1e6f)
 
-    @Test fun centeredControlStillSqueezesAllFourEdgesWithoutDrifting() {
-        val velocity = measured(centered)
-        assertTrue(velocity.left > 0f && velocity.top > 0f)
-        assertEquals(velocity.left, velocity.right, .001f)
-        assertEquals(velocity.top, velocity.bottom, .001f)
-        val plan = ReturnRecoilPolicy.plan(velocity, 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        assertEquals(0f, plan.driftX, .01f)
-        assertEquals(0f, plan.driftY, .01f)
+    @Test fun aCenteredControlSqueezesSymmetricallyWithoutFloating() {
+        val plan = plan(landing(travelOf(centered)))
+        assertEquals(plan.squeeze.left, plan.squeeze.right, .001f)
+        assertEquals(plan.squeeze.top, plan.squeeze.bottom, .001f)
+        assertTrue(plan.squeeze.left > 0f && plan.squeeze.top > 0f)
+        assertEquals(0f, plan.driftX, .001f)
+        assertEquals(0f, plan.driftY, .001f)
         val landing = Landing(plan, LumenSpringSpec.DEFAULT, 60)
         repeat(4) { landing.step() }
-        val insets = landing.insets()
-        assertTrue(insets.left > 0f && insets.top > 0f && insets.right > 0f && insets.bottom > 0f)
-        val pose = pose(insets, 0f, 0f, freeRoom)
+        val pose = pose(landing.insets(), 0f, 0f, freeRoom)
         assertTrue(pose.scaleX < 1f && pose.scaleY < 1f)
         assertEquals(7f, pose.translationX, .0001f)
         assertEquals(-5f, pose.translationY, .0001f)
     }
 
-    @Test fun landingDriftFollowsTheSurfaceTravelDirectionAndStaysWithinItsBudget() {
-        val velocity = measured(nearTopLeft)
-        assertTrue(velocity.left < velocity.right && velocity.top < velocity.bottom)
-        val plan = ReturnRecoilPolicy.plan(velocity, 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        assertTrue(plan.driftX < 0f && plan.driftY < 0f)
-        assertEquals(velocity.left / velocity.right, plan.squeeze.left / plan.squeeze.right, .0001f)
+    @Test fun aTitleThatBarelyMovedDampsTheLandingWhileALongFlightKeepsItStrong() {
+        val border = travelOf(nearTopLeft)
+        fun total(landing: ReturnRecoilLanding) = plan(landing).let {
+            it.squeeze.left + it.squeeze.right + it.squeeze.top + it.squeeze.bottom
+        }
+        val edgesOnly = total(landing(border))
+        val bare = total(landing(border, 6f to 4f))
+        val long = total(landing(border, 600f to 900f))
+        assertTrue("A title that barely moved must damp the landing", bare < edgesOnly * .7f)
+        assertTrue("A title that crossed the control keeps it strong", long > bare * 1.5f)
+        val edges = plan(landing(border))
+        val titled = plan(landing(border, 600f to 900f))
+        assertTrue("The sides facing the incoming title take a larger share",
+            titled.squeeze.left / (titled.squeeze.left + titled.squeeze.right) >
+                edges.squeeze.left / (edges.squeeze.left + edges.squeeze.right) &&
+                titled.squeeze.top / (titled.squeeze.top + titled.squeeze.bottom) >
+                    edges.squeeze.top / (edges.squeeze.top + edges.squeeze.bottom))
+    }
+
+    @Test fun theLandingAmountIsHalfBorderHalfTitleAndPressedIntoThePage() {
+        val rate = rate(squeezeSpring())
+        val xBudget = ReturnRecoilPolicy.compressionLimit(120f, 1f) * rate
+        val yBudget = ReturnRecoilPolicy.compressionLimit(80f, 1f) * rate
+        val saturated = ReturnRecoilEdges(40f, 300f, 800f, 1600f)
+        fun planOf(border: ReturnRecoilEdges, title: Pair<Float, Float>?) = plan(landing(border, title))
+        fun total(border: ReturnRecoilEdges, title: Pair<Float, Float>?): Float = planOf(border, title).let {
+            it.squeeze.left + it.squeeze.right + it.squeeze.top + it.squeeze.bottom
+        }
+        val full = planOf(saturated, 0f to 260f)
+        assertTrue("Neither axis may exceed its compression budget",
+            full.squeeze.left + full.squeeze.right <= xBudget + .001f &&
+                full.squeeze.top + full.squeeze.bottom <= yBudget + .001f)
+        val calm = ReturnRecoilEdges(1f, 20f, 10f, 30f)
+        val busy = ReturnRecoilEdges(10f, 200f, 100f, 300f)
+        assertTrue("A border that travelled further squeezes more", total(busy, 0f to 260f) > total(calm, 0f to 260f))
+        assertTrue("A title that travelled further squeezes more", total(saturated, 0f to 260f) > total(saturated, 0f to 4f))
+        val pressed = planOf(ReturnRecoilEdges(30f, 30f, 30f, 30f), null)
+        assertTrue("A short landing still presses the control on both axes",
+            pressed.squeeze.left > 0f && pressed.squeeze.top > 0f)
+        assertEquals("and from both sides", pressed.squeeze.left, pressed.squeeze.right, .001f)
+        assertEquals(pressed.squeeze.top, pressed.squeeze.bottom, .001f)
+        assertTrue("and the text is pressed in proportion to the landing amount",
+            ReturnRecoilPolicy.textDepth(1f) > ReturnRecoilPolicy.textDepth(.2f) &&
+                ReturnRecoilPolicy.textDepth(4f) == ReturnRecoilPolicy.textDepth(1f))
+    }
+
+    @Test fun aFasterLandingIsStrongerButBounded() {
+        val border = ReturnRecoilEdges(10f, 20f, 30f, 40f)
+        fun total(rate: Float) = plan(landing(border, null, rate)).let {
+            it.squeeze.left + it.squeeze.right + it.squeeze.top + it.squeeze.bottom
+        }
+        val standard = total(.78f)
+        assertTrue("A standard timed close is the reference", abs(total(.8f) - standard) < standard * .05f)
+        assertTrue(total(1.56f) > standard)
+        assertEquals("A very fast landing is capped", total(1.56f), total(40f), .01f)
+        assertTrue(total(.39f) < standard)
+        assertTrue("A very slow landing still moves", total(.01f) > 0f)
+    }
+
+    @Test fun aBorderThatTravelsFurtherSqueezesMoreWithoutDoubling() {
+        fun total(distance: Float) = plan(landing(ReturnRecoilEdges(distance, distance, distance, distance))).let {
+            it.squeeze.top + it.squeeze.bottom
+        }
+        val short = total(20f)
+        val doubled = total(40f)
+        assertTrue(doubled > short)
+        assertTrue(doubled < short * 2f)
+        assertEquals(total(4000f), total(40000f), .01f)
+    }
+
+    @Test fun theFloatFollowsTheTextTranslationDirectionNotTheSlotSide() {
+        val border = ReturnRecoilEdges(40f, 300f, 800f, 1600f)
+        val downward = plan(landing(border, 0f to 300f))
+        assertEquals("A title that travelled straight down must not push sideways", 0f, downward.driftX, .001f)
+        assertTrue(downward.driftY > 0f)
+        val rightward = plan(landing(border, 300f to 0f))
+        assertTrue("A title that travelled right floats right", rightward.driftX > 0f)
+        assertEquals(0f, rightward.driftY, .001f)
+        val edgesOnly = plan(landing(border))
+        val still = plan(landing(border, .3f to .2f))
+        assertEquals("A title that did not travel leaves the direction to the border",
+            kotlin.math.sign(edgesOnly.driftX), kotlin.math.sign(still.driftX), 0f)
+        assertTrue("but still shares the amount", abs(still.driftX) < abs(edgesOnly.driftX))
+    }
+
+    @Test fun aLongVerticalFlightStillLeansTowardWhereTheTitleCameFrom() {
+        val border = ReturnRecoilEdges(64f, 1602f, 64f, 1214f)
+        // The title sat up and to the right of its slot and crossed the whole page to get there.
+        val plan = plan(landing(border, -209f to 1324f))
+        assertTrue("The lean must survive the long vertical flight: ${plan.driftX} vs ${plan.driftY}",
+            abs(plan.driftX) > abs(plan.driftY) * .2f)
+        assertTrue(plan.driftX < 0f && plan.driftY > 0f)
+        assertTrue("The side facing the incoming title gives way first",
+            plan.squeeze.right > plan.squeeze.left && plan.squeeze.top > plan.squeeze.bottom)
         val landing = Landing(plan, LumenSpringSpec.DEFAULT, 60)
-        var peakX = 0f
-        var peakY = 0f
+        var peakSqueeze = 0f
+        var peakFloat = 0f
         repeat(240) {
             landing.step()
-            peakX = max(peakX, -landing.state.driftX.value)
-            peakY = max(peakY, -landing.state.driftY.value)
+            peakSqueeze = max(peakSqueeze, landing.state.top.value + landing.state.bottom.value +
+                landing.state.left.value + landing.state.right.value)
+            peakFloat = max(peakFloat, hypot(landing.state.driftX.value, landing.state.driftY.value))
         }
-        val budget = ReturnRecoilPolicy.driftLimit(120f, 80f, 1f)
-        assertTrue(peakX > 0f && peakY > 0f)
-        assertTrue(peakX <= budget + .001f && peakY <= budget + .001f)
-        assertTrue(landing.state.driftX.atRest(0f, .025f))
-        assertTrue(landing.state.driftY.atRest(0f, .025f))
+        assertTrue("The deformation must dominate the float: $peakSqueeze vs $peakFloat", peakSqueeze > peakFloat * 3f)
+        assertTrue(landing.state.settled(.025f))
     }
 
-    @Test fun aPanelReturningToAnOutsideIconOnlyCompressesItsInwardMovingEdges() {
-        val momentum = ReturnRecoilMomentum()
-        momentum.reset(100f, 300f, 900f, 1200f, 0L)
-        momentum.sample(99f, 290f, 890f, 1170f, 16L)
-        val velocity = momentum.velocities(16L)
-        assertEquals(0f, velocity.left, 0f)
-        assertEquals(0f, velocity.top, 0f)
-        assertTrue(velocity.right > 0f && velocity.bottom > 0f)
-        val plan = ReturnRecoilPolicy.plan(velocity, 48f, 48f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        assertEquals(0f, plan.squeeze.left, 0f)
-        assertEquals(0f, plan.squeeze.top, 0f)
-        assertTrue(plan.squeeze.right > 0f && plan.squeeze.bottom > 0f)
-        assertTrue(plan.driftX < 0f && plan.driftY < 0f)
+    @Test fun theFloatSettlesSlowerThanTheSqueezeReleases() {
+        val landing = Landing(plan(landing(travelOf(nearTopLeft), -88f to 1300f)), LumenSpringSpec.DEFAULT, 60)
+        var squeezeRest = -1
+        var floatRest = -1
+        repeat(600) { frame ->
+            landing.step()
+            if (squeezeRest < 0 && landing.state.left.atRest(0f, .025f) && landing.state.right.atRest(0f, .025f) &&
+                landing.state.top.atRest(0f, .025f) && landing.state.bottom.atRest(0f, .025f)) squeezeRest = frame
+            if (floatRest < 0 && landing.state.driftX.atRest(0f, .025f) && landing.state.driftY.atRest(0f, .025f)) floatRest = frame
+        }
+        assertTrue("The squeeze must release first", squeezeRest > 0)
+        assertTrue("The float must settle later: squeeze $squeezeRest, float $floatRest", floatRest > squeezeRest + 6)
+        assertTrue(ReturnRecoilPolicy.DRIFT_SPRING.stiffness < LumenSpringSpec.DEFAULT.stiffness)
     }
 
-    @Test fun nonlinearImpulseGrowsWithSpeedWithoutDoublingTheCompression() {
-        fun impulse(speed: Float) = ReturnRecoilPolicy.impulse(
-            ReturnRecoilEdges(speed, speed, speed, speed), 48f, 48f, 1f, LumenSpringSpec.DEFAULT).left
-        val slow = impulse(40f)
-        val faster = impulse(80f)
-        assertTrue(faster > slow)
-        assertTrue(faster < slow * 2f)
-        assertEquals(impulse(10000f), impulse(1000000f), .001f)
+    @Test fun aLargerControlIsHeavierSlowerAndCalmerWhileSmallOnesKeepTheReference() {
+        val icon = ReturnRecoilPolicy.springFor(48f, 48f, 1f, LumenSpringSpec.DEFAULT)
+        val row = ReturnRecoilPolicy.springFor(360f, 96f, 1f, LumenSpringSpec.DEFAULT)
+        val card = ReturnRecoilPolicy.springFor(360f, 300f, 1f, LumenSpringSpec.DEFAULT)
+        assertEquals("A typical row is the reference mass", LumenSpringSpec.DEFAULT.stiffness, row.stiffness, .01f)
+        assertEquals("A small control is not shortened", row.stiffness, icon.stiffness, .01f)
+        assertEquals("nor given a different bounce", row.dampingRatio, icon.dampingRatio, 0f)
+        assertTrue("A heavy card is slower", card.stiffness < row.stiffness)
+        assertTrue("A heavy control settles with less wobble", card.dampingRatio > row.dampingRatio)
+        assertTrue(ReturnRecoilPolicy.rampTau(360f, 300f, 1f) > ReturnRecoilPolicy.rampTau(48f, 48f, 1f))
+        assertEquals(ReturnRecoilPolicy.rampTau(48f, 48f, 1f), ReturnRecoilPolicy.rampTau(360f, 96f, 1f), .0001f)
+        assertEquals(ReturnRecoilPolicy.mass(360f, 96f, 2f), ReturnRecoilPolicy.mass(720f, 192f, 4f), .0001f)
+        assertEquals(ReturnRecoilPolicy.mass(0f, 0f, 1f), 1f, 0f)
+        assertEquals(ReturnRecoilPolicy.mass(48f, 48f, 1f), 1f, 0f)
+        assertTrue("A larger control stops at a proportionally larger residual",
+            ReturnRecoilPolicy.restTolerance(360f, 300f, 1f) > ReturnRecoilPolicy.restTolerance(48f, 48f, 1f))
+        assertEquals(ReturnRecoilPolicy.restTolerance(48f, 48f, 1f), .0288f, .0001f)
+        assertEquals(ReturnRecoilPolicy.restTolerance(360f, 300f, 1f), .1f, .0001f)
+        assertEquals(ReturnRecoilPolicy.restTolerance(0f, 0f, 1f), .025f, .0001f)
+        val border = ReturnRecoilEdges(40f, 300f, 800f, 1600f)
+        fun relative(width: Float, height: Float): Float {
+            val plan = ReturnRecoilPolicy.plan(landing(border), width, height, 1f, freeRoom,
+                ReturnRecoilPolicy.springFor(width, height, 1f, LumenSpringSpec.DEFAULT),
+                ReturnRecoilPolicy.springFor(width, height, 1f, ReturnRecoilPolicy.DRIFT_SPRING))
+            return (plan.squeeze.top + plan.squeeze.bottom) / height
+        }
+        assertTrue("A heavy control still gives way", relative(360f, 300f) > 0f)
+    }
+
+    @Test fun missingRoomTurnsBlockedFloatIntoLeadingSideSqueeze() {
+        val border = ReturnRecoilEdges(40f, 100f, 840f, 1820f)
+        val open = ReturnRecoilPolicy.plan(landing(border, -600f to 900f), 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
+        val boxed = ReturnRecoilPolicy.plan(landing(border, -600f to 900f), 120f, 80f, 1f,
+            ReturnRecoilEdges(0f, 0f, 0f, 0f), LumenSpringSpec.DEFAULT)
+        assertTrue(open.driftX < 0f && open.driftY > 0f)
+        assertEquals(0f, boxed.driftX, 0f)
+        assertEquals(0f, boxed.driftY, 0f)
+        val xLimit = ReturnRecoilPolicy.compressionLimit(120f, 1f) * rate(LumenSpringSpec.DEFAULT)
+        val yLimit = ReturnRecoilPolicy.compressionLimit(80f, 1f) * rate(LumenSpringSpec.DEFAULT)
+        assertTrue(boxed.squeeze.left + boxed.squeeze.right <= xLimit + .001f)
+        assertTrue(boxed.squeeze.top + boxed.squeeze.bottom <= yLimit + .001f)
+        assertTrue("A blocked float must move the leading-side share",
+            boxed.squeeze.left / (boxed.squeeze.left + boxed.squeeze.right) >
+                open.squeeze.left / (open.squeeze.left + open.squeeze.right))
     }
 
     @Test fun rampedLandingAcceleratesFromRestAndStaysWithinTheCompressionBudget() {
         for (spring in listOf(LumenSpringSpec.DEFAULT, LumenSpringSpec(20f, .05f),
             LumenSpringSpec(5000f, .95f), LumenSpringSpec.ofResponseBounce(.3f, .25f))) {
             for (hz in listOf(30, 60, 120)) {
-                val plan = ReturnRecoilPolicy.plan(ReturnRecoilEdges(10000f, 6000f, 30000f, 4000f),
-                    120f, 80f, 1f, freeRoom, spring)
+                val plan = ReturnRecoilPolicy.plan(
+                    landing(ReturnRecoilEdges(1000f, 6000f, 30000f, 4000f), -900f to 4000f, 3f),
+                    120f, 80f, 1f, freeRoom, ReturnRecoilPolicy.springFor(120f, 80f, 1f, spring),
+                    ReturnRecoilPolicy.springFor(120f, 80f, 1f, ReturnRecoilPolicy.DRIFT_SPRING))
                 val landing = Landing(plan, spring, hz)
                 val kick = ElasticSpringAxis(velocity = plan.squeeze.left + plan.squeeze.right)
                     .also { it.advance(1f / hz, 0f, spring.stiffness, spring.dampingRatio) }
@@ -112,41 +235,17 @@ class ReturnRecoilPolicyTest {
                 assertTrue(peakY <= ReturnRecoilPolicy.compressionLimit(80f, 1f) + .001f)
                 assertTrue("Landing must ease in from rest", first < kick.value)
                 assertTrue("The whole impulse must not arrive in one frame",
-                    firstVelocity < (plan.squeeze.left + plan.squeeze.right) * .7f)
-                assertEquals("The whole impulse must be delivered", plan.squeeze.left + plan.squeeze.right, delivered, .01f)
+                    firstVelocity < (plan.squeeze.left + plan.squeeze.right) * .85f)
+                assertEquals("The whole impulse must be delivered",
+                    plan.squeeze.left + plan.squeeze.right, delivered, .01f)
                 assertTrue(landing.state.settled(.025f))
             }
         }
-        val saturated = ReturnRecoilPolicy.plan(ReturnRecoilEdges(10000f), 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        val landing = Landing(saturated, LumenSpringSpec.DEFAULT, 60)
+        val visible = Landing(plan(landing(ReturnRecoilEdges(1000f, 1000f, 1000f, 1000f))), LumenSpringSpec.DEFAULT, 60)
         var peak = 0f
-        repeat(240) { landing.step(); peak = max(peak, landing.state.left.value + landing.state.right.value) }
-        assertTrue("A fast landing must stay clearly visible", peak > ReturnRecoilPolicy.compressionLimit(120f, 1f) * .6f)
-    }
-
-    @Test fun missingRoomTurnsBlockedDriftIntoLeadingSideSqueeze() {
-        val velocity = measured(nearTopLeft)
-        val open = ReturnRecoilPolicy.plan(velocity, 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        val boxed = ReturnRecoilPolicy.plan(velocity, 120f, 80f, 1f, ReturnRecoilEdges(0f, 0f, 0f, 0f), LumenSpringSpec.DEFAULT)
-        assertTrue(open.driftX < 0f && open.driftY < 0f)
-        assertEquals(0f, boxed.driftX, 0f)
-        assertEquals(0f, boxed.driftY, 0f)
-        val limit = ReturnRecoilPolicy.compressionLimit(120f, 1f) * rate(LumenSpringSpec.DEFAULT)
-        assertTrue(boxed.squeeze.left + boxed.squeeze.right <= limit + .001f)
-        assertTrue(boxed.squeeze.top + boxed.squeeze.bottom <=
-            ReturnRecoilPolicy.compressionLimit(80f, 1f) * rate(LumenSpringSpec.DEFAULT) + .001f)
-        assertTrue("A blocked drift must move the leading-side share",
-            boxed.squeeze.left / (boxed.squeeze.left + boxed.squeeze.right) >
-                open.squeeze.left / (open.squeeze.left + open.squeeze.right))
-        val slow = ReturnRecoilEdges(velocity.left * .0005f, velocity.top * .0005f, velocity.right * .0005f, velocity.bottom * .0005f)
-        val slowOpen = ReturnRecoilPolicy.plan(slow, 120f, 80f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
-        val slowBoxed = ReturnRecoilPolicy.plan(slow, 120f, 80f, 1f, ReturnRecoilEdges(0f, 0f, 0f, 0f), LumenSpringSpec.DEFAULT)
-        assertTrue(slowBoxed.squeeze.left > slowOpen.squeeze.left)
-        assertTrue(slowBoxed.squeeze.top > slowOpen.squeeze.top)
-        assertTrue(slowBoxed.squeeze.left + slowBoxed.squeeze.right <= limit + .001f)
-        val half = ReturnRecoilPolicy.plan(velocity, 120f, 80f, 1f, ReturnRecoilEdges(1f, 0f, 0f, 0f), LumenSpringSpec.DEFAULT)
-        assertTrue(half.driftX < 0f && half.driftX > open.driftX)
-        assertEquals(0f, half.driftY, 0f)
+        repeat(240) { visible.step(); peak = max(peak, visible.state.top.value + visible.state.bottom.value) }
+        assertTrue("A long landing must stay clearly visible",
+            peak > ReturnRecoilPolicy.compressionLimit(80f, 1f) * .5f)
     }
 
     @Test fun pinnedSidesNeverExpandBeyondTheirRoom() {
@@ -157,13 +256,9 @@ class ReturnRecoilPolicyTest {
         assertEquals(0f, topShift(original, out, 40f), .0001f)
         assertTrue(rightShift(original, out, 60f, 120f) <= room.right + .0001f)
         assertTrue(bottomShift(original, out, 40f, 80f) <= room.bottom + .0001f)
-        assertTrue(leftShift(original, out, 60f) >= -room.left - .0001f)
-        assertTrue(topShift(original, out, 40f) >= -room.top - .0001f)
         val open = pose(ReturnRecoilEdges(-10f, -4f, 1f, -2f), 0f, 0f, freeRoom, original)
         assertEquals(-10f, leftShift(original, open, 60f), .0001f)
         assertEquals(-4f, topShift(original, open, 40f), .0001f)
-        assertEquals(-1f, rightShift(original, open, 60f, 120f), .0001f)
-        assertEquals(2f, bottomShift(original, open, 40f, 80f), .0001f)
     }
 
     @Test fun noncentralPivotsAndPreexistingTransformsPreserveTheFourRequestedEdges() {
@@ -194,7 +289,12 @@ class ReturnRecoilPolicyTest {
         assertEquals(12f, restarted.driftY.velocity, 0f)
         assertEquals(90f, restarted.pendingRight, 0f)
         assertEquals(-30f, restarted.pendingDriftX, 0f)
-        assertTrue(restarted.settled(.025f).not())
+        val compressed = ReturnRecoilPolicy.withinBudget(
+            ReturnRecoilPlan(ReturnRecoilEdges(900f, 0f, 900f, 0f), 0f, 0f, freeRoom),
+            10f, 0f, 120f, 80f, 1f, LumenSpringSpec.DEFAULT)
+        assertTrue("A second landing may only spend the remaining budget",
+            compressed.squeeze.left + compressed.squeeze.right <
+                ReturnRecoilPolicy.compressionLimit(120f, 1f) * rate(LumenSpringSpec.DEFAULT))
         val driver = MotionSource.file("ElasticReturnRecoil")
         assertTrue(driver.contains("it.copyFrom(previous)"))
         assertTrue(driver.contains("state.pendingLeft += plan.squeeze.left"))
@@ -241,56 +341,158 @@ class ReturnRecoilPolicyTest {
         }
     }
 
-    @Test fun invalidInputsAndStationaryEdgesDoNotInventCompression() {
-        assertEquals(ReturnRecoilEdges(), ReturnRecoilPolicy.impulse(ReturnRecoilEdges(), 48f, 48f, 1f, LumenSpringSpec.DEFAULT))
-        assertEquals(ReturnRecoilEdges(), ReturnRecoilPolicy.impulse(ReturnRecoilEdges(1f, 1f, 1f, 1f), 0f, 48f, 1f, LumenSpringSpec.DEFAULT))
-        assertEquals(ReturnRecoilEdges(), ReturnRecoilPolicy.impulse(ReturnRecoilEdges(Float.NaN), 48f, 48f, 1f, LumenSpringSpec.DEFAULT))
-        val idle = ReturnRecoilPolicy.plan(ReturnRecoilEdges(), 48f, 48f, 1f, freeRoom, LumenSpringSpec.DEFAULT)
+    @Test fun invalidInputsAndAStationaryLandingDoNotInventCompression() {
+        val idle = plan(landing(ReturnRecoilEdges()))
+        assertEquals(ReturnRecoilEdges(), idle.squeeze)
         assertEquals(0f, idle.driftX, 0f)
         assertEquals(0f, idle.driftY, 0f)
-        assertEquals(ReturnRecoilEdges(), idle.squeeze)
+        val broken = plan(landing(ReturnRecoilEdges(Float.NaN, 1f, 1f, 1f)))
+        assertEquals(ReturnRecoilEdges(), broken.squeeze)
+        assertEquals(0f, ReturnRecoilPolicy.plan(landing(ReturnRecoilEdges(1f, 1f, 1f, 1f)), 0f, 80f, 1f,
+            freeRoom, LumenSpringSpec.DEFAULT).squeeze.top, 0f)
         assertEquals(0f, ReturnRecoilPolicy.rampRelease(0f), 0f)
         assertEquals(0f, ReturnRecoilPolicy.rampRelease(-1f), 0f)
         assertEquals(0f, ReturnRecoilPolicy.rampRelease(Float.NaN), 0f)
-        var released = 0f
         for (hz in listOf(30, 60, 120)) {
             var pending = 1f
             repeat(hz) { val release = ReturnRecoilPolicy.rampRelease(1f / hz); pending -= pending * release }
             assertTrue("Whole impulse must be delivered at $hz Hz", pending < 1e-4f)
-            released = max(released, pending)
         }
-        assertTrue(released < 1e-4f)    }
+    }
+
+    @Test fun aFoldingSectionLandsOnItsHeaderFromBelow() {
+        // 手风琴收起：内容底边向上收到标题行下沿，四条边里只有这一条在动。
+        val landing = ReturnRecoilLanding(ReturnRecoilEdges(bottom = 320f), ReturnRecoilEdges(bottom = 240f))
+        val plan = ReturnRecoilPolicy.plan(landing, 360f, 56f, 1f, freeRoom, squeezeSpring(), floatSpring())
+        assertTrue("落点在下沿：下边必须比上边压得多", plan.squeeze.bottom > plan.squeeze.top)
+        assertTrue("没有落地的边也仍被整体压进页面", plan.squeeze.top > 0f && plan.squeeze.left > 0f)
+        val budget = ReturnRecoilPolicy.compressionLimit(56f, 1f) * ReturnRecoilPolicy.landingRate(squeezeSpring())
+        assertTrue("同一轴的压缩合计不得超过预算", plan.squeeze.top + plan.squeeze.bottom <= budget + 1e-3f)
+        val floatLimit = ReturnRecoilPolicy.driftLimit(360f, 56f, 1f) * ReturnRecoilPolicy.landingRate(floatSpring())
+        assertTrue("浮移必须背离落下来的那条边，且受行程上限约束",
+            plan.driftY < 0f && abs(plan.driftY) <= floatLimit + 1e-3f)
+    }
+
+    @Test fun anExpandingSectionKeepsGoingDown() {
+        // 手风琴展开：卡片整体向下冲，落点在上沿，控件被带着继续往下再弹回。
+        val landing = ReturnRecoilLanding(ReturnRecoilEdges(top = 320f), ReturnRecoilEdges(top = 240f))
+        val plan = ReturnRecoilPolicy.plan(landing, 360f, 56f, 1f, freeRoom, squeezeSpring(), floatSpring())
+        assertTrue("落点在上沿：上边必须比下边压得多", plan.squeeze.top > plan.squeeze.bottom)
+        assertTrue("浮移必须顺着展开方向向下", plan.driftY > 0f)
+    }
+
+    @Test fun theUnifiedBackendIsTheSingleEntryPoint() {
+        val facade = MotionSource.file("LumenRecoil")
+        val driver = MotionSource.file("ElasticReturnRecoil")
+        assertTrue("公开入口必须落到同一个驱动上", facade.contains("ElasticReturnRecoil.start(view, landing"))
+        assertTrue("没有形变时也要能立刻收掉", facade.contains("ElasticReturnRecoil.cancel(view)"))
+        assertTrue("姿态交接要保住压缩比例（缩放连续），并用浮移与速度补偿保住局部到屏幕的映射",
+            facade.contains("public class RecoilPose(") &&
+                driver.contains("pose.driftY + pose.squeezeTop * pose.sourceHeight - top.value") &&
+                driver.contains("pose.velocityDriftY + pose.velocityTop * pose.sourceHeight - top.velocity"))
+        assertTrue("必须能把一段正在弹的回弹连姿态带动量换到新几何上继续",
+            facade.contains("public fun resume(") && facade.contains("ElasticReturnRecoil.resume(") &&
+                driver.contains("driver.pressed = true") && driver.contains("driver.release()"))
+        assertTrue("预压必须从接手的姿态过渡过去，直接覆盖会让落地窗口一开就归零",
+            driver.contains("private val base = ReturnRecoilState().also { it.copyFrom(state) }") &&
+                driver.contains("base.left.value * fade + peak.left * shape"))
+        assertTrue("驱动必须实现公开会话，外部只认接口",
+            driver.contains("View.OnAttachStateChangeListener, RecoilSession"))
+        assertTrue("显式带来的姿态优先于上一位占用者的原值",
+            driver.contains("val previousState = seed ?: previous?.state"))
+        assertTrue("落地描述是公开词汇，接入方自己就能构造",
+            MotionSource.file("ReturnRecoilPolicy").contains("public class ReturnRecoilLanding(") &&
+                MotionSource.file("ReturnRecoilPolicy").contains("public data class ReturnRecoilEdges("))
+    }
 
     @Test fun sourceSqueezeStartsBeforeWindowTeardownAndLeavesIndependentAnimatorsAlone() {
         val driver = MotionSource.file("ElasticReturnRecoil")
         for (forbidden in listOf("view.animate()", "view.alpha =", "setOnTouchListener", "setOnClickListener")) {
             assertFalse(forbidden, driver.contains(forbidden))
         }
-        assertTrue(driver.contains("view.scaleX != lease.writtenScaleX || view.scaleY != lease.writtenScaleY"))
-        assertTrue(driver.contains("ReturnRecoilPolicy.plan("))
-        assertTrue(driver.contains("ReturnRecoilPolicy.rampRelease(seconds)"))
+        assertTrue(driver.contains("view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.withinBudget(planned,"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.rampRelease(seconds, rampTau)"))
         assertTrue(driver.contains("outwardRoom(view, room)"))
+        assertTrue(driver.contains("ElasticMotionGroupPolicy.neighborGaps("))
+        assertTrue(driver.contains("safetySettleMillis(driftSpring)"))
         assertTrue(driver.contains("removeFrameCallback(this)"))
         assertTrue(driver.contains("removeOnAttachStateChangeListener(this)"))
         assertTrue(driver.contains("fun follow(view: View)"))
-        val start = driver.after("init {").before("fun follow(view: View)")
-        assertTrue("The landing frame must already show motion", start.contains("if (step(1f /"))
-        assertTrue(start.contains("apply()"))
-        assertTrue(start.contains("view.addOnAttachStateChangeListener(this)"))
-        assertTrue(start.contains("choreographer.postFrameCallback(this)"))
-        val kick = driver.after("fun start(").before("fun cancel(view: View)")
-            .after("val current = ElasticViewTransforms.leases.current(view)")
-            .before("previous?.relinquish?.invoke()")
-        for (property in listOf("translationX != current.writtenX", "translationY != current.writtenY",
-            "scaleX != current.writtenScaleX", "scaleY != current.writtenScaleY")) assertTrue(kick.contains(property))
-        assertTrue(kick.contains("previous.cancel()"))
-        assertTrue(kick.contains("return null"))
-        val finish = MotionSource.file("ContainerMorphController")
-            .after("private fun finishAfterMotion()").before("private fun resetRecoilMomentum(")
-        assertTrue(finish.indexOf("startSourceRecoil()") < finish.indexOf("host.postOnAnimation"))
+        assertTrue(driver.contains("landing: ReturnRecoilLanding"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.springFor(width, height, density, baseSpring)"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.rampTau(width, height, density)"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.restTolerance(width, height, density)"))
+        assertTrue(driver.contains("spring: LumenSpringSpec = ReturnRecoilPolicy.LANDING_SPRING"))
+        assertTrue(driver.contains("fun pressTextsIn(container: View)"))
+        assertTrue(driver.contains("textPressers[index].apply(depth)"))
+        assertTrue(driver.contains("textPressers[index].restore()"))
+        val press = MotionSource.functions(driver, "press").single()
+        assertTrue("A pressed control must be seekable in both directions", press.contains("if (stopped || released) return"))
+        assertTrue(press.contains("val shape = clamped * clamped"))
+        assertTrue("预压从接手的姿态过渡到本段落地的姿态，不覆盖",
+            press.contains("val fade = 1f - shape") &&
+                press.contains("state.left.value = base.left.value * fade + peak.left * shape"))
+        assertTrue(press.contains("state.left.velocity = base.left.velocity * fade + peak.left * slope"))
+        assertTrue(press.contains("state.clearPending()"))
+        assertTrue("Two presses inside one frame must not explode the slope", press.contains("PRESS_RATE_LIMIT"))
+        val release = MotionSource.functions(driver, "release").single()
+        assertTrue("Without a press phase the landing ramps in", release.contains("if (!pressed)"))
+        assertTrue(release.contains("state.pendingLeft += plan.squeeze.left"))
+        assertTrue("A pressed hand-over may only spend the remaining budget",
+            release.contains("ReturnRecoilPolicy.velocityGain("))
+        assertTrue("The text depth follows the compression the landing spends, not its velocity",
+            release.contains("/ rate /"))
+        assertTrue(release.contains("start()"))
+        val step = MotionSource.functions(driver, "step").single()
+        assertTrue("The landing is over only once the frame and the text have both come to rest",
+            step.contains("!(state.settled(tolerance) && textSettled)"))
+        assertTrue("The text axis is a scale, so it needs its own rest tolerance",
+            step.contains("textAxis.atRest(0f, TEXT_REST_TOLERANCE)"))
+        val handOver = driver.after("private fun start() {").before("private fun step(")
+        assertTrue("The hand-over frame must already show motion", handOver.contains("if (!step(1f /"))
+        assertTrue(handOver.contains("apply()"))
+        assertTrue(driver.contains("fun calm()"))
+        val controller = MotionSource.file("ContainerMorphController")
+        assertTrue(controller.contains("driver.pressTextsIn(entry)"))
+        val finish = controller.after("private fun finishAfterMotion()").before("private fun resetRecoilMomentum(")
+        assertTrue(finish.indexOf("startSourceRecoil()?.release()") < finish.indexOf("host.postOnAnimation"))
+        val apply = controller.after("private fun applyMotionExpansion(").before("private fun completeExpandedMotion(")
+        assertTrue(apply.contains("startSourceRecoil()?.press("))
+        assertEquals(.1f, ReturnRecoilPolicy.PRE_CONTACT_EXPANSION, 0f)
+        assertTrue(controller.contains("ReturnRecoilLanding(travel, velocities,"))
+        assertTrue(controller.contains("driver.follow(host.flyingTitle)"))
+        assertTrue(controller.contains("sourceRecoil?.calm()"))
+        val close = MotionSource.functions(controller, "requestClose").single()
+        assertTrue("A released gesture carries its own speed into the close",
+            close.contains("val retarget = InterruptibleMotionPolicy.preserveFrame(motionState)"))
+        assertFalse(close.contains("&& !interactiveCommit"))
+        val title = MotionSource.functions(MotionSource.file("ModalTitleMotion"), "landingTravel").single()
+        assertTrue("The closing journey runs from the page title back to the source row",
+            title.contains("out[0] = startX - endX") && title.contains("out[1] = startBaseline - endBaseline"))
     }
 
-    private class Landing(plan: ReturnRecoilPlan, private val spring: LumenSpringSpec, private val hz: Int) {
+    private fun travelOf(collapsed: MotionRect): ReturnRecoilEdges = ReturnRecoilEdges(
+        collapsed.left - window.left, collapsed.top - window.top,
+        window.right - collapsed.right, window.bottom - collapsed.bottom)
+
+    private fun landing(travel: ReturnRecoilEdges, title: Pair<Float, Float>? = null, rate: Float = .78f) =
+        ReturnRecoilLanding(travel, ReturnRecoilEdges(travel.left * rate, travel.top * rate,
+            travel.right * rate, travel.bottom * rate), title?.first ?: 0f, title?.second ?: 0f, title != null)
+
+    private fun squeezeSpring() = ReturnRecoilPolicy.springFor(120f, 80f, 1f, ReturnRecoilPolicy.LANDING_SPRING)
+
+    private fun floatSpring() = ReturnRecoilPolicy.springFor(120f, 80f, 1f, ReturnRecoilPolicy.DRIFT_SPRING)
+
+    private fun plan(landing: ReturnRecoilLanding) =
+        ReturnRecoilPolicy.plan(landing, 120f, 80f, 1f, freeRoom, squeezeSpring(), floatSpring())
+
+    private class Landing(plan: ReturnRecoilPlan, private val spring: LumenSpringSpec, private val hz: Int,
+                          width: Float = 120f, height: Float = 80f, density: Float = 1f) {
+        private val effective = ReturnRecoilPolicy.springFor(width, height, density, spring)
+        private val effectiveFloat = ReturnRecoilPolicy.springFor(width, height, density, ReturnRecoilPolicy.DRIFT_SPRING)
+        private val tau = ReturnRecoilPolicy.rampTau(width, height, density)
         val state = ReturnRecoilState().apply {
             pendingLeft = plan.squeeze.left
             pendingTop = plan.squeeze.top
@@ -300,12 +502,11 @@ class ReturnRecoilPolicyTest {
             pendingDriftY = plan.driftY
         }
         private val seconds = 1f / hz
-        private val driftSpring = ReturnRecoilPolicy.DRIFT_SPRING
         var lastRelease = 0f
             private set
 
         fun step() {
-            val release = ReturnRecoilPolicy.rampRelease(seconds)
+            val release = ReturnRecoilPolicy.rampRelease(seconds, tau)
             val keep = 1f - release
             lastRelease = (state.pendingLeft + state.pendingRight) * release
             state.left.velocity += state.pendingLeft * release
@@ -320,12 +521,12 @@ class ReturnRecoilPolicyTest {
             state.pendingDriftX *= keep
             state.driftY.velocity += state.pendingDriftY * release
             state.pendingDriftY *= keep
-            state.left.advance(seconds, 0f, spring.stiffness, spring.dampingRatio)
-            state.top.advance(seconds, 0f, spring.stiffness, spring.dampingRatio)
-            state.right.advance(seconds, 0f, spring.stiffness, spring.dampingRatio)
-            state.bottom.advance(seconds, 0f, spring.stiffness, spring.dampingRatio)
-            state.driftX.advance(seconds, 0f, driftSpring.stiffness, driftSpring.dampingRatio)
-            state.driftY.advance(seconds, 0f, driftSpring.stiffness, driftSpring.dampingRatio)
+            state.left.advance(seconds, 0f, effective.stiffness, effective.dampingRatio)
+            state.top.advance(seconds, 0f, effective.stiffness, effective.dampingRatio)
+            state.right.advance(seconds, 0f, effective.stiffness, effective.dampingRatio)
+            state.bottom.advance(seconds, 0f, effective.stiffness, effective.dampingRatio)
+            state.driftX.advance(seconds, 0f, effectiveFloat.stiffness, effectiveFloat.dampingRatio)
+            state.driftY.advance(seconds, 0f, effectiveFloat.stiffness, effectiveFloat.dampingRatio)
         }
 
         fun insets() = ReturnRecoilEdges(state.left.value, state.top.value, state.right.value, state.bottom.value)

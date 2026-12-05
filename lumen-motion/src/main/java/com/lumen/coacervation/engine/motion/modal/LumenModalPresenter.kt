@@ -30,12 +30,11 @@ import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.interaction.LumenElasticInteraction
 import com.lumen.coacervation.engine.motion.LumenEasing
-import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.MorphCornerPolicy
 import com.lumen.coacervation.engine.motion.MorphCornerMode
 import com.lumen.coacervation.engine.motion.declaredCornerRadius
 import com.lumen.coacervation.engine.motion.MotionRect
-import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -399,17 +398,14 @@ public class LumenModalPresenter @JvmOverloads constructor(
         val cornerRadiusPx = style.cornerRadiusDp * density
         // 由 dismiss 传进来的一次性收尾回调；为空时用弹窗自己的 onBackDismiss。每次弹窗独立一份，不能提到字段上。
         val pendingAnchoredAfterClose = AtomicReference<(() -> Unit)?>(null)
-        fun startReturnRecoil(velocities: ReturnRecoilEdges): ElasticReturnRecoil? {
+        fun startReturnRecoil(landing: ReturnRecoilLanding): ElasticReturnRecoil? {
             val source = returnRecoilAnchor?.get() ?: return null
             if (presentationGeneration != recoilGeneration || activity.isFinishing || activity.isDestroyed ||
                 !dialog.isShowing || dialog.window?.decorView?.isAttachedToWindow != true ||
                 !source.isAttachedToWindow || !source.isShown) return null
-            val spring = LumenSpringSpec.DEFAULT
-            val impulse = ReturnRecoilPolicy.impulse(velocities, source.width.toFloat(), source.height.toFloat(),
-                source.resources.displayMetrics.density, spring)
-            return ElasticReturnRecoil.start(source, impulse, spring) { view ->
+            return ElasticReturnRecoil.start(source, landing, onPositionChanged = { view ->
                 lumen.notifyPositionChanged(view)
-            }
+            })?.also { it.pressTextsIn(source) }
         }
         // 静态来源矩形只服务"来源在另一张弹窗里"：气泡要拿来源 ImageView 做图案交接，拿不到 View 就没有气泡可言。
         val capturedAnchorBounds = anchorBounds

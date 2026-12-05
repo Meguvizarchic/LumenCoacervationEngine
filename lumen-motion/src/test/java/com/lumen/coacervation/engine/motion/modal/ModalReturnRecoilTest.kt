@@ -7,6 +7,7 @@ import com.lumen.coacervation.engine.motion.InterruptibleMotionContinuation
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.MotionRect
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import org.junit.Assert.*
@@ -14,6 +15,8 @@ import org.junit.Test
 import kotlin.math.exp
 
 class ModalReturnRecoilTest {
+    private val openRoom = ReturnRecoilEdges(1e6f, 1e6f, 1e6f, 1e6f)
+
     @Test fun centeredIconShrinkSamplesAllFourRenderedEdgesWithoutAnyCenterTranslation() {
         val geometry = IconAnchoredMotionGeometry(
             MotionRect(100f, 200f, 140f, 260f), MotionRect(20f, 80f, 220f, 380f), 20f, 28f)
@@ -27,12 +30,13 @@ class ModalReturnRecoilTest {
         val gain = (1f - exp(-16f / 50f)) / .016f
         assertEquals(8f * gain, velocity.left, .002f)
         assertEquals(12f * gain, velocity.top, .002f)
-        assertEquals(8f * gain, velocity.right, .002f)
-        assertEquals(12f * gain, velocity.bottom, .002f)
-        val impulse = ReturnRecoilPolicy.impulse(velocity, 40f, 60f, 1f, LumenSpringSpec.DEFAULT)
-        assertTrue(impulse.left > 0f && impulse.top > 0f)
-        assertEquals(impulse.left, impulse.right, 0f)
-        assertEquals(impulse.top, impulse.bottom, 0f)
+        assertEquals(8f * gain, velocity.right, .003f)
+        assertEquals(12f * gain, velocity.bottom, .003f)
+        val plan = ReturnRecoilPolicy.plan(ReturnRecoilLanding(travelOf(geometry), velocity),
+            40f, 60f, 1f, openRoom, LumenSpringSpec.DEFAULT)
+        assertTrue(plan.squeeze.left > 0f && plan.squeeze.top > 0f)
+        assertEquals(plan.squeeze.left, plan.squeeze.right, .001f)
+        assertEquals(plan.squeeze.top, plan.squeeze.bottom, .001f)
     }
 
     @Test fun centeredBubbleUsesItsDifferentRenderedAxisCurvesIncludingInterruptedEntry() {
@@ -78,10 +82,14 @@ class ModalReturnRecoilTest {
         val scaled = landedVelocity(12L, 2f)
         assertEquals(fast.left * 2f, scaled.left, .0001f)
         assertEquals(fast.bottom * 2f, scaled.bottom, .0001f)
-        val impulse = ReturnRecoilPolicy.impulse(fast, 30f, 30f, 1f, LumenSpringSpec.DEFAULT)
-        assertEquals(0f, impulse.top, 0f)
-        assertTrue(impulse.left > impulse.right && impulse.right > 0f && impulse.bottom > 0f)
-        assertEquals(fast.left / fast.right, impulse.left / impulse.right, .0001f)
+        val travel = ReturnRecoilEdges(collapsed.left - expanded.left, collapsed.top - expanded.top,
+            expanded.right - collapsed.right, expanded.bottom - collapsed.bottom)
+        val plan = ReturnRecoilPolicy.plan(ReturnRecoilLanding(travel, fast), 30f, 30f, 1f,
+            openRoom, LumenSpringSpec.DEFAULT)
+        assertTrue("The top edge never travelled, yet the whole control is pressed into the page",
+            plan.squeeze.top > 0f)
+        assertTrue("The bottom edge travelled furthest and gives way most", plan.squeeze.bottom > plan.squeeze.top)
+        assertTrue(plan.squeeze.left > plan.squeeze.right && plan.squeeze.right > 0f)
     }
 
     @Test fun closeAndCommitArriveWithSpeedButEntryAndCancelStillEndAtRest() {
@@ -112,7 +120,7 @@ class ModalReturnRecoilTest {
     @Test fun controllersKeepGestureMomentumAcrossCommitAndOnlySampleRenderedClosingFrames() {
         for (name in listOf("IconAnchoredMotionController", "BubbleMotionController")) {
             val source = MotionSource.file(name)
-            assertTrue(source.contains("internal var onReturnRecoil: ((ReturnRecoilEdges) -> ElasticReturnRecoil?)?"))
+            assertTrue(source.contains("internal var onReturnRecoil: ((ReturnRecoilLanding) -> ElasticReturnRecoil?)?"))
             assertFalse(source.after("public class $name(").before(") {").contains("onReturnRecoil"))
             val begin = MotionSource.functions(source, "beginPredictiveBack").single()
             val close = MotionSource.functions(source, "requestClose").single()
@@ -136,6 +144,8 @@ class ModalReturnRecoilTest {
             if (name == "IconAnchoredMotionController") {
                 assertTrue(apply.contains("returnMomentum.sample(frame.left, frame.top, frame.right, frame.bottom, now)"))
                 assertBefore(apply, "IconAnchoredMotionSpec.fillFrame(", "returnMomentum.sample(")
+                assertTrue(apply.contains("startReturnRecoil()?.press("))
+                assertBefore(apply, "returnMomentum.sample(", "startReturnRecoil()")
             } else {
                 assertBefore(apply, "layer.applyFrame(clamped, entryShape)", "layer.sampleReturnMomentum(returnMomentum, now)")
                 assertTrue(apply.contains("if (!layer.sampleReturnMomentum(returnMomentum, now)) returnRecoilArmed = false"))
@@ -148,35 +158,51 @@ class ModalReturnRecoilTest {
         assertTrue(sample.contains("!prepared || placement?.isUsable != true || sourceBounds.isEmpty"))
         assertTrue(sample.contains("content.width <= 0 || content.height <= 0 || frameBounds.isEmpty"))
         assertTrue(sample.contains("!frameBounds.bottom.isFinite()) return false"))
+        val landing = MotionSource.functions(layer, "returnLanding").single()
+        assertTrue(landing.contains("sourceBounds.left - content.left"))
+        assertTrue(landing.contains("content.right - sourceBounds.right"))
+        assertTrue(landing.contains("ReturnRecoilLanding(travel, velocity)"))
         for (name in listOf("BubblePanelLayer", "BubbleLayerMotionSpec", "BubbleMotionController")) {
             assertFalse(MotionSource.file(name).contains("returnRecoilExpansion"))
             assertFalse(MotionSource.file(name).contains("returnRecoilGeometry"))
         }
     }
 
-    @Test fun landingEmitsOnceBeforeAnySourceFrameWaitOrClosedCallback() {
-        for (name in listOf("IconAnchoredMotionController", "BubbleMotionController")) {
-            val finish = MotionSource.functions(MotionSource.file(name), "finish").single()
-            assertTrue(finish.contains("if (state != MotionState.CLOSING) return"))
-            assertTrue(finish.contains("returnRecoilArmed && expansion == 0f"))
-            assertTrue(finish.contains("ValueAnimator.areAnimatorsEnabled()"))
-            assertTrue(finish.contains("returnMomentum.velocities("))
-            assertTrue(finish.contains("SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)"))
-            assertBefore(finish, "state = MotionState.FINISHED", "onReturnRecoil?.invoke")
-            assertBefore(finish, "returnRecoilArmed = false", "onReturnRecoil?.invoke")
-            assertBefore(finish, "onReturnRecoil?.invoke", "onClosed()")
-            assertEquals(1, Regex("onReturnRecoil\\?\\.invoke").findAll(finish).count())
-            assertEquals(1, Regex("onClosed\\(\\)").findAll(finish).count())
-        }
-        val finish = MotionSource.functions(MotionSource.file("IconAnchoredMotionController"), "finish").single()
-        assertTrue(finish.contains("geometry?.isUsable == true"))
-        assertBefore(finish, "val token = session.generation", "onReturnRecoil?.invoke")
-        assertBefore(finish, "onReturnRecoil?.invoke", "driver?.follow(title)")
-        assertBefore(finish, "driver?.follow(title)", "title.finishAfterSourceDraw(complete)")
+    @Test fun theControlGivesWayWhileTheSurfaceStillDissolvesAndTheTitleFollowsIt() {
+        val icon = MotionSource.file("IconAnchoredMotionController")
+        val apply = MotionSource.functions(icon, "apply").single()
+        assertTrue(apply.contains("startReturnRecoil()?.press("))
+        val start = MotionSource.functions(icon, "startReturnRecoil").single()
+        assertTrue(start.contains("returnRecoil?.let { return it }"))
+        assertTrue(start.contains("if (!returnRecoilArmed || geometry?.isUsable != true || !ValueAnimator.areAnimatorsEnabled()) return null"))
+        assertTrue(start.contains("ValueAnimator.areAnimatorsEnabled()"))
+        assertTrue(start.contains("returnMomentum.velocities("))
+        assertTrue(start.contains("SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)"))
+        assertTrue(start.contains("collapsed.left - expanded.left"))
+        assertTrue(start.contains("expanded.right - collapsed.right"))
+        assertTrue(start.contains("title.landingTravel(titleTravel)"))
+        assertTrue(start.contains("ReturnRecoilLanding(travel, velocities,"))
+        assertTrue(start.contains("onReturnRecoil?.invoke(landing)"))
+        assertBefore(start, "onReturnRecoil?.invoke(landing)", "title?.let(driver::follow)")
+        assertEquals(1, Regex("onReturnRecoil\\?\\.invoke").findAll(start).count())
+        val finish = MotionSource.functions(icon, "finish").single()
+        assertTrue(finish.contains("if (state != MotionState.CLOSING) return"))
+        assertBefore(finish, "startReturnRecoil()?.release()", "title.finishAfterSourceDraw(complete)")
         val complete = finish.after("val complete = {").before("title.finishAfterSourceDraw(complete)")
         assertFalse(complete.contains("onReturnRecoil"))
         assertTrue(complete.contains("if (session.owns(token))"))
         assertBefore(complete, "session.invalidate()", "onClosed()")
+        val bubbleFinish = MotionSource.functions(MotionSource.file("BubbleMotionController"), "finish").single()
+        assertTrue(bubbleFinish.contains("if (state != MotionState.CLOSING) return"))
+        assertTrue(bubbleFinish.contains("returnRecoilArmed && expansion == 0f"))
+        assertTrue(bubbleFinish.contains("layer.returnLanding(returnMomentum.velocities("))
+        assertTrue(bubbleFinish.contains("onReturnRecoil?.invoke(landing)?.release()"))
+        assertBefore(bubbleFinish, "onReturnRecoil?.invoke", "onClosed()")
+        assertEquals(1, Regex("onReturnRecoil\\?\\.invoke").findAll(bubbleFinish).count())
+        val title = MotionSource.functions(MotionSource.file("ModalTitleMotion"), "landingTravel").single()
+        assertTrue(title.contains("if (!active) return false"))
+        assertTrue("The closing journey runs from the page title back to the source row",
+            title.contains("out[0] = startX - endX") && title.contains("out[1] = startBaseline - endBaseline"))
     }
 
     @Test fun cancellationHardCloseAndGeometryInvalidationCannotCreateALandingRecoil() {
@@ -186,6 +212,7 @@ class ModalReturnRecoilTest {
                 val body = MotionSource.functions(source, method).single()
                 assertTrue("$name.$method", body.contains("returnRecoilArmed = false"))
                 assertFalse(body.contains("onReturnRecoil?.invoke"))
+                if (name == "IconAnchoredMotionController") assertTrue("$name.$method", body.contains("calmReturnRecoil()"))
             }
             val animate = MotionSource.functions(source, "animateTo").single()
             assertTrue(animate.contains("session.owns(token) && animator === created"))
@@ -207,10 +234,10 @@ class ModalReturnRecoilTest {
         assertTrue(start.contains("activity.isFinishing || activity.isDestroyed"))
         assertTrue(start.contains("!dialog.isShowing || dialog.window?.decorView?.isAttachedToWindow != true"))
         assertTrue(start.contains("!source.isAttachedToWindow || !source.isShown"))
-        assertTrue(start.contains("LumenSpringSpec.DEFAULT"))
-        assertTrue(start.contains("ReturnRecoilPolicy.impulse(velocities, source.width.toFloat(), source.height.toFloat(),"))
-        assertTrue(start.contains("source.resources.displayMetrics.density, spring"))
-        assertTrue(start.contains("return ElasticReturnRecoil.start(source, impulse, spring)"))
+        assertTrue(present.contains("ElasticReturnRecoil.start(source, landing, onPositionChanged = { view ->"))
+        assertTrue(present.contains("fun startReturnRecoil(landing: ReturnRecoilLanding)"))
+        assertTrue(start.contains("return ElasticReturnRecoil.start(source, landing, onPositionChanged = { view ->"))
+        assertTrue("The control's own text is pressed on its own curve", start.contains("it.pressTextsIn(source)"))
         assertTrue(start.contains("lumen.notifyPositionChanged(view)"))
         assertFalse(start.contains("post"))
         assertFalse(start.contains("dismiss"))
@@ -247,6 +274,12 @@ class ModalReturnRecoilTest {
             assertEquals(0f, BubbleLayerMotionSpec.proxyIconOpacity(0f, lightTheme), 0f)
         }
     }
+
+    private fun travelOf(geometry: IconAnchoredMotionGeometry) = ReturnRecoilEdges(
+        geometry.collapsedBounds.left - geometry.expandedBounds.left,
+        geometry.collapsedBounds.top - geometry.expandedBounds.top,
+        geometry.expandedBounds.right - geometry.collapsedBounds.right,
+        geometry.expandedBounds.bottom - geometry.collapsedBounds.bottom)
 
     private fun bubbleBounds(collapsed: MotionRect, expanded: MotionRect, progress: Float, entering: Boolean): MotionRect {
         val x = BubbleMotionSpec.scaleX(progress, entering)

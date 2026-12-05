@@ -16,8 +16,9 @@ import androidx.annotation.MainThread
 import androidx.core.view.doOnPreDraw
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
-import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import java.lang.ref.WeakReference
 import com.lumen.coacervation.engine.motion.InterruptibleMotionContinuation
@@ -133,6 +134,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     private val registry = ContainerMorphOriginRegistry.of(destination)
     private val recoilTarget = WeakReference(registry.recoilTarget())
     private val recoilMomentum = ReturnRecoilMomentum()
+    private var sourceRecoil: ElasticReturnRecoil? = null
     private val density get() = activity.resources.displayMetrics.density
     private var motionGeometry: ContainerMorphGeometry? = null
     private var motionAnimator: ValueAnimator? = null
@@ -277,6 +279,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     public fun cancelPredictiveBack() {
         if (closed) return
         if (backTarget == BackTarget.FINISH_ACTIVITY && predictiveMotionActive) {
+            calmSourceRecoil()
             predictiveMotionActive = false
             motionState = MotionState.CANCELLING_BACK
             animateMotionTo(targetExpansion = 1f, durationMs = BACK_CANCEL_DURATION_MS,
@@ -323,6 +326,7 @@ public class ContainerMorphController @JvmOverloads constructor(
 
     private fun handleMotionWindowSizeChange() {
         if (finishingAfterMotion) return
+        calmSourceRecoil()
         val wasClosing = motionState == MotionState.CLOSING
         cancelMotionAnimator()
         backTarget = BackTarget.NONE
@@ -352,7 +356,8 @@ public class ContainerMorphController @JvmOverloads constructor(
     private fun requestClose(interactiveCommit: Boolean) {
         if (isBusinessBlocked()) return
         if (finishingAfterMotion || motionState == MotionState.CLOSING || motionState == MotionState.FINISHED) return
-        val retarget = InterruptibleMotionPolicy.preserveFrame(motionState) && !interactiveCommit
+        // A released gesture carries its own speed into the close, so the curve stays continuous.
+        val retarget = InterruptibleMotionPolicy.preserveFrame(motionState)
         cancelMotionAnimator()
         if (!interactiveCommit) prepareExitMotion(ContainerMorphContentTiming.TIMED)
         motionState = MotionState.CLOSING
@@ -439,6 +444,11 @@ public class ContainerMorphController @JvmOverloads constructor(
                     from.top + (to.top - from.top) * expansion,
                     from.right + (to.right - from.right) * expansion,
                     from.bottom + (to.bottom - from.bottom) * expansion, now)
+                // 表面开始溶解时入口就已经让位，收回与回弹是同一段运动。
+                if (expansion <= ReturnRecoilPolicy.PRE_CONTACT_EXPANSION) {
+                    startSourceRecoil()?.press((ReturnRecoilPolicy.PRE_CONTACT_EXPANSION - expansion) /
+                        ReturnRecoilPolicy.PRE_CONTACT_EXPANSION)
+                }
             }
             host.applyExpansion(geometry = geometry, value = expansion, titleMode = motionTitleMode,
                 contentTiming = motionContentTiming)
@@ -465,7 +475,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     private fun finishAfterMotion() {
         if (finishingAfterMotion || activity.isFinishing || activity.isDestroyed) return
         finishingAfterMotion = true
-        startSourceRecoil()
+        startSourceRecoil()?.release()
         val finishToken = motionSession.invalidate()
         motionState = MotionState.FINISHED
         host.blockInteraction(true)
@@ -484,22 +494,39 @@ public class ContainerMorphController @JvmOverloads constructor(
             expansion, SystemClock.uptimeMillis())
     }
 
-    private fun startSourceRecoil() {
-        val entry = recoilTarget.get() ?: return
+    private fun startSourceRecoil(): ElasticReturnRecoil? {
+        sourceRecoil?.let { return it }
+        val entry = recoilTarget.get() ?: return null
         if (registry.recoilTarget() !== entry || !entry.isAttachedToWindow || !entry.isShown ||
-            !ValueAnimator.areAnimatorsEnabled()) return
-        val geometry = motionGeometry ?: return
-        val live = resolveMotionGeometry(preferLiveOrigin = true) ?: return
+            !ValueAnimator.areAnimatorsEnabled()) return null
+        val geometry = motionGeometry ?: return null
+        val live = resolveMotionGeometry(preferLiveOrigin = true) ?: return null
         val from = geometry.collapsedBounds
         val to = live.collapsedBounds
         val tolerance = 4f * density
         if (abs(from.left - to.left) > tolerance || abs(from.top - to.top) > tolerance ||
-            abs(from.right - to.right) > tolerance || abs(from.bottom - to.bottom) > tolerance) return
-        val spring = LumenSpringSpec.DEFAULT
-        val impulse = ReturnRecoilPolicy.impulse(
-            recoilMomentum.velocities(SystemClock.uptimeMillis(), AnimatorDurationScale.current(activity)),
-            entry.width.toFloat(), entry.height.toFloat(), density, spring)
-        ElasticReturnRecoil.start(entry, impulse, spring)
+            abs(from.right - to.right) > tolerance || abs(from.bottom - to.bottom) > tolerance) return null
+        val velocities = recoilMomentum.velocities(SystemClock.uptimeMillis(), AnimatorDurationScale.current(activity))
+        val window = geometry.expandedBounds
+        val travel = ReturnRecoilEdges(from.left - window.left, from.top - window.top,
+            window.right - from.right, window.bottom - from.bottom)
+        // The title's own journey home: from where it sits on the expanded page to its place on the entry.
+        val titled = geometry.titleMotionEnabled && motionTitleMode != ContainerMorphTitleMode.HIDDEN
+        val titleFrom = geometry.expandedTitleBounds
+        val titleTo = geometry.collapsedTitleBounds
+        val landing = ReturnRecoilLanding(travel, velocities,
+            (titleTo.left + titleTo.right - titleFrom.left - titleFrom.right) * .5f,
+            (titleTo.top + titleTo.bottom - titleFrom.top - titleFrom.bottom) * .5f, titled)
+        val driver = ElasticReturnRecoil.start(entry, landing) ?: return null
+        sourceRecoil = driver
+        driver.pressTextsIn(entry)
+        if (motionTitleMode != ContainerMorphTitleMode.HIDDEN) driver.follow(host.flyingTitle)
+        return driver
+    }
+
+    private fun calmSourceRecoil() {
+        sourceRecoil?.calm()
+        sourceRecoil = null
     }
 
     private fun cancelMotionAnimator() {

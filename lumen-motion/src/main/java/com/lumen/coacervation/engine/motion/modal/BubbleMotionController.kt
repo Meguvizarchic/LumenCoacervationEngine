@@ -14,6 +14,7 @@ import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.MotionTimeDomain
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 
@@ -57,7 +58,7 @@ public class BubbleMotionController(
     private val session = InterruptibleMotionSession()
     private val returnMomentum = ReturnRecoilMomentum()
     private var returnRecoilArmed = false
-    internal var onReturnRecoil: ((ReturnRecoilEdges) -> ElasticReturnRecoil?)? = null
+    internal var onReturnRecoil: ((ReturnRecoilLanding) -> ElasticReturnRecoil?)? = null
     private var animator: ValueAnimator? = null
     private var state = MotionState.PREPARING_ENTRY
     private var predictiveActive = false
@@ -279,8 +280,9 @@ public class BubbleMotionController(
         val recoil = returnRecoilArmed && expansion == 0f && ValueAnimator.areAnimatorsEnabled()
         returnRecoilArmed = false
         if (recoil) {
-            onReturnRecoil?.invoke(returnMomentum.velocities(
+            layer.returnLanding(returnMomentum.velocities(
                 SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)))
+                ?.let { landing -> onReturnRecoil?.invoke(landing)?.release() }
         }
         onClosed()
     }

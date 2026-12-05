@@ -262,7 +262,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenModalPresenter(activity, lumen, style = LumenModalStyle(), elastic = null, styleContent = {})` | 一个 Activity 一个 | §13.1 |
 | `createContainer(): LinearLayout` | 弹窗内容容器；第一个子 View 应当是标题 | §13.1 |
 | `present(dialog, container, preferredWidth = null, anchor = null, anchorStyle = CONTAINER, onExpanded = {}, onBackDismiss = {}, anchorBounds = null, coverBounds = null, anchorCornerRadiusPx = NaN, titleView = null)` | 呈现；`anchorCornerRadiusPx` 与 `anchorBounds` 配套；`titleView` 为标题迁移的目标端（默认第一个子 View） | §13.1–13.4、§14.2、§15.4 |
-| `dismiss(dialog, container, onDismissed = {})` | 关闭；锚点弹窗在收回末帧即按四边动量挤压真实来源并附加位置漂移（未发布），标题副本同步形变，不等待移窗才起弹，也不等待回弹结束再执行回调 | §13.1 |
+| `dismiss(dialog, container, onDismissed = {})` | 关闭；锚点弹窗在表面开始溶解时即按四边与标题的综合位移量挤压真实来源，方向取标题平移动画方向（未发布），标题副本同步形变，不等待移窗才起弹，也不等待回弹结束再执行回调 | §13.1 |
 | `ModalSubPanelOrigin`：`anchorBounds`、`anchorCornerRadiusPx`、`coverBounds` | 点击那一刻抓取的来源矩形、圆角与父面板表面 | §13.4、§14.2 |
 | `captureSubPanel(parentDialog, parentContainer, source): ModalSubPanelOrigin`、`presentSubPanel(origin, dialog, container, onExpanded = {}, onBackDismiss = {}, titleView = null)`、`dismissParent(origin)` | 覆盖式子面板 | §13.4 |
 | `anchorBounds(view): MotionRect?`、`surfaceBounds(dialog, container): MotionRect?` | 来源矩形 / 弹窗可见表面 | §13.4 |
@@ -274,7 +274,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 
 | 声明 | 说明 | 标准 |
 |---|---|---|
-| `ContainerMorphLauncher.launch(source, destination, entry, title, configure = {}, start = source::startActivity)`、`clear(destination, entry)` | 来源页；收回末帧的四边动量直接交给真实入口的内挤回弹，并按来向附加位置漂移（未发布），`clear` 同时释放入口回弹 | §13.5 |
+| `ContainerMorphLauncher.launch(source, destination, entry, title, configure = {}, start = source::startActivity)`、`clear(destination, entry)` | 来源页；表面开始溶解时真实入口即提前让位，强度由四边与标题的位移量综合判别、方向取标题平移动画方向（未发布），`clear` 同时释放入口回弹 | §13.5 |
 | `ContainerMorphHost(context, collapsedSurfaceColor, expandedSurfaceColor, titleColor, sourceTitle, surfaceHandoffExpansion = 0.1f, collapsedStrokeColor = TRANSPARENT, collapsedStrokeWidthPx = 0f)` | 目标页内容根：`installContentInsets()`、`setMotionSurfaceBackground(d)`、`replacePage(page, toolbarTitle)`、`liquidBackdropRoot()`、`registerNavigationBack(view)`、`val expansion`；自 1.5.2 新增 `var followScreenCorners = false`，启用后按 API 31+ 当前窗口的系统四角插值和裁剪；缺少数据或不覆盖该角时保持原几何 | §13.5 |
 | `host.LumenBackdropReadiness`（自 1.5.2） | `prepareForMotion()`（默认空实现）、`val isReadyForMotion: Boolean`，主线程调用；自定义背景在准备态完成首帧皮肤交接后为 true，形变控制器有界等待冷背景；普通背景不增加等待 | §13.5 |
 | `host.LumenPreparedBackdropCache<K, V>(maxBytes = 4 MiB)`（自 1.5.2） | 宿主自有 renderer 的发布像素缓存：`get(key)`、`put(key, value, byteCount)`、`clear()`、`retainedBytes`、`close()`；每实例一个条目，默认 4 MiB；宿主可按已有图片配方显式设置 1 byte～34 MiB，超范围构造失败，超过实例预算的条目拒绝。键必须是不可变配置，值只含已发布像素与独立绘制状态，不得持有 View/Context/Activity；每种 renderer 一个实例，额外宿主预算独立计入 | §13.5 |

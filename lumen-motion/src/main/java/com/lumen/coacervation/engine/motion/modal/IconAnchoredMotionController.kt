@@ -17,6 +17,7 @@ import com.lumen.coacervation.engine.motion.MotionTimeDomain
 import com.lumen.coacervation.engine.motion.MotionRect
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import kotlin.math.roundToInt
@@ -80,7 +81,9 @@ public class IconAnchoredMotionController(
     private val session = InterruptibleMotionSession()
     private val returnMomentum = ReturnRecoilMomentum()
     private var returnRecoilArmed = false
-    internal var onReturnRecoil: ((ReturnRecoilEdges) -> ElasticReturnRecoil?)? = null
+    internal var onReturnRecoil: ((ReturnRecoilLanding) -> ElasticReturnRecoil?)? = null
+    private var returnRecoil: ElasticReturnRecoil? = null
+    private val titleTravel = FloatArray(2)
     private var animator: ValueAnimator? = null
     private var geometry: IconAnchoredMotionGeometry? = null
     private var contentTiming = IconAnchoredContentTiming.TIMED
@@ -219,6 +222,7 @@ public class IconAnchoredMotionController(
     fun cancelPredictiveBack() {
         if (!predictiveActive) return
         returnRecoilArmed = false
+        calmReturnRecoil()
         predictiveActive = false
         state = MotionState.CANCELLING_BACK
         animateTo(
@@ -277,11 +281,13 @@ public class IconAnchoredMotionController(
 
     internal fun invalidateReturnRecoil() {
         returnRecoilArmed = false
+        calmReturnRecoil()
     }
 
     /** 窗口尺寸变化（旋转、分屏、输入法）时旧矩形失效，直接落到稳定端。 */
     fun handleWindowSizeChange() {
         returnRecoilArmed = false
+        calmReturnRecoil()
         if (isClosing) {
             cancelAnimator()
             apply(0f)
@@ -295,6 +301,7 @@ public class IconAnchoredMotionController(
 
     fun cancelMotion() {
         returnRecoilArmed = false
+        calmReturnRecoil()
         cancelAnimator()
         session.invalidate()
         state = MotionState.FINISHED
@@ -422,6 +429,11 @@ public class IconAnchoredMotionController(
         IconAnchoredMotionSpec.fillFrame(frame, clamped, current, contentTiming)
         if (state == MotionState.CLOSING || state == MotionState.PREDICTIVE_BACK) {
             returnMomentum.sample(frame.left, frame.top, frame.right, frame.bottom, now)
+            // 表面开始溶解时来源就已经让位，收回与回弹是同一段运动。
+            if (expansion <= ReturnRecoilPolicy.PRE_CONTACT_EXPANSION) {
+                startReturnRecoil()?.press((ReturnRecoilPolicy.PRE_CONTACT_EXPANSION - expansion) /
+                    ReturnRecoilPolicy.PRE_CONTACT_EXPANSION)
+            }
         }
         layer.applyFrame(frame.left, frame.top, frame.right, frame.bottom, frame.radiusPx)
         layer.alpha = frame.surfaceAlpha
@@ -438,21 +450,40 @@ public class IconAnchoredMotionController(
         titleMotion?.apply(clamped)
     }
 
+    private fun startReturnRecoil(): ElasticReturnRecoil? {
+        returnRecoil?.let { return it }
+        if (!returnRecoilArmed || geometry?.isUsable != true || !ValueAnimator.areAnimatorsEnabled()) return null
+        val velocities = returnMomentum.velocities(
+            SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context))
+        val current = geometry ?: return null
+        val collapsed = current.collapsedBounds
+        val expanded = current.expandedBounds
+        val travel = ReturnRecoilEdges(collapsed.left - expanded.left, collapsed.top - expanded.top,
+            expanded.right - collapsed.right, expanded.bottom - collapsed.bottom)
+        val title = titleMotion
+        val titled = title != null && title.landingTravel(titleTravel)
+        val landing = ReturnRecoilLanding(travel, velocities,
+            if (titled) titleTravel[0] else 0f, if (titled) titleTravel[1] else 0f, titled)
+        // 来源开始内收时，尚在等待源帧的飞行标题必须跟随同一个仿射变换，不能先停一拍。
+        val driver = onReturnRecoil?.invoke(landing) ?: return null
+        returnRecoil = driver
+        title?.let(driver::follow)
+        return driver
+    }
+
+    private fun calmReturnRecoil() {
+        returnRecoil?.calm()
+        returnRecoil = null
+    }
+
     private fun finish() {
         if (state != MotionState.CLOSING) return
+        startReturnRecoil()?.release()
         state = MotionState.FINISHED
         session.invalidate()
         val token = session.generation
         val title = titleMotion
-        val recoil = returnRecoilArmed && expansion == 0f && geometry?.isUsable == true &&
-            ValueAnimator.areAnimatorsEnabled()
         returnRecoilArmed = false
-        // 来源开始内收时，尚在等待源帧的飞行标题必须跟随同一个仿射变换，不能先停一拍。
-        if (recoil) {
-            val driver = onReturnRecoil?.invoke(returnMomentum.velocities(
-                SystemClock.uptimeMillis(), AnimatorDurationScale.current(layer.context)))
-            if (title != null) driver?.follow(title)
-        }
         val complete = {
             if (session.owns(token)) {
                 session.invalidate()

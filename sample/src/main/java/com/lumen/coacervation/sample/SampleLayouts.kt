@@ -160,7 +160,7 @@ internal fun SampleActivity.buildLayoutPage(content: LinearLayout, palette: Lume
         background = lumen.cardBackground(palette.surface, 18f)
     }
     lateinit var expansion: SectionExpansionController
-    accordionCard.addView(LinearLayout(this).apply {
+    val accordionHeader = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -173,7 +173,8 @@ internal fun SampleActivity.buildLayoutPage(content: LinearLayout, palette: Lume
         }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(chevron)
         setOnClickListener { expansion.setExpanded(!expansion.expanded) }
-    })
+    }
+    accordionCard.addView(accordionHeader)
     accordionCard.addView(folding, LinearLayout.LayoutParams(-1, -2))
     accordionGrid.addView(accordionCard, gridCell(0, alignTop = true))
     // 同行一张 140dp 的格子：展开高度不超过它时，下面那行纹丝不动；超过的部分才推下去。
@@ -188,7 +189,7 @@ internal fun SampleActivity.buildLayoutPage(content: LinearLayout, palette: Lume
     }, gridCell(1))
     content.addView(accordionGrid, fullWidth())
     expansion = SectionExpansionController(accordionCard, folding, chevron, density,
-        cornerRadiusDp = 18f, notifyPositionChanged = { lumen.notifyPositionChanged() })
+        cornerRadiusDp = 18f, notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = true)
     content.addView(caption("最后一张卡片撑出页底，让定位与回弹都有空间。"))
 }
 

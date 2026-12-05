@@ -178,4 +178,54 @@ class SectionExpansionWiringTest {
             apply.contains("val clipY = revealedHeight") &&
                 controller.contains("height - nested - controller.ownShrink"))
     }
+
+    /**
+     * 落地回弹是选择性接入的统一后端：折叠时内容落到标题行上（途中先由标题行顶着，
+     * 布局落地后由卡片接棒），展开时整张卡片连同标题行一起向下冲。
+     * 拦的是"接了却没走落地窗口 / 反转时留着上一段的余势 / 无动画直达时留下半截形变"。
+     */
+    @Test fun recoilIsOptInAndLandsOnTheHeaderWhenFolding() {
+        val controller = source("ui/activity/SectionExpansionController.kt")
+        assertTrue("不接就完全没有回弹：开关默认关闭", controller.contains("recoil: Boolean = false"))
+        assertTrue("回弹必须全程压在卡片上——标题行没有边框，压它会让边框在交接那一帧跳",
+            controller.contains("private fun startRecoil(expanding: Boolean)"))
+        assertTrue("展开：下沿到达预定位置被顶住，上沿被内容带着往下拉扯，整体顺着展开方向继续往下",
+            controller.contains("ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity),") &&
+                controller.contains("titleTravelX = 0f, titleTravelY = travel, hasTitle = true"))
+        assertTrue("两个方向都必须压满就放手：等弹簧报静止再放，那约一百毫秒的死区就是完全收起来之后才弹",
+            controller.contains("if (progress >= 1f)") &&
+                !controller.contains("if (expanding && progress >= 1f)"))
+        assertTrue("回弹必须走统一后端，接入方不自己实现曲线",
+            controller.contains("LumenRecoil.start(card, edges, { notifyPositionChanged() })"))
+        assertTrue("预压窗口必须挂在还看得见位移的那一段",
+            controller.contains("const val PRESS_FROM = .2f") &&
+                controller.contains("const val PRESS_TO = .05f") &&
+                controller.contains("recoilReleased = true"))
+        assertTrue("窗口内线性施压，动画没停之前控件就已经被压下去",
+            controller.contains("session.press(sqrt(progress))"))
+        assertTrue("收起必须等 GONE 重布局落地后卡片才接棒，否则落地那一帧几何已变、驱动会自行退出",
+            controller.contains("recoilPending = true") &&
+                controller.contains("private fun landRecoil()") &&
+                controller.contains("controller.landRecoil()"))
+        assertTrue("落地帧必须把姿态与动量一起接手，弹簧不再补冲量，形变与速度都连续",
+            controller.contains("val holding = recoilSessions.firstOrNull()") &&
+                controller.contains("LumenRecoil.resume(card, holding)"))
+        assertTrue("接手失败时不能让那段姿态凭空消失",
+            controller.contains("?: holding.calm()"))
+        assertTrue("展开必须先有向下预拉：手风琴是被拉动之后才不得不伸出来的",
+            controller.contains("if (recoil && spring.target >= 0.5f) startAnticipation()") &&
+                controller.contains("const val ANTICIPATION_SECONDS") &&
+                controller.contains("const val ANTICIPATION_TRAVEL") &&
+                controller.contains("session.press(sqrt(progress))"))
+        assertTrue("预拉必须从第一帧开始计时，否则第一步会直接跳到窗口中段",
+            controller.contains("if (anticipationStartNanos == 0L) anticipationStartNanos = System.nanoTime()"))
+        assertTrue("预拉只能是上沿被拉下去、下沿不动，读起来才是被拉动而不是被压扁",
+            controller.contains("ReturnRecoilEdges(top = travel), ReturnRecoilEdges(),"))
+        assertTrue("反转时上一段的余势先收掉，新方向到自己的窗口再起",
+            controller.after("fun setExpanded(").before("private fun beginExpandSetup")
+                .contains("calmRecoil()"))
+        assertTrue("无动画直达与卸载必须立刻还原，不能留着半截形变",
+            controller.after("private fun snapTo(").before("private fun teardown(")
+                .contains("cancelRecoil()"))
+    }
 }

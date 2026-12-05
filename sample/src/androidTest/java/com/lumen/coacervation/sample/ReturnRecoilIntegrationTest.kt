@@ -52,7 +52,11 @@ class ReturnRecoilIntegrationTest {
         withSource(centered = true) { source ->
             withDetail(source) { visit, host ->
                 val trace = main {
-                    Trace(source, inwardTravel(source, host), expectSymmetry = true) { visit.activity!!.isFinishing }
+                    val expandedTitle = findTitle(host, (source.anchor as TextView).text.toString())
+                    assertNotNull("The destination must keep a title with the same text", expandedTitle)
+                    Trace(source, inwardTravel(source, host),
+                        expectedDrift = titleTravel(source, requireNotNull(expandedTitle)),
+                        fading = { host.expansion <= .1f && host.expansion > 0f }) { visit.activity!!.isFinishing }
                 }
                 var alpha: AlphaRun? = null
                 watch {
@@ -83,6 +87,28 @@ class ReturnRecoilIntegrationTest {
 
     @Test fun topBubblePanelSqueezesItsRealImageAnchorAndRunsAlongsideAlpha() =
         panelSqueeze(ModalAnchorStyle.BUBBLE)
+
+    @Test fun aStackedRowFloatsAndSqueezesWithoutTouchingItsNeighbours() {
+        withPanel(ModalAnchorStyle.CONTAINER, stacked = true) { source, panel ->
+            val trace = main {
+                Trace(source, inwardTravel(source, panel.container),
+                    expectedDrift = titleTravel(source, panel.container.getChildAt(0))) { !panel.dialog.isShowing }
+            }
+            watch {
+                trace.sample()
+                assertFalse("A row must never float or expand into its neighbour", source.overlapsSibling())
+                trace.settled
+            }.use { frames ->
+                main { panel.dismiss() }
+                frames.await("The stacked row did not squeeze and settle")
+            }
+            main {
+                trace.assertSqueeze()
+                assertFalse(source.overlapsSibling())
+            }
+            assertStable(source, source.baseX, source.baseY)
+        }
+    }
 
     @Test fun cancelledPredictiveBackNeverSqueezesTheActivityEntry() {
         withSource { source ->
@@ -251,7 +277,9 @@ class ReturnRecoilIntegrationTest {
                     assertTrue("Top bubble fixture must exercise the opposite vertical edge share: $travel",
                         travel.bottom > travel.top)
                 }
-                Trace(source, travel) { !panel.dialog.isShowing }
+                val expected = if (style == ModalAnchorStyle.BUBBLE) Travel(travel.left - travel.right, travel.top - travel.bottom)
+                    else titleTravel(source, panel.container.getChildAt(0))
+                Trace(source, travel, expectedDrift = expected) { !panel.dialog.isShowing }
             }
             var alpha: AlphaRun? = null
             watch {
@@ -331,14 +359,14 @@ class ReturnRecoilIntegrationTest {
     }
 
     private fun withSource(bubble: Boolean = false, bottomRight: Boolean = false, wrapped: Boolean = false,
-                           centered: Boolean = false, block: (Source) -> Unit) {
+                           centered: Boolean = false, stacked: Boolean = false, block: (Source) -> Unit) {
         ActivityScenario.launch(SurfaceSandboxActivity::class.java).use { scenario ->
             lateinit var source: Source
             scenario.onActivity { activity ->
                 assertTrue("These motion tests require enabled system animations", ValueAnimator.areAnimatorsEnabled())
                 activity.binding.close()
                 activity.session.close()
-                source = Source(activity, bubble, bottomRight, wrapped, centered)
+                source = Source(activity, bubble, bottomRight, wrapped, centered, stacked)
             }
             try {
                 awaitFrames("Source did not attach, lay out and gain focus") {
@@ -386,9 +414,10 @@ class ReturnRecoilIntegrationTest {
         }
     }
 
-    private fun withPanel(style: ModalAnchorStyle, wrapped: Boolean = false, block: (Source, Panel) -> Unit) {
+    private fun withPanel(style: ModalAnchorStyle, wrapped: Boolean = false, stacked: Boolean = false,
+                          block: (Source, Panel) -> Unit) {
         withSource(bubble = style == ModalAnchorStyle.BUBBLE, bottomRight = style == ModalAnchorStyle.CONTAINER,
-            wrapped = wrapped) { source ->
+            wrapped = wrapped, stacked = stacked) { source ->
             val panel = main { Panel(source) }
             try {
                 var sourceFrames = 0
@@ -421,7 +450,7 @@ class ReturnRecoilIntegrationTest {
     }
 
     private class Source(val activity: SurfaceSandboxActivity, bubble: Boolean, bottomRight: Boolean,
-                         wrapped: Boolean, centered: Boolean) {
+                         wrapped: Boolean, centered: Boolean, private val stacked: Boolean) {
         private val density = activity.resources.displayMetrics.density
         val baseX = if (centered) 0f else 7f * density
         val baseY = if (centered) 0f else -5f * density
@@ -457,7 +486,18 @@ class ReturnRecoilIntegrationTest {
                 }
                 if (!centered) setMargins(dp(24), dp(64), dp(32), dp(64))
             }
-            if (wrapped) {
+            if (stacked) {
+                val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                fun neighbour(): TextView = TextView(activity).apply {
+                    text = "相邻行"; setTextColor(Color.BLACK); setBackgroundColor(Color.GRAY)
+                }
+                column.addView(neighbour(), LinearLayout.LayoutParams(-1, dp(64)))
+                column.addView(anchor, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(4) })
+                column.addView(neighbour(), LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(4) })
+                root.addView(column, FrameLayout.LayoutParams(-1, -2).apply {
+                    setMargins(dp(24), dp(120), dp(24), 0)
+                })
+            } else if (wrapped) {
                 val card = FrameLayout(activity).apply { setBackgroundColor(Color.DKGRAY) }
                 card.addView(anchor, FrameLayout.LayoutParams(dp(144), dp(64)))
                 card.addView(View(activity), FrameLayout.LayoutParams(dp(8), dp(8)))
@@ -505,6 +545,28 @@ class ReturnRecoilIntegrationTest {
                 location[1] + anchor.height * anchor.scaleY <= parentLocation[1] + parent.height + EPSILON
         }
 
+        fun overlapsSibling(): Boolean {
+            val location = IntArray(2)
+            val siblingLocation = IntArray(2)
+            val parent = anchor.parent as ViewGroup
+            anchor.getLocationOnScreen(location)
+            val left = location[0]
+            val top = location[1]
+            val right = left + anchor.width * anchor.scaleX
+            val bottom = top + anchor.height * anchor.scaleY
+            for (index in 0 until parent.childCount) {
+                val sibling = parent.getChildAt(index)
+                if (sibling === anchor || sibling.visibility != View.VISIBLE) continue
+                sibling.getLocationOnScreen(siblingLocation)
+                val overlapX = minOf(right, (siblingLocation[0] + sibling.width).toFloat()) -
+                    maxOf(left.toFloat(), siblingLocation[0].toFloat())
+                val overlapY = minOf(bottom, (siblingLocation[1] + sibling.height).toFloat()) -
+                    maxOf(top.toFloat(), siblingLocation[1].toFloat())
+                if (overlapX > EPSILON && overlapY > EPSILON) return true
+            }
+            return false
+        }
+
         /** Center displacement may combine the drift budget with half of the asymmetric squeeze. */
         val centerBudget: Float get() = minOf(12f * density, minOf(anchor.width, anchor.height) * .14f) +
             minOf(18f * density, minOf(anchor.width, anchor.height) * .12f) * .5f
@@ -525,6 +587,8 @@ class ReturnRecoilIntegrationTest {
         val maxAbs get() = maxOf(abs(left), abs(right), abs(top), abs(bottom))
         val isFinite get() = left.isFinite() && right.isFinite() && top.isFinite() && bottom.isFinite()
     }
+
+    private data class Travel(val x: Float, val y: Float)
 
     private data class SqueezeFrame(val edges: InwardEdges, val scaleX: Float, val scaleY: Float,
                                    val shiftX: Float, val shiftY: Float)
@@ -598,9 +662,11 @@ class ReturnRecoilIntegrationTest {
     }
 
     private class Trace(private val source: Source, private val travel: InwardEdges,
-                        private val expectSymmetry: Boolean = false, private val closed: () -> Boolean) {
+                        private val expectedDrift: Travel = Travel(travel.left - travel.right, travel.top - travel.bottom),
+                        private val fading: (() -> Boolean)? = null, private val closed: () -> Boolean) {
         var peak = 0f
             private set
+        private var peakFrame = 0
         private var peakSqueeze = 0f
         private var peakDriftX = 0f
         private var peakDriftY = 0f
@@ -608,6 +674,7 @@ class ReturnRecoilIntegrationTest {
         private var frame = 0
         private var firstClosedFrame: Int? = null
         private var firstMotionFrame: Int? = null
+        private var firstFadeFrame: Int? = null
         private var blankClosedFrames = 0
         private var quietFrames = 0
         private var departures = 0
@@ -630,11 +697,15 @@ class ReturnRecoilIntegrationTest {
             assertEquals("Squeeze must not change pivotY", pivotY, source.anchor.pivotY, EPSILON)
             assertTrue("The control must stay inside its parent: ${describe()}", source.insideParent())
             if (isClosed && firstClosedFrame == null) firstClosedFrame = frame
+            if (fading?.invoke() == true && firstFadeFrame == null) firstFadeFrame = frame
             val moved = distance > EPSILON || abs(current.scaleX - 1f) > SCALE_EPSILON ||
                 abs(current.scaleY - 1f) > SCALE_EPSILON
             if (moved && firstMotionFrame == null) firstMotionFrame = frame
             if (firstClosedFrame != null && firstMotionFrame == null) blankClosedFrames++
-            if (distance > peak) peak = distance
+            if (distance > peak) {
+                peak = distance
+                peakFrame = frame
+            }
             peakSqueeze = maxOf(peakSqueeze, edges.horizontal, edges.vertical)
             if (abs(shift.first) > abs(peakDriftX)) peakDriftX = shift.first
             if (abs(shift.second) > abs(peakDriftY)) peakDriftY = shift.second
@@ -661,21 +732,18 @@ class ReturnRecoilIntegrationTest {
                 peakSqueeze > source.motionThreshold)
             assertTrue("The control must compress at least one scale axis: ${describe()}",
                 start.scaleX < 1f || start.scaleY < 1f)
-            if (expectSymmetry) {
-                assertEquals("A centered landing must not drift: ${describe()}", 0f, peakDriftX, DRIFT_TOLERANCE)
-                assertEquals("A centered landing must not drift: ${describe()}", 0f, peakDriftY, DRIFT_TOLERANCE)
-            } else {
-                val expectedX = sign(travel.left - travel.right)
-                val expectedY = sign(travel.top - travel.bottom)
-                if (expectedX != 0f) assertEquals("Drift must follow the landing direction: ${describe()}",
-                    expectedX, sign(peakDriftX), 0f)
-                if (expectedY != 0f) assertEquals("Drift must follow the landing direction: ${describe()}",
-                    expectedY, sign(peakDriftY), 0f)
-            }
+            if (abs(expectedDrift.x) > 1f) assertEquals("Drift must follow the landing journey: ${describe()}",
+                sign(expectedDrift.x), sign(peakDriftX), 0f)
+            if (abs(expectedDrift.y) > 1f) assertEquals("Drift must follow the landing journey: ${describe()}",
+                sign(expectedDrift.y), sign(peakDriftY), 0f)
+            if (firstFadeFrame != null) assertTrue("The control must give way while the surface still dissolves: ${describe()}",
+                checkNotNull(firstMotionFrame) <= firstFadeFrame!!)
             assertTrue("The position shift must stay within its budget: ${describe()}",
                 abs(peakDriftX) <= source.centerBudget + DRIFT_TOLERANCE &&
                     abs(peakDriftY) <= source.centerBudget + DRIFT_TOLERANCE)
             assertEquals("The rebound must start in the landing frame: ${describe()}", 0, blankClosedFrames)
+            assertTrue("The rebound must build up from rest, not jump to its peak: ${describe()}",
+                checkNotNull(firstMotionFrame) < peakFrame)
             assertTrue("Closing must not wait for the spring to settle: ${describe()}", closedWhileMoving)
             assertEquals("Duplicate close must not restart the rebound", 1, departures)
             assertTrue("The source did not settle: ${describe()}", settled)
@@ -709,6 +777,25 @@ class ReturnRecoilIntegrationTest {
                 }
             } finally { event.recycle() }
         }
+    }
+
+    private fun findTitle(view: View, text: String): TextView? {
+        if (view is TextView && view.text.toString() == text) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            findTitle(view.getChildAt(index), text)?.let { return it }
+        }
+        return null
+    }
+
+    /** Where the title lands: from its expanded position to its place on the control. */
+    private fun titleTravel(source: Source, expandedTitle: View): Travel {
+        val sourceLocation = IntArray(2)
+        val expandedLocation = IntArray(2)
+        source.anchor.getLocationOnScreen(sourceLocation)
+        expandedTitle.getLocationOnScreen(expandedLocation)
+        return Travel(
+            sourceLocation[0] + source.anchor.width * .5f - expandedLocation[0] - expandedTitle.width * .5f,
+            sourceLocation[1] + source.anchor.height * .5f - expandedLocation[1] - expandedTitle.height * .5f)
     }
 
     private fun inwardTravel(source: Source, expanded: View): InwardEdges {

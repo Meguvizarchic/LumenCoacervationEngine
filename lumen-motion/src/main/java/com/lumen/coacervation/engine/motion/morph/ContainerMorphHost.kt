@@ -124,6 +124,9 @@ public class ContainerMorphHost(
     private var currentPage: View? = null
     private var currentToolbarTitle: TextView? = null
     private val motionFrame = ContainerMorphFrameBuffer()
+
+    /** 飞行中的标题副本；收回交接时由来源控件的回弹带着一起形变。 */
+    internal val flyingTitle: TextView get() = transitionTitle
     private val screenCorners = FloatArray(4)
     private val frameCorners = FloatArray(8)
     private val windowLocation = IntArray(2)
