@@ -10,6 +10,7 @@ import com.lumen.coacervation.engine.interaction.ElasticRubberCurve
 import com.lumen.coacervation.engine.model.LumenEffectTuning
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.morph.LumenMorphOptions
+import com.lumen.coacervation.engine.motion.LumenRecoilConfig
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import kotlin.math.PI
 import kotlin.math.sqrt
@@ -51,6 +52,37 @@ internal class SampleTuningStore(context: Context) {
         get() = if (springCustomized)
             LumenSpringSpec.ofResponseBounce(springResponseSeconds, springBounce)
         else LumenSpringSpec.DEFAULT
+
+    /** 落地回弹的全局开关、强度与时长；改动即时交给 [LumenRecoilConfig] 并持久化。 */
+    var recoilEnabled: Boolean = preferences.getBoolean(KEY_RECOIL_ENABLED, true)
+        private set
+    var recoilStrength: Float = preferences.getFloat(KEY_RECOIL_STRENGTH, 1f)
+        .coerceIn(LumenRecoilConfig.MIN_STRENGTH, LumenRecoilConfig.MAX_STRENGTH)
+        private set
+    var recoilDurationScale: Float = preferences.getFloat(KEY_RECOIL_DURATION, 1f)
+        .coerceIn(LumenRecoilConfig.MIN_DURATION_SCALE, LumenRecoilConfig.MAX_DURATION_SCALE)
+        private set
+
+    /** 进程启动时把已保存的回弹调参交给引擎；之后由设置页即时更新。 */
+    fun applyRecoilConfig() {
+        LumenRecoilConfig.enabled = recoilEnabled
+        LumenRecoilConfig.strength = recoilStrength
+        LumenRecoilConfig.durationScale = recoilDurationScale
+    }
+
+    fun updateRecoil(enabled: Boolean = recoilEnabled, strength: Float = recoilStrength,
+                     durationScale: Float = recoilDurationScale) {
+        recoilEnabled = enabled
+        recoilStrength = strength.coerceIn(LumenRecoilConfig.MIN_STRENGTH, LumenRecoilConfig.MAX_STRENGTH)
+        recoilDurationScale = durationScale
+            .coerceIn(LumenRecoilConfig.MIN_DURATION_SCALE, LumenRecoilConfig.MAX_DURATION_SCALE)
+        preferences.edit()
+            .putBoolean(KEY_RECOIL_ENABLED, recoilEnabled)
+            .putFloat(KEY_RECOIL_STRENGTH, recoilStrength)
+            .putFloat(KEY_RECOIL_DURATION, recoilDurationScale)
+            .apply()
+        applyRecoilConfig()
+    }
 
     /** 跟手位移的橡皮筋曲线；默认 [ElasticRubberCurve.TANH]（引擎原样）。 */
     var rubberCurve: ElasticRubberCurve = readCurve()
@@ -207,6 +239,9 @@ internal class SampleTuningStore(context: Context) {
         const val KEY_SPRING_RESPONSE = "spring_response"
         const val KEY_SPRING_BOUNCE = "spring_bounce"
         const val KEY_RUBBER_CURVE = "rubber_curve"
+        const val KEY_RECOIL_ENABLED = "recoil_enabled"
+        const val KEY_RECOIL_STRENGTH = "recoil_strength"
+        const val KEY_RECOIL_DURATION = "recoil_duration_scale"
         /** 引擎默认弹簧（刚度 310、阻尼比 0.7）换算回设计口语的周期与弹跳。 */
         const val DEFAULT_SPRING_RESPONSE = 0.36f
         const val DEFAULT_SPRING_BOUNCE = 0.3f
@@ -456,6 +491,27 @@ internal fun SampleActivity.motionCard(palette: LumenPalette) = settingsCard(pal
         addView(hint(palette, "周期越短回弹越快；弹跳越大过冲越明显，0 为近临界阻尼。"))
     }
     addView(hint(palette, "改完去别的页长按卡片拖动再松手对比。"))
+}
+
+/**
+ * 落地回弹的统一调参（[LumenRecoilConfig]）：开关、强度、时长。改动即时生效，不需要重建。
+ * 强度作用于之后开始的回弹；时长与系统动画时长缩放相乘，正在弹的会话下一帧就换速。
+ */
+internal fun SampleActivity.recoilCard(palette: LumenPalette) = settingsCard(palette, "回弹动效").apply {
+    addView(switchRow(palette, "启用回弹",
+        "手风琴展开/收起、弹窗与全屏页收回、长按排序的落地弹动。关闭后这些交互保持原样，只是不再弹",
+        tuning.recoilEnabled) { _, checked ->
+        tuning.updateRecoil(enabled = checked)
+    })
+    addView(releaseSlider(palette, "强度",
+        LumenRecoilConfig.MIN_STRENGTH, LumenRecoilConfig.MAX_STRENGTH, .05f, tuning.recoilStrength) { value ->
+        tuning.updateRecoil(strength = value)
+    })
+    addView(releaseSlider(palette, "时长",
+        .5f, 2f, .05f, tuning.recoilDurationScale) { value ->
+        tuning.updateRecoil(durationScale = value)
+    })
+    addView(hint(palette, "强度 × 按控件面积换算的质量；时长 × 与系统「动画程序时长缩放」相乘。0 强度等同于对新会话关闭回弹。"))
 }
 
 /**

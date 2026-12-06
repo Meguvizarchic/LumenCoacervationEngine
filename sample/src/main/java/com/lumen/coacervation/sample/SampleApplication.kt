@@ -15,6 +15,8 @@ class SampleApplication : Application() {
         LumenEngine.configure(LumenEngineConfig(storage = LumenStorageNames()))
         // 设置页选的深浅色：进程启动时应用一次，之后由设置页切换（AppCompat 自动重建）。
         AppCompatDelegate.setDefaultNightMode(SampleSettingsStore(this).nightMode)
+        // 设置页保存的落地回弹开关/强度/时长同样是进程级设置，先于任何交互生效。
+        SampleTuningStore(this).applyRecoilConfig()
     }
 
     // 进程级内存压力由引擎在 Application 上自动登记（15 与 >= 80 释放），不需要在这里转发。

@@ -43,6 +43,8 @@
 
 | 文档 | 快照对象 |
 |---|---|
+| [RELEASE_1.6.3_REVIEW.md](RELEASE_1.6.3_REVIEW.md) | 落地回弹统一后端与全局调参、排序海拔、外扩/浮移间隙预算与绝对平移让位的发布审阅，含真机验证与一项既有 API 37 裁剪用例对照 |
+| [RELEASE_1.6.2_REVIEW.md](RELEASE_1.6.2_REVIEW.md) | 局部会话 forActivity/ensure、进程内共享着色程序与内存压力释放等发布审阅 |
 | [MICA_BUILD_REVIEW_2026_10_15.md](MICA_BUILD_REVIEW_2026_10_15.md) | 云母审阅修复、构建／门禁性能基准，以及 API 37 的候选与基线设备失败对照 |
 | [RELEASE_1.6.1_REVIEW.md](RELEASE_1.6.1_REVIEW.md) | 演示沙盒修复发布审阅：1.6.0 的 CI 失败与停滞原因、库模块源码与 1.6.0 相同的核对、云端与本机验证结果，以及未验证的边界 |
 | [RELEASE_1.5.6_REVIEW.md](RELEASE_1.5.6_REVIEW.md) | 材质浓度发布审阅：默认路径逐位不变、功耗与静止门控、与玻璃区域判定的关系、二进制与 API 级兼容核对，以及审阅中修复的两项问题 |

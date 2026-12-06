@@ -253,6 +253,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `MorphCornerPolicy.collapsedRadius(declared, width, height)` | 形变起点圆角：来源声明的圆角（≤ 短边一半），没有声明取短边一半 | §14.2 |
 | `MorphCornerMode { DECLARED, CAPSULE }`；`MorphCornerPolicy.collapsedRadius(declared, width, height, mode)`；`LumenModalPresenter.anchorCornerMode`（自 1.1.0） | 默认取来源声明圆角；CAPSULE 保留短边一半的起点。呈现器每次 present 固定规则，不改变已显示面板；原三参数方法和构造签名保留 | §14.7 |
 | `LumenRecoil` / `RecoilSession`（自 1.6.3） | `start(view, landing, onPositionChanged = null, from = null)`、`resume(view, session, onPositionChanged = null)`、`cancel(view)`；会话 `press(progress)` / `release()` / `calm()` / `cancel()` / `pressTextsIn(container)` / `follow(view)` / `pose()`。落地描述 `ReturnRecoilLanding(travel, velocity, titleTravelX, titleTravelY, hasTitle, gain)` 与 `ReturnRecoilEdges(left, top, right, bottom)`；`RecoilPose` 承载跨控件/跨几何交接的挤压比例、浮移与速度 | §11.2、§13.7 |
+| `LumenRecoilConfig`（自 1.6.3） | `enabled`（默认 `true`）、`strength`（幅度倍率，默认 1，夹在 0–2）、`durationScale`（时长倍率，默认 1，夹在 0.25–4）、`reset()`；进程级统一控制所有落地回弹（手风琴、弹窗与全屏页收回、长按排序的海拔）。强度与质量倍率相乘，作用于之后开始的会话；时长与系统动画时长缩放相乘，下一帧生效 | §11.2、§13.7 |
 | `LumenEasing` | `emphasizedDecelerate()`、`emphasizedAccelerate()`、`standard()`、`secondaryExpand()`、`secondaryCollapse()` | §13.9 |
 | `MicroMotion` | `swapText(view, text, restAlpha = 1f)`、`showBadge(v, growFromEnd = false)`、`hideBadge(v)`、`setVisible(parent, child, visible, animate = true)`、`revealHint(root, hint, show, announcement = null)` | §13.9 |
 
@@ -263,7 +264,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenModalPresenter(activity, lumen, style = LumenModalStyle(), elastic = null, styleContent = {})` | 一个 Activity 一个 | §13.1 |
 | `createContainer(): LinearLayout` | 弹窗内容容器；第一个子 View 应当是标题 | §13.1 |
 | `present(dialog, container, preferredWidth = null, anchor = null, anchorStyle = CONTAINER, onExpanded = {}, onBackDismiss = {}, anchorBounds = null, coverBounds = null, anchorCornerRadiusPx = NaN, titleView = null)` | 呈现；`anchorCornerRadiusPx` 与 `anchorBounds` 配套；`titleView` 为标题迁移的目标端（默认第一个子 View） | §13.1–13.4、§14.2、§15.4 |
-| `dismiss(dialog, container, onDismissed = {})` | 关闭；锚点弹窗在表面开始溶解时即按四边与标题的综合位移量挤压真实来源，方向取标题平移动画方向（未发布），标题副本同步形变，不等待移窗才起弹，也不等待回弹结束再执行回调 | §13.1 |
+| `dismiss(dialog, container, onDismissed = {})` | 关闭；锚点弹窗在表面开始溶解时即按四边与标题的综合位移量挤压真实来源，方向取标题平移动画方向，标题副本同步形变，不等待移窗才起弹，也不等待回弹结束再执行回调 | §13.1 |
 | `ModalSubPanelOrigin`：`anchorBounds`、`anchorCornerRadiusPx`、`coverBounds` | 点击那一刻抓取的来源矩形、圆角与父面板表面 | §13.4、§14.2 |
 | `captureSubPanel(parentDialog, parentContainer, source): ModalSubPanelOrigin`、`presentSubPanel(origin, dialog, container, onExpanded = {}, onBackDismiss = {}, titleView = null)`、`dismissParent(origin)` | 覆盖式子面板 | §13.4 |
 | `anchorBounds(view): MotionRect?`、`surfaceBounds(dialog, container): MotionRect?` | 来源矩形 / 弹窗可见表面 | §13.4 |
@@ -275,7 +276,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 
 | 声明 | 说明 | 标准 |
 |---|---|---|
-| `ContainerMorphLauncher.launch(source, destination, entry, title, configure = {}, start = source::startActivity)`、`clear(destination, entry)` | 来源页；表面开始溶解时真实入口即提前让位，强度由四边与标题的位移量综合判别、方向取标题平移动画方向（未发布），`clear` 同时释放入口回弹 | §13.5 |
+| `ContainerMorphLauncher.launch(source, destination, entry, title, configure = {}, start = source::startActivity)`、`clear(destination, entry)` | 来源页；表面开始溶解时真实入口即提前让位，强度由四边与标题的位移量综合判别、方向取标题平移动画方向，`clear` 同时释放入口回弹 | §13.5 |
 | `ContainerMorphHost(context, collapsedSurfaceColor, expandedSurfaceColor, titleColor, sourceTitle, surfaceHandoffExpansion = 0.1f, collapsedStrokeColor = TRANSPARENT, collapsedStrokeWidthPx = 0f)` | 目标页内容根：`installContentInsets()`、`setMotionSurfaceBackground(d)`、`replacePage(page, toolbarTitle)`、`liquidBackdropRoot()`、`registerNavigationBack(view)`、`val expansion`；自 1.5.2 新增 `var followScreenCorners = false`，启用后按 API 31+ 当前窗口的系统四角插值和裁剪；缺少数据或不覆盖该角时保持原几何 | §13.5 |
 | `host.LumenBackdropReadiness`（自 1.5.2） | `prepareForMotion()`（默认空实现）、`val isReadyForMotion: Boolean`，主线程调用；自定义背景在准备态完成首帧皮肤交接后为 true，形变控制器有界等待冷背景；普通背景不增加等待 | §13.5 |
 | `host.LumenPreparedBackdropCache<K, V>(maxBytes = 4 MiB)`（自 1.5.2） | 宿主自有 renderer 的发布像素缓存：`get(key)`、`put(key, value, byteCount)`、`clear()`、`retainedBytes`、`close()`；每实例一个条目，默认 4 MiB；宿主可按已有图片配方显式设置 1 byte～34 MiB，超范围构造失败，超过实例预算的条目拒绝。键必须是不可变配置，值只含已发布像素与独立绘制状态，不得持有 View/Context/Activity；每种 renderer 一个实例，额外宿主预算独立计入 | §13.5 |
@@ -290,7 +291,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenPagePager(context)` | 页数不限；`selectPage(index, animate = true)`、`selectedPage`、`pagePosition`、`isSettled`、`motionAnchorY`、`switchParts`；回调 `onPageSelected` / `onMotionStarted` / `onUserInteraction` / `onPositionChanged`；`LumenPagePager.frameworkSwitchParts(view)` | §13.6 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()` | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
-| `ReorderDepthMotion`（未发布，`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil` | §12.5、§14.5 |
+| `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil` | §12.5、§14.5 |
 | `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
@@ -316,7 +317,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | 声明 | 说明 | 标准 |
 |---|---|---|
 | `LumenControls.switchParts(view): Pair<Drawable?, Drawable?>?` | `SwitchCompat` 的（轨道, 滑块），接到 `LumenPagePager.switchParts` | §13.6 |
-| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?`（未发布）接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画 | §12.5、§14.5 |
+| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?` 接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画 | §12.5、§14.5 |
 | `LumenReorderCallback.directionsFor(layoutManager)`、`liftScale(longSidePx, density)`、`dropSettleDurationMs(px)` | 自动方向、按尺寸封顶的拾起放大、按距离的落位时长 | §14.5 |
 
 

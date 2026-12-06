@@ -6,8 +6,6 @@
 
 ### 新增
 
-- `ReorderDepthMotion`（未发布，`com.lumen.coacervation.engine.motion.reorder`）：长按排序的"海拔"动效。拾起时整行升向观察者（带过冲的弹簧，透明度压低），放下时落回原尺寸、触底压一下再弹回；升起与落地的参数都按行面积换算质量，落地走统一的 `LumenRecoil`（下沿被顶住、上沿被拉下）。`LumenReorderCallback` 新增可选 `motion: ReorderMotion?`，给了它就不再执行内置的放大/回位动画；Sample 的纵向列表与三列网格都已接入。
-
 - 可选桥 `lumen-bridge-meguviz-android`（未发布，默认不进构建，`docs/MEGUVIZ_BRIDGE.md`）：Activity 上一行接入 `openLumenSurfaces()`（自动打开只读窗口会话并交给生命周期；重复调用返回同一会话，参数冲突、非主线程、Activity 已销毁或不是 LifecycleOwner 时直接报错；默认配色跟随深浅色），已有窗口会话的宿主用 `WindowSession.openLumenSurfaces()`；会话随窗口会话关闭，不另登记 Activity 回调；版本由 `platform(meguviz-bom)` 对齐。Meguviz 1.2.0 上 Maven Central 之前只在 `-Plumen.meguviz=true` 的本地构建里存在，CI、JitPack 与不用 Meguviz 的宿主不受影响。Sample 同时多一个演示页 `MeguvizBridgeActivity` 与设备测试 `MeguvizBridgeTest`、`MeguvizBridgeBenchmarkTest`：只用 Lumen、各自管理、桥接三种写法在 Xiaomi 2210132C 上的卡片窗口像素逐个相同（含退到后台再回来），首帧、滚动帧 p50/p90、静止与后台唤醒、PSS、接入分配与冷启动没有可分辨的差别。
 
 ## [1.6.3] - 2026-12-06
@@ -17,6 +15,10 @@
 - `LumenRecoil`：落地回弹的统一后端公开入口。`start(view, landing, onPositionChanged, from)` 返回 `RecoilSession`（`press` / `release` / `calm` / `cancel` / `pressTextsIn` / `follow` / `pose`），`resume(view, session)` 把一段正在弹的姿态与动量换算到新几何上继续，`cancel(view)` 立刻收掉。落地描述 `ReturnRecoilLanding` / `ReturnRecoilEdges` 提升为公开词汇并新增 `gain` 幅度倍率；`RecoilPose` 承载跨控件、跨几何交接所需的挤压比例、浮移与速度。既有四条收回链路（Activity 形变、图标面板、气泡、弹窗来源控件）改走同一入口，行为不变。
 
 - `SectionExpansionController` 新增可选参数 `recoil`（默认 `false`）：手风琴展开与收起接入落地回弹。展开从上沿被拉下、下沿被顶住，整体顺展开方向继续往下再弹回；收起落到下沿，布局生效帧把途中压住的姿态与动量换到收起后的几何上继续。幅度按展开后控件面积加权（0.8–1.8 倍），与弹簧的时间换算同源；不接就完全不影响既有行为。
+
+- `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`）：长按排序的"海拔"动效。拾起时整行升向观察者（带过冲的弹簧，透明度压低），放下时落回原尺寸、触底压一下再弹回；升起与落地的参数都按行面积换算质量，落地走统一的 `LumenRecoil`（下沿被顶住、上沿被拉下）。`LumenReorderCallback` 新增可选 `motion: ReorderMotion?`，给了它就不再执行内置的放大/回位动画；Sample 的纵向列表与三列网格都已接入。
+
+- `LumenRecoilConfig`：落地回弹的统一调参入口。`enabled` 总开关、`strength` 幅度倍率（0–2，与质量倍率相乘）、`durationScale` 时长倍率（0.25–4，与系统动画时长缩放相乘），统一覆盖手风琴、弹窗与全屏页收回、长按排序的海拔动效；数值写入时夹回范围。强度作用于之后开始的会话，时长下一帧生效。Sample 设置页新增「回弹动效」卡，可即时开关与调节。
 
 ### 修复
 
@@ -29,6 +31,10 @@
 - `calm()` 不再唤醒已停止的驱动用旧姿态覆盖新写入者；裁剪占用按登记过的视图交还，卡片背景定界不再停在旧高度。
 
 - 展开的预拉与落地合成一段连续施压（进度取完成度、压满即放手），去掉中间的回松。
+
+- 回弹的外扩与浮移此前各自占用同一份邻居/父级间隙，两段峰值叠加时会压进相邻行；现在浮移先占用预算，外扩只用剩余部分，贴边时按超出的部分转为前侧压缩。
+
+- 回弹与外部位移动画并行时，直接写绝对位移的宿主动画（例如 `ViewPropertyAnimator`）若结束在回弹收尾之前，会把回弹残余当成外部位移焊进最终落点（实测差 1–3px）；现在只有登记过的分层位移（分节行折叠）可以叠加，绝对平移动画按接管让位，回弹只归还仍持有的缩放。
 
 ### 性能
 

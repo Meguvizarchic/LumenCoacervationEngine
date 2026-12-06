@@ -119,6 +119,7 @@ internal fun SampleActivity.buildSettingsPage(content: LinearLayout, palette: Lu
     content.addView(controlShadowCard(palette), cardParams())
     content.addView(morphCard(palette), cardParams())
     content.addView(motionCard(palette), cardParams())
+    content.addView(recoilCard(palette), cardParams())
     content.addView(diagnosticsCard(palette), cardParams())
 }
 
