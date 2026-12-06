@@ -8,10 +8,12 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
+import com.lumen.coacervation.engine.interaction.ElasticViewTransforms
 import com.lumen.coacervation.engine.motion.LumenRecoil
 import com.lumen.coacervation.engine.motion.RecoilSession
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -150,6 +152,7 @@ public class SectionExpansionController(
     }
 
     private var clipLayers: List<ClipLayer> = emptyList()
+    private val clipOwned = ArrayList<View>(2)
     private var clipActive = false
 
     private var scroller: ViewGroup? = null
@@ -188,25 +191,6 @@ public class SectionExpansionController(
     private val recoilSessions = ArrayList<RecoilSession>(2)
     private var recoilPending = false
     private var recoilReleased = false
-    private var anticipation: RecoilSession? = null
-    private var anticipationStartNanos = 0L
-
-    private val anticipationCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            val session = anticipation ?: return
-            // 从第一帧开始计时：早一帧建驱动、晚一帧才回调，第一步就会直接跳到窗口中段。
-            if (anticipationStartNanos == 0L) anticipationStartNanos = System.nanoTime()
-            val seconds = (System.nanoTime() - anticipationStartNanos) / 1_000_000_000f
-            val progress = (seconds / ANTICIPATION_SECONDS).coerceIn(0f, 1f)
-            session.press(sqrt(progress))
-            if (progress >= 1f) {
-                anticipation = null
-                session.release()
-            } else {
-                Choreographer.getInstance().postFrameCallback(this)
-            }
-        }
-    }
 
     /** 当前逻辑目标态；与宿主侧的布尔标志互为冗余但独立可信。 */
     var expanded = false
@@ -403,6 +387,7 @@ public class SectionExpansionController(
         val takeover = takeovers.getOrPut(view) { ClipTakeover(view, outlineRadiusOf(view)) }
         // 采集时就占位，避免原占用者在本轮首次绘制之前退休并摘掉共享登记项。
         takeover.reserve(this)
+        if (!clipOwned.contains(view)) clipOwned.add(view)
         return ClipLayer(view, takeover, rowLevels)
     }
 
@@ -425,8 +410,6 @@ public class SectionExpansionController(
         if (ticking || frame == null) return
         ticking = true
         lastFrameNanos = 0L
-        // 预拉必须等几何采集完（布局已落地、卡片尺寸稳定）才起：早一帧起，卡片长高就会让驱动自行退出。
-        if (recoil && spring.target >= 0.5f) startAnticipation()
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
@@ -488,6 +471,15 @@ public class SectionExpansionController(
             }
             clipActive = false
         }
+        // 按"登记过的视图"再兜一次：layers 列表可能已被 resetOffsets 清空，占用若不交还，
+        // 那一层的定界会永久停在旧高度（卡片下方会留出一段空表面）。
+        if (clipOwned.isNotEmpty()) {
+            for (view in clipOwned) {
+                val takeover = takeovers[view] ?: continue
+                if (takeover.release(view, this)) takeovers.remove(view)
+            }
+            clipOwned.clear()
+        }
         card.clipBounds = null
     }
 
@@ -500,44 +492,28 @@ public class SectionExpansionController(
         val travel = contentHeightPx.toFloat()
         if (travel <= 0f) return
         val velocity = abs(spring.v) * travel
+        // 幅度按展开后的控件面积（质量）加权：大分节压得更深，小分节更克制。
+        val gain = ReturnRecoilPolicy.amplitudeGain(card.width.toFloat(), card.height.toFloat(), density)
         val edges = if (expanding) {
             ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity),
-                titleTravelX = 0f, titleTravelY = travel, hasTitle = true)
+                titleTravelX = 0f, titleTravelY = travel, hasTitle = true, gain = gain)
         } else {
-            ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity))
+            ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity),
+                gain = gain)
         }
         LumenRecoil.start(card, edges, { notifyPositionChanged() })?.let(recoilSessions::add)
-    }
-
-    /**
-     * 展开的预备：点下去那一刻卡片先被往下拉一下——手风琴是被拉动之后才不得不伸出来的，
-     * 这一下就是"有东西要被拉伸出来了"的信号，随后与展开重叠着放掉，不留空档。
-     * 只能上沿被拉下去、下沿不动，读起来才是"被拉动"而不是"被压扁"。
-     */
-    private fun startAnticipation() {
-        val travel = card.height.toFloat() * ANTICIPATION_TRAVEL
-        if (travel <= 0f) return
-        val edges = ReturnRecoilLanding(ReturnRecoilEdges(top = travel), ReturnRecoilEdges(),
-            titleTravelX = 0f, titleTravelY = travel, hasTitle = true)
-        anticipation = LumenRecoil.start(card, edges, { notifyPositionChanged() }) ?: return
-        anticipationStartNanos = 0L
-        Choreographer.getInstance().postFrameCallback(anticipationCallback)
-    }
-
-    private fun stopAnticipation(calm: Boolean) {
-        val session = anticipation ?: return
-        anticipation = null
-        Choreographer.getInstance().removeFrameCallback(anticipationCallback)
-        if (calm) session.calm() else session.cancel()
     }
 
     private fun pressRecoil() {
         if (!recoil || recoilPending || recoilReleased) return
         val expanding = spring.target >= 0.5f
         val remaining = abs(spring.target - spring.p)
-        if (remaining > PRESS_FROM) return
+        // 展开从运动一开始就压：这一下就是"被拉动"的预兆，和后面的落地是同一段曲线；
+        // 收起等进入落地窗口再压，避免反转时剩余行程突然变大导致形变跳档。
+        val from = if (expanding) 1f else PRESS_FROM
+        if (remaining > from) return
         if (recoilSessions.isEmpty()) startRecoil(expanding)
-        val progress = ((PRESS_FROM - remaining) / (PRESS_FROM - PRESS_TO)).coerceIn(0f, 1f)
+        val progress = ((from - remaining) / (from - PRESS_TO)).coerceIn(0f, 1f)
         // 驱动内部按 progress² 施压；这里先开方，让挤压在窗口里线性长出来——窗口挂在还看得见
         // 位移的那一段，动画没停之前控件就已经被压下去了。
         for (session in recoilSessions) session.press(sqrt(progress))
@@ -569,7 +545,6 @@ public class SectionExpansionController(
     private fun calmRecoil() {
         recoilPending = false
         recoilReleased = false
-        stopAnticipation(calm = true)
         for (session in recoilSessions) session.calm()
         recoilSessions.clear()
     }
@@ -577,7 +552,6 @@ public class SectionExpansionController(
     private fun cancelRecoil() {
         recoilPending = false
         recoilReleased = false
-        stopAnticipation(calm = false)
         for (session in recoilSessions) session.cancel()
         recoilSessions.clear()
     }
@@ -606,6 +580,8 @@ public class SectionExpansionController(
 
     /** 不直接清零 View 属性：共享帧只移除本控制器的贡献，保留其他控制器的位移。 */
     private fun resetOffsets() {
+        // 先交还裁剪占用：layers 列表马上就要被清空，之后再交还就找不到视图了。
+        if (clipActive) clearClip()
         frame?.remove(this)
         frame = null
         siblings = emptyList()
@@ -800,7 +776,9 @@ public class SectionExpansionController(
     /** 先累加所有兄弟贡献，再叠加行折叠；最后一个使用者退出才还原真实原值。 */
     private class MotionOffsets {
         private class State(view: View) {
-            val originalY = view.translationY
+            // 基线要取"回弹接管之前"的值：回弹的姿态是可叠加的，写回时单独叠上去。
+            val originalY = ElasticViewTransforms.leases.current(view)?.original?.translationY
+                ?: view.translationY
             val originalAlpha = view.alpha
             var preceding = 0f
             var translation = 0f
@@ -837,7 +815,8 @@ public class SectionExpansionController(
             val iterator = states.iterator()
             while (iterator.hasNext()) {
                 val (view, state) = iterator.next()
-                view.translationY = state.originalY + if (state.used) state.translation else 0f
+                view.translationY = state.originalY + recoilY(view) +
+                    if (state.used) state.translation else 0f
                 view.alpha = state.originalAlpha * if (state.used) state.alpha else 1f
                 if (!state.used) iterator.remove()
             }
@@ -845,10 +824,17 @@ public class SectionExpansionController(
 
         fun restoreAll() {
             for ((view, state) in states) {
-                view.translationY = state.originalY
+                view.translationY = state.originalY + recoilY(view)
                 view.alpha = state.originalAlpha
             }
             states.clear()
+        }
+
+        /** 回弹叠在这一层上的位移（姿态相对接管前原值的增量）。 */
+        private fun recoilY(view: View): Float {
+            val lease = ElasticViewTransforms.leases.current(view) ?: return 0f
+            if (lease.owner.get()?.returnRecoil != true) return 0f
+            return lease.writtenY - lease.original.translationY
         }
     }
 
@@ -904,11 +890,6 @@ public class SectionExpansionController(
         /** 压满就放手——此时表面还在走，交接带着速度，回弹与收尾重叠。 */
         const val PRESS_TO = .05f
 
-        /** 点按瞬间的向下预拉时长：够看清"有东西要被拉伸出来了"，又不拖慢展开。 */
-        const val ANTICIPATION_SECONDS = .11f
-
-        /** 预拉行程相对卡片高度的倍数：够大才能把上沿的让位量顶到预算附近。 */
-        const val ANTICIPATION_TRAVEL = 1.5f
 
         /** scrollY 与上一帧写入值的偏差超过它就判定"用户自己在滚"，让位。 */
         const val SCROLL_YIELD_PX = 2

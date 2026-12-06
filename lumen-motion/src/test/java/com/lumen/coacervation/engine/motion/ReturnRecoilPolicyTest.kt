@@ -381,6 +381,20 @@ class ReturnRecoilPolicyTest {
         assertTrue("浮移必须顺着展开方向向下", plan.driftY > 0f)
     }
 
+    @Test fun heavierControlsGiveWayMoreAndSmallOnesStayReserved() {
+        val small = ReturnRecoilPolicy.amplitudeGain(120f, 56f, 1f)
+        val large = ReturnRecoilPolicy.amplitudeGain(120f, 400f, 1f)
+        assertTrue("幅度倍率随质量单调递增", large > small)
+        assertEquals(.8f, ReturnRecoilPolicy.amplitudeGain(10f, 10f, 1f), 1e-4f)
+        assertEquals(1.8f, ReturnRecoilPolicy.amplitudeGain(500f, 500f, 1f), 1e-4f)
+        val landing = landing(ReturnRecoilEdges(bottom = 240f))
+        val plain = ReturnRecoilPolicy.plan(ReturnRecoilLanding(landing.travel, landing.velocity),
+            120f, 400f, 1f, freeRoom, squeezeSpring(), floatSpring())
+        val heavy = ReturnRecoilPolicy.plan(ReturnRecoilLanding(landing.travel, landing.velocity,
+            hasTitle = false, gain = 1.6f), 120f, 400f, 1f, freeRoom, squeezeSpring(), floatSpring())
+        assertTrue("同一段落地在更重的控件上压得更深", heavy.squeeze.bottom > plain.squeeze.bottom)
+    }
+
     @Test fun theUnifiedBackendIsTheSingleEntryPoint() {
         val facade = MotionSource.file("LumenRecoil")
         val driver = MotionSource.file("ElasticReturnRecoil")
@@ -398,6 +412,15 @@ class ReturnRecoilPolicyTest {
                 driver.contains("base.left.value * fade + peak.left * shape"))
         assertTrue("驱动必须实现公开会话，外部只认接口",
             driver.contains("View.OnAttachStateChangeListener, RecoilSession"))
+        assertTrue("位移可叠加：外部层写进来的偏移原样保留，姿态叠在它上面",
+            driver.contains("val externalX = view.translationX - lease.writtenX") &&
+                driver.contains("view.translationY = pose.translationY + externalY") &&
+                driver.contains("view.translationY -= lease.writtenY - lease.original.translationY"))
+        assertTrue("重排不算退出理由：几何变了先把姿态换算到新几何再续跑（并行、可打断）",
+            driver.contains("if (!geometryHolds(view)) rebase(view)") &&
+                driver.contains("private fun rebase(view: View)") &&
+                driver.contains("target.driftY.value += topOld - target.top.value") &&
+                driver.contains("target.driftY.velocity += velocityTopOld - target.top.velocity"))
         assertTrue("显式带来的姿态优先于上一位占用者的原值",
             driver.contains("val previousState = seed ?: previous?.state"))
         assertTrue("落地描述是公开词汇，接入方自己就能构造",
@@ -454,6 +477,13 @@ class ReturnRecoilPolicyTest {
         assertTrue("The hand-over frame must already show motion", handOver.contains("if (!step(1f /"))
         assertTrue(handOver.contains("apply()"))
         assertTrue(driver.contains("fun calm()"))
+        assertTrue("被接管或已收尾的驱动不能再被 calm 唤醒去覆盖新写入者",
+            driver.contains("override fun calm() {") &&
+                driver.contains("if (stopped) return"))
+        assertTrue("裁剪占用必须按登记过的视图交还：layers 列表被清空后仍要能释放，否则定界永久停在旧高度",
+            MotionSource.file("SectionExpansionController").contains("private val clipOwned = ArrayList<View>") &&
+                MotionSource.file("SectionExpansionController").contains("if (clipOwned.isNotEmpty())") &&
+                MotionSource.file("SectionExpansionController").contains("if (clipActive) clearClip()"))
         val controller = MotionSource.file("ContainerMorphController")
         assertTrue(controller.contains("driver.pressTextsIn(entry)"))
         val finish = controller.after("private fun finishAfterMotion()").before("private fun resetRecoilMomentum(")

@@ -212,15 +212,16 @@ class SectionExpansionWiringTest {
                 controller.contains("LumenRecoil.resume(card, holding)"))
         assertTrue("接手失败时不能让那段姿态凭空消失",
             controller.contains("?: holding.calm()"))
-        assertTrue("展开必须先有向下预拉：手风琴是被拉动之后才不得不伸出来的",
-            controller.contains("if (recoil && spring.target >= 0.5f) startAnticipation()") &&
-                controller.contains("const val ANTICIPATION_SECONDS") &&
-                controller.contains("const val ANTICIPATION_TRAVEL") &&
-                controller.contains("session.press(sqrt(progress))"))
-        assertTrue("预拉必须从第一帧开始计时，否则第一步会直接跳到窗口中段",
-            controller.contains("if (anticipationStartNanos == 0L) anticipationStartNanos = System.nanoTime()"))
-        assertTrue("预拉只能是上沿被拉下去、下沿不动，读起来才是被拉动而不是被压扁",
-            controller.contains("ReturnRecoilEdges(top = travel), ReturnRecoilEdges(),"))
+        assertTrue("展开必须从运动一开始就压：这一下就是预拉，和落地是同一段连续曲线",
+            controller.contains("val from = if (expanding) 1f else PRESS_FROM") &&
+                controller.contains("(from - remaining) / (from - PRESS_TO)"))
+        assertTrue("嵌套分节的位移必须可叠加：行偏移写回时叠上回弹姿态，两边同时写也不互相覆盖",
+            controller.contains("private fun recoilY(view: View): Float") &&
+                controller.contains("lease.writtenY - lease.original.translationY") &&
+                controller.contains("state.originalY + recoilY(view)"))
+        assertTrue("幅度必须按展开后的控件质量加权",
+            controller.contains("ReturnRecoilPolicy.amplitudeGain(card.width.toFloat(), card.height.toFloat(), density)") &&
+                controller.contains("gain = gain"))
         assertTrue("反转时上一段的余势先收掉，新方向到自己的窗口再起",
             controller.after("fun setExpanded(").before("private fun beginExpandSetup")
                 .contains("calmRecoil()"))

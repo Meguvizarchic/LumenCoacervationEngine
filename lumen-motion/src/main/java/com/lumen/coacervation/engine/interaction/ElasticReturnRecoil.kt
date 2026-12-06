@@ -92,9 +92,9 @@ internal object ElasticViewTransforms {
 
 internal class ElasticReturnRecoil private constructor(
     view: View,
-    landing: ReturnRecoilLanding,
-    baseSpring: LumenSpringSpec,
-    baseDriftSpring: LumenSpringSpec,
+    private val landing: ReturnRecoilLanding,
+    private val baseSpring: LumenSpringSpec,
+    private val baseDriftSpring: LumenSpringSpec,
     private val onPositionChanged: (View) -> Unit,
     previous: ReturnRecoilState?
 ) : Choreographer.FrameCallback, View.OnAttachStateChangeListener, RecoilSession {
@@ -108,19 +108,20 @@ internal class ElasticReturnRecoil private constructor(
     /** 接手时已经带着的姿态（上一段落地的余势、预拉的残余）。 */
     private val base = ReturnRecoilState().also { it.copyFrom(state) }
     private val parent = WeakReference(view.parent)
-    private val layoutLeft = view.left
-    private val layoutTop = view.top
-    private val width = view.width.toFloat()
-    private val height = view.height.toFloat()
-    private val pivotX = view.pivotX
-    private val pivotY = view.pivotY
-    private val density = view.resources.displayMetrics.density
-    private val tolerance = ReturnRecoilPolicy.restTolerance(width, height, density)
-    private val spring = ReturnRecoilPolicy.springFor(width, height, density, baseSpring)
-    private val driftSpring = ReturnRecoilPolicy.springFor(width, height, density, baseDriftSpring)
-    private val textSpring = ReturnRecoilPolicy.springFor(width, height, density, ReturnRecoilPolicy.TEXT_SPRING)
-    private val rampTau = ReturnRecoilPolicy.rampTau(width, height, density)
-    private val deadlineSeconds = maxOf(ElasticMotionPolicy.safetySettleMillis(spring),
+    // 几何在控件重排（子树长高、父级重新布局）时会变：跟随新几何换算姿态继续，而不是退出。
+    private var layoutLeft = view.left
+    private var layoutTop = view.top
+    private var width = view.width.toFloat()
+    private var height = view.height.toFloat()
+    private var pivotX = view.pivotX
+    private var pivotY = view.pivotY
+    private var density = view.resources.displayMetrics.density
+    private var tolerance = ReturnRecoilPolicy.restTolerance(width, height, density)
+    private var spring = ReturnRecoilPolicy.springFor(width, height, density, baseSpring)
+    private var driftSpring = ReturnRecoilPolicy.springFor(width, height, density, baseDriftSpring)
+    private var textSpring = ReturnRecoilPolicy.springFor(width, height, density, ReturnRecoilPolicy.TEXT_SPRING)
+    private var rampTau = ReturnRecoilPolicy.rampTau(width, height, density)
+    private var deadlineSeconds = maxOf(ElasticMotionPolicy.safetySettleMillis(spring),
         ElasticMotionPolicy.safetySettleMillis(driftSpring),
         ElasticMotionPolicy.safetySettleMillis(textSpring)) / 1000f
     private val room = ReturnRecoilEdges()
@@ -130,7 +131,7 @@ internal class ElasticReturnRecoil private constructor(
     private val textPressers = ArrayList<TextPresser>(2)
     private val textAxis = ElasticSpringAxis()
     private var textPending = 0f
-    private val plan: ReturnRecoilPlan
+    private lateinit var plan: ReturnRecoilPlan
     private val peak = ReturnRecoilEdges()
     private var peakDriftX = 0f
     private var peakDriftY = 0f
@@ -146,18 +147,7 @@ internal class ElasticReturnRecoil private constructor(
 
     init {
         outwardRoom(view, room)
-        val planned = ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)
-        plan = ReturnRecoilPolicy.withinBudget(planned,
-            state.left.value + state.right.value, state.top.value + state.bottom.value,
-            width, height, density, spring)
-        val rate = ReturnRecoilPolicy.landingRate(spring)
-        val floatRate = ReturnRecoilPolicy.landingRate(driftSpring)
-        peak.left = plan.squeeze.left / rate * PRESS_SHARE
-        peak.top = plan.squeeze.top / rate * PRESS_SHARE
-        peak.right = plan.squeeze.right / rate * PRESS_SHARE
-        peak.bottom = plan.squeeze.bottom / rate * PRESS_SHARE
-        peakDriftX = plan.driftX / floatRate * PRESS_SHARE
-        peakDriftY = plan.driftY / floatRate * PRESS_SHARE
+        planLanding()
         view.addOnAttachStateChangeListener(this)
     }
 
@@ -169,10 +159,13 @@ internal class ElasticReturnRecoil private constructor(
     override fun press(progress: Float) {
         if (stopped || released) return
         val view = reference.get()
-        if (view == null || !owns(view)) {
+        if (view == null || !alive(view)) {
             stop()
             return
         }
+        // 重排了就先把姿态换算到新几何上，按新几何继续压，不能因为几何变了就退出。
+        if (!geometryHolds(view)) rebase(view)
+        if (stopped) return
         val clamped = progress.coerceIn(0f, 1f)
         val now = System.nanoTime()
         val seconds = if (lastPressNanos == 0L) 0f else ((now - lastPressNanos).coerceAtLeast(0L) / 1_000_000_000f)
@@ -249,6 +242,8 @@ internal class ElasticReturnRecoil private constructor(
 
     /** Drop the momentum that is still being released; the control simply floats back to rest. */
     override fun calm() {
+        // 已经被接管（relinquish）或已收尾的驱动不能再往前走：它会拿旧姿态覆盖新写入者。
+        if (stopped) return
         state.clearPending()
         state.settleVelocities()
         textPending = 0f
@@ -312,10 +307,13 @@ internal class ElasticReturnRecoil private constructor(
     override fun doFrame(frameTimeNanos: Long) {
         if (stopped) return
         val view = reference.get()
-        if (view == null || !owns(view)) {
+        if (view == null || !alive(view)) {
             stop()
             return
         }
+        // 子树长高、父级重排都会改这里的几何：换算后原地续跑，弹簧和姿态都不重来。
+        if (!geometryHolds(view)) rebase(view)
+        if (stopped) return
         val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) /
             AnimatorDurationScale.current(view.context)
         lastFrameNanos = frameTimeNanos
@@ -327,15 +325,97 @@ internal class ElasticReturnRecoil private constructor(
         choreographer.postFrameCallback(this)
     }
 
-    private fun owns(view: View): Boolean =
+    /**
+     * 控件本身还在、还是我们在写：任何一条不成立才退出。重排不算退出理由；
+     * 位移被别的层（分节行折叠）写过也不算——那份位移按增量叠在我们的姿态上。
+     */
+    private fun alive(view: View): Boolean =
         view.isAttachedToWindow && view.isShown &&
-            view.parent === parent.get() && view.left == layoutLeft && view.top == layoutTop &&
-            view.width.toFloat() == width && view.height.toFloat() == height &&
-            view.pivotX == pivotX && view.pivotY == pivotY &&
+            view.parent === parent.get() &&
             ElasticViewTransforms.leases.owns(view, lease) &&
-            view.translationX == lease.writtenX && view.translationY == lease.writtenY &&
             view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY &&
             ValueAnimator.areAnimatorsEnabled() && AnimatorDurationScale.current(view.context) > 0f
+
+    /** 身份之外的几何是否还是驱动创建时那一份。 */
+    private fun geometryHolds(view: View): Boolean =
+        view.left == layoutLeft && view.top == layoutTop &&
+            view.width.toFloat() == width && view.height.toFloat() == height &&
+            view.pivotX == pivotX && view.pivotY == pivotY
+
+    /**
+     * 重排：把姿态按新旧几何换算后原地续跑。压缩比例不变（缩放连续），浮移与速度补偿成
+     * 局部到屏幕的映射连续——控件变高或变矮，边框和子控件都停在原来的屏幕位置。
+     */
+    private fun rebase(view: View) {
+        val oldWidth = width
+        val oldHeight = height
+        val newWidth = view.width.toFloat()
+        val newHeight = view.height.toFloat()
+        if (newWidth <= 0f || newHeight <= 0f) {
+            stop()
+            return
+        }
+        val sx = if (oldWidth > 0f) newWidth / oldWidth else 1f
+        val sy = if (oldHeight > 0f) newHeight / oldHeight else 1f
+        rescale(state, sx, sy)
+        rescale(base, sx, sy)
+        width = newWidth
+        height = newHeight
+        layoutLeft = view.left
+        layoutTop = view.top
+        pivotX = view.pivotX
+        pivotY = view.pivotY
+        density = view.resources.displayMetrics.density
+        tolerance = ReturnRecoilPolicy.restTolerance(width, height, density)
+        spring = ReturnRecoilPolicy.springFor(width, height, density, baseSpring)
+        driftSpring = ReturnRecoilPolicy.springFor(width, height, density, baseDriftSpring)
+        textSpring = ReturnRecoilPolicy.springFor(width, height, density, ReturnRecoilPolicy.TEXT_SPRING)
+        rampTau = ReturnRecoilPolicy.rampTau(width, height, density)
+        deadlineSeconds = maxOf(ElasticMotionPolicy.safetySettleMillis(spring),
+            ElasticMotionPolicy.safetySettleMillis(driftSpring),
+            ElasticMotionPolicy.safetySettleMillis(textSpring)) / 1000f
+        outwardRoom(view, room)
+        planLanding()
+        apply()
+    }
+
+    private fun rescale(target: ReturnRecoilState, sx: Float, sy: Float) {
+        val leftOld = target.left.value
+        val topOld = target.top.value
+        target.left.value = leftOld * sx
+        target.right.value *= sx
+        target.top.value = topOld * sy
+        target.bottom.value *= sy
+        target.driftX.value += leftOld - target.left.value
+        target.driftY.value += topOld - target.top.value
+        val velocityLeftOld = target.left.velocity
+        val velocityTopOld = target.top.velocity
+        target.left.velocity = velocityLeftOld * sx
+        target.right.velocity *= sx
+        target.top.velocity = velocityTopOld * sy
+        target.bottom.velocity *= sy
+        target.driftX.velocity += velocityLeftOld - target.left.velocity
+        target.driftY.velocity += velocityTopOld - target.top.velocity
+        target.pendingLeft *= sx
+        target.pendingRight *= sx
+        target.pendingTop *= sy
+        target.pendingBottom *= sy
+    }
+
+    private fun planLanding() {
+        val planned = ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)
+        plan = ReturnRecoilPolicy.withinBudget(planned,
+            state.left.value + state.right.value, state.top.value + state.bottom.value,
+            width, height, density, spring)
+        val rate = ReturnRecoilPolicy.landingRate(spring)
+        val floatRate = ReturnRecoilPolicy.landingRate(driftSpring)
+        peak.left = plan.squeeze.left / rate * PRESS_SHARE
+        peak.top = plan.squeeze.top / rate * PRESS_SHARE
+        peak.right = plan.squeeze.right / rate * PRESS_SHARE
+        peak.bottom = plan.squeeze.bottom / rate * PRESS_SHARE
+        peakDriftX = plan.driftX / floatRate * PRESS_SHARE
+        peakDriftY = plan.driftY / floatRate * PRESS_SHARE
+    }
 
     private fun start() {
         val view = reference.get() ?: return
@@ -390,9 +470,12 @@ internal class ElasticReturnRecoil private constructor(
         driftX = state.driftX.value
         driftY = state.driftY.value
         ReturnRecoilPolicy.transform(width, height, pivotX, pivotY, lease.original, insets, driftX, driftY, room, pose)
+        // 位移可叠加：外部层（分节行折叠）写进来的偏移原样保留，我们的姿态叠在它上面。
+        val externalX = view.translationX - lease.writtenX
+        val externalY = view.translationY - lease.writtenY
         lease.record(pose.translationX, pose.translationY, pose.scaleX, pose.scaleY)
-        view.translationX = pose.translationX
-        view.translationY = pose.translationY
+        view.translationX = pose.translationX + externalX
+        view.translationY = pose.translationY + externalY
         view.scaleX = pose.scaleX
         view.scaleY = pose.scaleY
         onPositionChanged(view)
@@ -419,8 +502,9 @@ internal class ElasticReturnRecoil private constructor(
         view.removeOnAttachStateChangeListener(this)
         if (!ElasticViewTransforms.leases.owns(view, lease)) return
         if (restore) {
-            if (view.translationX == lease.writtenX) view.translationX = lease.original.translationX
-            if (view.translationY == lease.writtenY) view.translationY = lease.original.translationY
+            // 只撤掉我们叠上去的那份姿态；外部层写的位移原样保留，交接处不跳。
+            view.translationX -= lease.writtenX - lease.original.translationX
+            view.translationY -= lease.writtenY - lease.original.translationY
             if (view.scaleX == lease.writtenScaleX) view.scaleX = lease.original.scaleX
             if (view.scaleY == lease.writtenScaleY) view.scaleY = lease.original.scaleY
             onPositionChanged(view)
@@ -524,9 +608,9 @@ internal class ElasticReturnRecoil private constructor(
             val previous = ElasticViewTransforms.leases.owner(view)
             if (previous != null && !previous.returnRecoil) return null
             val current = ElasticViewTransforms.leases.current(view)
+            // 位移被别的层写过不算被顶掉（它是可叠加的）；缩放被改过才是真被别人接管了。
             if (previous != null && current != null &&
-                (view.translationX != current.writtenX || view.translationY != current.writtenY ||
-                    view.scaleX != current.writtenScaleX || view.scaleY != current.writtenScaleY)) {
+                (view.scaleX != current.writtenScaleX || view.scaleY != current.writtenScaleY)) {
                 previous.cancel()
                 return null
             }

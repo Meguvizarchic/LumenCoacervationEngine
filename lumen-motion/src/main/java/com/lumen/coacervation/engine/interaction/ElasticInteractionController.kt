@@ -555,9 +555,10 @@ public class ElasticInteractionController(
             node = node.parent as? View ?: break
         }
         if (chain.size < 2) return view
-        // A returning child must hand off its own lease, not keep moving inside a newly pressed parent.
+        // 按在回弹目标本身上：接过它的姿态继续拖。按在它的后代上：各走各的运动组，
+        // 子控件的按压/点击不能把祖先还在弹的那段动画掐掉（并行动画，互不影响）。
         for (candidate in chain) {
-            if (leases.owner(candidate)?.returnRecoil == true) return candidate
+            if (candidate === view && leases.owner(candidate)?.returnRecoil == true) return candidate
             if (recoilHandoff && candidate === target && leases.owner(candidate) === transformOwner) return candidate
         }
         val nodes = ArrayList<ElasticGroupNode>(chain.size)
@@ -953,11 +954,13 @@ public class ElasticInteractionController(
                 if (childHit != null) {
                     // Only the resolved group may hand off a return recoil or regrab its own scale.
                     if (childHit.view != null && (view.scaleX != 1f || view.scaleY != 1f)) {
+                        // 这一层的形变来自回弹：子控件照常各自响应，回弹那份姿态继续弹。
+                        if (leases.owner(view)?.returnRecoil == true) return childHit
                         val owned = lease
                         val ownGroup = view === target && owned != null && leases.owns(view, owned)
-                        val returningGroup = leases.owner(view)?.returnRecoil == true
-                        if ((!ownGroup && !returningGroup) ||
-                            resolveMotionGroup(childHit.view, resultPath) !== view) return Hit(null)
+                        if (!ownGroup || resolveMotionGroup(childHit.view, resultPath) !== view) {
+                            return Hit(null)
+                        }
                     }
                     return childHit
                 }

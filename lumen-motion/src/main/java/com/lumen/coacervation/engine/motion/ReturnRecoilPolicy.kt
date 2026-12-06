@@ -45,7 +45,9 @@ public class ReturnRecoilLanding(
     val velocity: ReturnRecoilEdges,
     val titleTravelX: Float = 0f,
     val titleTravelY: Float = 0f,
-    val hasTitle: Boolean = false
+    val hasTitle: Boolean = false,
+    /** 幅度倍率：接入方按自己的"质量"（面积）加权，大控件压得更深。 */
+    val gain: Float = 1f
 )
 
 internal class ReturnRecoilMomentum {
@@ -161,6 +163,9 @@ internal object ReturnRecoilPolicy {
     private const val RAMP_EXPONENT = .25f
     /** The surface lands on the control like something falling onto it: it is pressed into the page. */
     private const val DEPTH_SHARE = .035f
+    /** 幅度倍率随质量变化的区间：轻控件 0.8 倍，重控件 1.8 倍。 */
+    private const val MIN_GAIN = .8f
+    private const val MAX_GAIN = 1.8f
     /** A heavier control settles with less wobble; a light one keeps its bounce. */
     private const val DAMPING_EXPONENT = .1f
     private const val REST_FRACTION = .0006f
@@ -195,6 +200,15 @@ internal object ReturnRecoilPolicy {
 
     fun rampTau(width: Float, height: Float, density: Float): Float =
         RAMP_TAU_SECONDS * mass(width, height, density).pow(RAMP_EXPONENT)
+
+    /**
+     * 幅度倍率：和 [springFor] 同源于质量——控件越大惯量越大，同一段落地的让位量也越深；
+     * 小控件落在下界附近，保持克制。
+     */
+    fun amplitudeGain(width: Float, height: Float, density: Float): Float {
+        val span = ((mass(width, height, density) - MIN_MASS) / (MAX_MASS - MIN_MASS)).coerceIn(0f, 1f)
+        return MIN_GAIN + (MAX_GAIN - MIN_GAIN) * span
+    }
 
     fun compressionLimit(size: Float, density: Float): Float = minOf(18f * density, size * .12f)
 
@@ -271,28 +285,32 @@ internal object ReturnRecoilPolicy {
             titleWeight * titleAmount * maxOf(0f, directionY)
         val partBottom = borderWeight * borderY * share(bottom, verticalTravel) +
             titleWeight * titleAmount * maxOf(0f, -directionY)
-        var squeezeLeft = partLeft * xBudget * speed
-        var squeezeRight = partRight * xBudget * speed
-        var squeezeTop = partTop * yBudget * speed
-        var squeezeBottom = partBottom * yBudget * speed
+        val gain = if (landing.gain.isFinite()) landing.gain.coerceIn(.1f, 3f) else 1f
+        var squeezeLeft = partLeft * xBudget * speed * gain
+        var squeezeRight = partRight * xBudget * speed * gain
+        var squeezeTop = partTop * yBudget * speed * gain
+        var squeezeBottom = partBottom * yBudget * speed * gain
         // The surface falls onto the control from above: the whole control is pressed into the
         // page by the same share, on top of the directional squeeze.
-        val depth = DEPTH_SHARE * energy * squeezeRate
+        val depth = DEPTH_SHARE * energy * squeezeRate * gain
         squeezeLeft += depth * width * .5f
         squeezeRight += depth * width * .5f
         squeezeTop += depth * height * .5f
         squeezeBottom += depth * height * .5f
         val budget = driftLimit(width, height, density)
         val driftRate = velocityPerPixel(driftSpring)
+        val floatEnergy = energy * gain
         val horizontal: Drift
         val vertical: Drift
         if (directionX != 0f || directionY != 0f) {
-            horizontal = fixed(budget * energy * abs(directionX), directionX, available.left, available.right, driftRate)
-            vertical = fixed(budget * energy * abs(directionY), directionY, available.top, available.bottom, driftRate)
-        } else {
-            horizontal = skewed(squeezeLeft - squeezeRight, squeezeLeft + squeezeRight, energy, budget,
+            horizontal = fixed(budget * floatEnergy * abs(directionX), directionX,
                 available.left, available.right, driftRate)
-            vertical = skewed(squeezeTop - squeezeBottom, squeezeTop + squeezeBottom, energy, budget,
+            vertical = fixed(budget * floatEnergy * abs(directionY), directionY,
+                available.top, available.bottom, driftRate)
+        } else {
+            horizontal = skewed(squeezeLeft - squeezeRight, squeezeLeft + squeezeRight, floatEnergy, budget,
+                available.left, available.right, driftRate)
+            vertical = skewed(squeezeTop - squeezeBottom, squeezeTop + squeezeBottom, floatEnergy, budget,
                 available.top, available.bottom, driftRate)
         }
         if (horizontal.blocked > 0f) {

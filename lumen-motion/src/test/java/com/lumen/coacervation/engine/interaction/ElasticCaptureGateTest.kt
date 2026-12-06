@@ -84,16 +84,16 @@ class ElasticCaptureGateTest {
     @Test fun returningGroupAndItsLocalRegrabKeepPriorityWithoutAcceptingForeignScale() {
         val controller = MotionSource.file("ElasticInteractionController")
         val resolve = MotionSource.functions(controller, "resolveMotionGroup").single()
-        val returning = "if (leases.owner(candidate)?.returnRecoil == true) return candidate"
+        val returning = "if (candidate === view && leases.owner(candidate)?.returnRecoil == true) return candidate"
         val regrab = "if (recoilHandoff && candidate === target && leases.owner(candidate) === transformOwner) return candidate"
         for (priority in listOf(returning, regrab)) {
             assertTrue(resolve.contains(priority))
             assertTrue(resolve.indexOf(priority) < resolve.indexOf("ElasticMotionGroupPolicy.promotionDepth("))
         }
         val hit = MotionSource.functions(controller, "hitTarget").single()
-        assertTrue(hit.contains("val returningGroup = leases.owner(view)?.returnRecoil == true"))
-        assertTrue(hit.contains("if ((!ownGroup && !returningGroup) ||"))
-        assertTrue(hit.contains("resolveMotionGroup(childHit.view, resultPath) !== view) return Hit(null)"))
+        assertTrue("后代的按压不能掐掉祖先还在弹的回弹：回弹目标只认自己那一层",
+            hit.contains("if (leases.owner(view)?.returnRecoil == true) return childHit"))
+        assertTrue(hit.contains("if (!ownGroup || resolveMotionGroup(childHit.view, resultPath) !== view)"))
         val stable = MotionSource.functions(controller, "stableTransformAtDown").single()
         assertTrue(stable.contains("view.scaleX == owned.writtenScaleX && view.scaleY == owned.writtenScaleY"))
     }
