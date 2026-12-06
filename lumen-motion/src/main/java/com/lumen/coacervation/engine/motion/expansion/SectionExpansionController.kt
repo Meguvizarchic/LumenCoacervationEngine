@@ -98,6 +98,7 @@ public class SectionExpansionController(
         private val shrinkByOwner = LinkedHashMap<Any, Float>()
         private var fullHeight = view.height
         private var visibleBottom = view.height.toFloat()
+        private var appliedBottom = -1f
 
         private val provider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
@@ -145,8 +146,13 @@ public class SectionExpansionController(
         private fun apply(view: View) {
             var shrink = 0f
             for (value in shrinkByOwner.values) shrink += value
-            visibleBottom = (fullHeight - shrink).coerceAtLeast(0f)
-            view.background?.setBounds(0, 0, view.width, visibleBottom.roundToInt())
+            val next = (fullHeight - shrink).coerceAtLeast(0f)
+            visibleBottom = next
+            // 可见下沿变化不到半像素就不必重定界、重算描边：分节静止或共享层的其余占用者
+            // 保持不动时，这几帧的 setBounds/invalidateOutline 全是白付。
+            if (kotlin.math.abs(next - appliedBottom) < .5f) return
+            appliedBottom = next
+            view.background?.setBounds(0, 0, view.width, next.roundToInt())
             view.invalidateOutline()
         }
     }
@@ -501,7 +507,8 @@ public class SectionExpansionController(
             ReturnRecoilLanding(ReturnRecoilEdges(bottom = travel), ReturnRecoilEdges(bottom = velocity),
                 gain = gain)
         }
-        LumenRecoil.start(card, edges, { notifyPositionChanged() })?.let(recoilSessions::add)
+        // 动画期间共享帧每帧已经通知过一次位移；这里只在收尾之后（共享帧已关闭）补上。
+        LumenRecoil.start(card, edges, { if (!ticking) notifyPositionChanged() })?.let(recoilSessions::add)
     }
 
     private fun pressRecoil() {

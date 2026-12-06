@@ -144,7 +144,8 @@ class SectionExpansionWiringTest {
             .substringBefore("private var clipLayers", "MISSING")
         assertTrue(takeover != "MISSING")
         assertTrue("逐帧必须把裁剪矩形交给背景 drawable，否则整段动画缺下缘光",
-            takeover.contains("view.background?.setBounds(0, 0, view.width, visibleBottom.roundToInt())"))
+            takeover.contains("view.background?.setBounds(0, 0, view.width, next.roundToInt())") &&
+                takeover.contains("if (kotlin.math.abs(next - appliedBottom) < .5f) return"))
         assertTrue("还原时必须把定界交回布局矩形",
             takeover.contains("view.background?.setBounds(0, 0, view.width, view.height)"))
     }
@@ -196,7 +197,7 @@ class SectionExpansionWiringTest {
             controller.contains("if (progress >= 1f)") &&
                 !controller.contains("if (expanding && progress >= 1f)"))
         assertTrue("回弹必须走统一后端，接入方不自己实现曲线",
-            controller.contains("LumenRecoil.start(card, edges, { notifyPositionChanged() })"))
+            controller.contains("LumenRecoil.start(card, edges, { if (!ticking) notifyPositionChanged() })"))
         assertTrue("预压窗口必须挂在还看得见位移的那一段",
             controller.contains("const val PRESS_FROM = .2f") &&
                 controller.contains("const val PRESS_TO = .05f") &&
@@ -215,6 +216,9 @@ class SectionExpansionWiringTest {
         assertTrue("展开必须从运动一开始就压：这一下就是预拉，和落地是同一段连续曲线",
             controller.contains("val from = if (expanding) 1f else PRESS_FROM") &&
                 controller.contains("(from - remaining) / (from - PRESS_TO)"))
+        assertTrue("可见下沿没变就不该重定界/重算描边；动画期间也不要和共享帧重复通知位移",
+            controller.contains("if (kotlin.math.abs(next - appliedBottom) < .5f) return") &&
+                controller.contains("if (!ticking) notifyPositionChanged()"))
         assertTrue("嵌套分节的位移必须可叠加：行偏移写回时叠上回弹姿态，两边同时写也不互相覆盖",
             controller.contains("private fun recoilY(view: View): Float") &&
                 controller.contains("lease.writtenY - lease.original.translationY") &&
