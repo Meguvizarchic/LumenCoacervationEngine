@@ -142,6 +142,9 @@ internal class ElasticReturnRecoil private constructor(
     private var pressApplied = 0f
     private var pressTarget = 0f
     private var lastPressNanos = 0L
+    /** 按压补帧已排入帧回调；放手请求在补帧完成前先挂起。 */
+    private var pressRampPosted = false
+    private var releasePending = false
     private var driftX = 0f
     private var driftY = 0f
     private var lastFrameNanos = System.nanoTime()
@@ -174,10 +177,17 @@ internal class ElasticReturnRecoil private constructor(
         // 重排了就先把姿态换算到新几何上，按新几何继续压，不能因为几何变了就退出。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
-        val target = progress.coerceIn(0f, 1f)
-        // 一次跨过整个窗口的按压（慢帧把收起动画一步送到底）不能单帧到位：每次最多推进
-        // PRESS_STEP_LIMIT，剩下的在放手时按冲量补齐，落地深度不打折。
-        val clamped = pressApplied + (target - pressApplied).coerceIn(-PRESS_STEP_LIMIT, PRESS_STEP_LIMIT)
+        pressTarget = progress.coerceIn(0f, 1f)
+        applyPressStep()
+        if (pressApplied != pressTarget) schedulePressRamp()
+    }
+
+    /**
+     * 把按压推进到 [pressTarget]，每次最多 [PRESS_STEP_LIMIT]：一次跨过整个窗口的按压（慢帧把
+     * 收起动画一步送到底）因此至少分两帧长出来；没走完时由帧回调补齐，放手前一定到位。
+     */
+    private fun applyPressStep() {
+        val clamped = pressApplied + (pressTarget - pressApplied).coerceIn(-PRESS_STEP_LIMIT, PRESS_STEP_LIMIT)
         val now = System.nanoTime()
         val seconds = if (lastPressNanos == 0L) 0f else ((now - lastPressNanos).coerceAtLeast(0L) / 1_000_000_000f)
         // Two presses inside one frame must not turn a short interval into an explosive slope.
@@ -185,7 +195,6 @@ internal class ElasticReturnRecoil private constructor(
             ((clamped - pressApplied) / seconds).coerceIn(-PRESS_RATE_LIMIT, PRESS_RATE_LIMIT)
         } else 0f
         pressApplied = clamped
-        pressTarget = target
         lastPressNanos = now
         pressed = true
         state.clearPending()
@@ -208,12 +217,25 @@ internal class ElasticReturnRecoil private constructor(
         apply()
     }
 
+    private fun schedulePressRamp() {
+        if (stopped || pressRampPosted) return
+        pressRampPosted = true
+        choreographer.postFrameCallback(this)
+    }
+
     /**
      * Hand over to the spring. After a press phase the matched velocity carries on, so the
      * rebound continues the same curve; without one the landing ramps in from rest.
+     * A press that is still catching up finishes its remaining frames first, so the hand-over
+     * always starts from the full pressed pose.
      */
     override fun release() {
         if (stopped || released) return
+        if (pressed && pressApplied != pressTarget) {
+            releasePending = true
+            schedulePressRamp()
+            return
+        }
         released = true
         if (!pressed) {
             state.pendingLeft += plan.squeeze.left
@@ -222,17 +244,6 @@ internal class ElasticReturnRecoil private constructor(
             state.pendingBottom += plan.squeeze.bottom
             state.pendingDriftX += plan.driftX
             state.pendingDriftY += plan.driftY
-        } else {
-            // 单帧上限卡住的那一段按冲量补齐：姿态在两三帧里长到目标，而不是放手那一帧跳到峰值。
-            val missing = pressTarget * pressTarget - pressApplied * pressApplied
-            if (missing > 0f) {
-                state.pendingLeft += plan.squeeze.left * PRESS_SHARE * missing
-                state.pendingTop += plan.squeeze.top * PRESS_SHARE * missing
-                state.pendingRight += plan.squeeze.right * PRESS_SHARE * missing
-                state.pendingBottom += plan.squeeze.bottom * PRESS_SHARE * missing
-                state.pendingDriftX += plan.driftX * PRESS_SHARE * missing
-                state.pendingDriftY += plan.driftY * PRESS_SHARE * missing
-            }
         }
         // A hand-over may only spend the elastic energy the compression budget still has, whether
         // the pose was pressed into place or the impulse is still being ramped in.
@@ -271,6 +282,8 @@ internal class ElasticReturnRecoil private constructor(
         state.settleVelocities()
         textPending = 0f
         textAxis.velocity = 0f
+        // 放弃还在路上的按压：不再等补帧，从当前姿态直接飘回去。
+        releasePending = false
         if (pressed && !released) {
             released = true
             start()
@@ -328,6 +341,7 @@ internal class ElasticReturnRecoil private constructor(
     }
 
     override fun doFrame(frameTimeNanos: Long) {
+        pressRampPosted = false
         if (stopped) return
         val view = reference.get()
         if (view == null || !alive(view)) {
@@ -342,6 +356,19 @@ internal class ElasticReturnRecoil private constructor(
         // 子树长高、父级重排都会改这里的几何：换算后原地续跑，弹簧和姿态都不重来。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
+        if (!released) {
+            // 按压补帧：把被单帧上限卡住的那一段补完，放手请求随后交棒给弹簧。
+            applyPressStep()
+            if (pressApplied != pressTarget) {
+                schedulePressRamp()
+                return
+            }
+            if (releasePending) {
+                releasePending = false
+                release()
+            }
+            return
+        }
         val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) /
             (AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale)
         lastFrameNanos = frameTimeNanos
@@ -533,6 +560,8 @@ internal class ElasticReturnRecoil private constructor(
     private fun stop(restore: Boolean = true, release: Boolean = true) {
         if (stopped) return
         stopped = true
+        pressRampPosted = false
+        releasePending = false
         choreographer.removeFrameCallback(this)
         for (index in followers.indices) followers[index].restore()
         followers.clear()

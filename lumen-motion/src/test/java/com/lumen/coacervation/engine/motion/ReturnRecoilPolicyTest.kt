@@ -511,21 +511,24 @@ class ReturnRecoilPolicyTest {
         assertTrue(driver.contains("textPressers[index].restore()"))
         val press = MotionSource.functions(driver, "press").single()
         assertTrue("A pressed control must be seekable in both directions", press.contains("if (stopped || released) return"))
-        assertTrue(press.contains("val shape = clamped * clamped"))
+        assertTrue("按压每次最多推进一半，没走完由帧回调补齐",
+            press.contains("pressTarget = progress.coerceIn(0f, 1f)") &&
+                press.contains("applyPressStep()") && press.contains("if (pressApplied != pressTarget) schedulePressRamp()"))
+        val pressStep = MotionSource.functions(driver, "applyPressStep").single()
+        assertTrue(pressStep.contains("val shape = clamped * clamped"))
         assertTrue("预压从接手的姿态过渡到本段落地的姿态，不覆盖",
-            press.contains("val fade = 1f - shape") &&
-                press.contains("state.left.value = base.left.value * fade + peak.left * shape"))
-        assertTrue(press.contains("state.left.velocity = base.left.velocity * fade + peak.left * slope"))
-        assertTrue(press.contains("state.clearPending()"))
-        assertTrue("Two presses inside one frame must not explode the slope", press.contains("PRESS_RATE_LIMIT"))
+            pressStep.contains("val fade = 1f - shape") &&
+                pressStep.contains("state.left.value = base.left.value * fade + peak.left * shape"))
+        assertTrue(pressStep.contains("state.left.velocity = base.left.velocity * fade + peak.left * slope"))
+        assertTrue(pressStep.contains("state.clearPending()"))
+        assertTrue("Two presses inside one frame must not explode the slope", pressStep.contains("PRESS_RATE_LIMIT"))
         assertTrue("一次跨过整个窗口的按压必须分帧长出来，不能单帧到位",
-            press.contains("PRESS_STEP_LIMIT") && press.contains("pressApplied + (target - pressApplied)"))
+            pressStep.contains("PRESS_STEP_LIMIT") && pressStep.contains("pressApplied + (pressTarget - pressApplied)"))
         val release = MotionSource.functions(driver, "release").single()
         assertTrue("Without a press phase the landing ramps in", release.contains("if (!pressed)"))
-        assertTrue("被单帧上限卡住的那一段在放手时按冲量补齐，落地深度不打折",
-            release.contains("val missing = pressTarget * pressTarget - pressApplied * pressApplied") &&
-                release.contains("plan.squeeze.left * PRESS_SHARE * missing") &&
-                release.contains("plan.driftY * PRESS_SHARE * missing"))
+        assertTrue("按压还没走完时放手先等补帧完成，交棒仍从完整的按压姿态出发",
+            release.contains("if (pressed && pressApplied != pressTarget)") &&
+                release.contains("releasePending = true") && release.contains("schedulePressRamp()"))
         assertTrue("接手时按压进度记为走完，不再补冲量", driver.contains("driver.pressApplied = 1f"))
         assertTrue(release.contains("state.pendingLeft += plan.squeeze.left"))
         assertTrue("A pressed hand-over may only spend the remaining budget",
@@ -533,6 +536,10 @@ class ReturnRecoilPolicyTest {
         assertTrue("The text depth follows the compression the landing spends, not its velocity",
             release.contains("/ rate /"))
         assertTrue(release.contains("start()"))
+        val frame = MotionSource.functions(driver, "doFrame").single()
+        assertTrue("帧回调在放手前只补按压，补完才交棒",
+            frame.contains("if (!released) {") && frame.contains("applyPressStep()") &&
+                frame.contains("if (releasePending) {") && frame.contains("release()"))
         val step = MotionSource.functions(driver, "step").single()
         assertTrue("The landing is over only once the frame and the text have both come to rest",
             step.contains("!(state.settled(tolerance) && textSettled)"))
