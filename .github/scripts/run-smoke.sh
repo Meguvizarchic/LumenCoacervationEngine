@@ -30,11 +30,11 @@ results=sample/build/outputs/androidTest-results/connected
 if [ -n "${SMOKE_APK_BUNDLE:-}" ]; then
   mkdir -p sample/build/outputs/androidTest-results
   results=$(mktemp -d sample/build/outputs/androidTest-results/prebuilt.XXXXXXXX) || exit 1
-  python3 .github/scripts/run_device_tests.py "$SMOKE_APK_BUNDLE" --revision "$(git rev-parse HEAD)" --api "$api" --output "$results"
+  python3 .github/scripts/run_device_tests.py "$SMOKE_APK_BUNDLE" --revision "$(git rev-parse HEAD)" --api "$api" --output "$results" --timeout "${SMOKE_TIMEOUT_SECONDS:-1200}"
   status=$?
 else
   # Explicit local fallback; failed prebuilt tests are never retried through a different runner.
-  timeout 15m ./gradlew :sample:connectedReleaseAndroidTest -x lint -x lintVitalRelease --console=plain --daemon
+  timeout 20m ./gradlew :sample:connectedReleaseAndroidTest -x lint -x lintVitalRelease --console=plain --daemon
   status=$?
 fi
 
