@@ -29,7 +29,10 @@ import androidx.test.runner.lifecycle.Stage
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.motion.LumenRecoil
 import com.lumen.coacervation.engine.motion.LumenRecoilConfig
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.modal.LumenModalPresenter
 import com.lumen.coacervation.engine.motion.modal.ModalAnchorStyle
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphHost
@@ -185,6 +188,55 @@ class ReturnRecoilIntegrationTest {
         } finally {
             LumenRecoilConfig.reset()
         }
+    }
+
+    /**
+     * 慢帧把收起动画一步送到底时，按压会在一帧里跨过整个窗口：姿态必须仍然分帧长出来，
+     * 而且放手时把缺口按冲量补齐，落地深度不能比正常节奏浅。
+     */
+    @Test fun aPressThatJumpsTheWholeWindowStillBuildsUpFromRest() {
+        val jumped = land(steps = 1)
+        val gradual = land(steps = 2)
+        assertTrue("A one-frame press must still build up: first=${jumped.first} peak=${jumped.peakFrame}",
+            jumped.first in 1 until jumped.peakFrame)
+        assertTrue("A two-step press must build up too: first=${gradual.first} peak=${gradual.peakFrame}",
+            gradual.first in 1 until gradual.peakFrame)
+        assertTrue("The jumped landing must not be shallower: jumped=${jumped.peak} gradual=${gradual.peak}",
+            jumped.peak >= gradual.peak * .8f)
+    }
+
+    private data class LandingRun(val first: Int, val peakFrame: Int, val peak: Float)
+
+    private fun land(steps: Int): LandingRun {
+        var run = LandingRun(-1, -1, 0f)
+        withSource { source ->
+            val landing = ReturnRecoilLanding(ReturnRecoilEdges(bottom = source.dp(160).toFloat()), ReturnRecoilEdges())
+            val session = main { requireNotNull(LumenRecoil.start(source.anchor, landing)) }
+            var frame = 0
+            var stage = 0
+            var quiet = 0
+            watch {
+                frame++
+                when {
+                    stage == 0 && steps == 1 -> { session.press(1f); session.release(); stage = 3 }
+                    stage == 0 -> { session.press(.5f); stage = 1 }
+                    stage == 1 -> { session.press(1f); stage = 2 }
+                    stage == 2 -> { session.release(); stage = 3 }
+                }
+                val distance = source.displacement()
+                if (distance > source.motionThreshold && run.first < 0) run = run.copy(first = frame)
+                if (distance > run.peak) run = run.copy(peak = distance, peakFrame = frame)
+                quiet = if (distance <= EPSILON && abs(source.anchor.scaleX - 1f) <= SCALE_EPSILON) quiet + 1 else 0
+                quiet >= QUIET_FRAMES
+            }.use { frames ->
+                frames.await("The landing did not build up and settle (steps=$steps)")
+            }
+            main {
+                assertTrue("The landing must squeeze the control: peak=${run.peak}", run.peak > source.motionThreshold)
+                assertEquals("The landing must settle back to rest", 0f, source.displacement(), EPSILON)
+            }
+        }
+        return run
     }
 
     @Test fun pressingASqueezedAnchorInAParentCardContinuouslyTransfersTheOriginalTransformLease() {

@@ -518,8 +518,15 @@ class ReturnRecoilPolicyTest {
         assertTrue(press.contains("state.left.velocity = base.left.velocity * fade + peak.left * slope"))
         assertTrue(press.contains("state.clearPending()"))
         assertTrue("Two presses inside one frame must not explode the slope", press.contains("PRESS_RATE_LIMIT"))
+        assertTrue("一次跨过整个窗口的按压必须分帧长出来，不能单帧到位",
+            press.contains("PRESS_STEP_LIMIT") && press.contains("pressApplied + (target - pressApplied)"))
         val release = MotionSource.functions(driver, "release").single()
         assertTrue("Without a press phase the landing ramps in", release.contains("if (!pressed)"))
+        assertTrue("被单帧上限卡住的那一段在放手时按冲量补齐，落地深度不打折",
+            release.contains("val missing = pressTarget * pressTarget - pressApplied * pressApplied") &&
+                release.contains("plan.squeeze.left * PRESS_SHARE * missing") &&
+                release.contains("plan.driftY * PRESS_SHARE * missing"))
+        assertTrue("接手时按压进度记为走完，不再补冲量", driver.contains("driver.pressApplied = 1f"))
         assertTrue(release.contains("state.pendingLeft += plan.squeeze.left"))
         assertTrue("A pressed hand-over may only spend the remaining budget",
             release.contains("ReturnRecoilPolicy.velocityGain("))

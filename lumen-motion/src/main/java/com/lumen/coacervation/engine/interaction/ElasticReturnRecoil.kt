@@ -138,7 +138,9 @@ internal class ElasticReturnRecoil private constructor(
     private var peakDriftY = 0f
     private var pressed = false
     private var released = false
-    private var lastPressProgress = 0f
+    /** 已经施加到姿态上的按压进度；[pressTarget] 是调用方最后要求的进度。 */
+    private var pressApplied = 0f
+    private var pressTarget = 0f
     private var lastPressNanos = 0L
     private var driftX = 0f
     private var driftY = 0f
@@ -172,14 +174,18 @@ internal class ElasticReturnRecoil private constructor(
         // 重排了就先把姿态换算到新几何上，按新几何继续压，不能因为几何变了就退出。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
-        val clamped = progress.coerceIn(0f, 1f)
+        val target = progress.coerceIn(0f, 1f)
+        // 一次跨过整个窗口的按压（慢帧把收起动画一步送到底）不能单帧到位：每次最多推进
+        // PRESS_STEP_LIMIT，剩下的在放手时按冲量补齐，落地深度不打折。
+        val clamped = pressApplied + (target - pressApplied).coerceIn(-PRESS_STEP_LIMIT, PRESS_STEP_LIMIT)
         val now = System.nanoTime()
         val seconds = if (lastPressNanos == 0L) 0f else ((now - lastPressNanos).coerceAtLeast(0L) / 1_000_000_000f)
         // Two presses inside one frame must not turn a short interval into an explosive slope.
         val rate = if (seconds > 0f) {
-            ((clamped - lastPressProgress) / seconds).coerceIn(-PRESS_RATE_LIMIT, PRESS_RATE_LIMIT)
+            ((clamped - pressApplied) / seconds).coerceIn(-PRESS_RATE_LIMIT, PRESS_RATE_LIMIT)
         } else 0f
-        lastPressProgress = clamped
+        pressApplied = clamped
+        pressTarget = target
         lastPressNanos = now
         pressed = true
         state.clearPending()
@@ -216,6 +222,17 @@ internal class ElasticReturnRecoil private constructor(
             state.pendingBottom += plan.squeeze.bottom
             state.pendingDriftX += plan.driftX
             state.pendingDriftY += plan.driftY
+        } else {
+            // 单帧上限卡住的那一段按冲量补齐：姿态在两三帧里长到目标，而不是放手那一帧跳到峰值。
+            val missing = pressTarget * pressTarget - pressApplied * pressApplied
+            if (missing > 0f) {
+                state.pendingLeft += plan.squeeze.left * PRESS_SHARE * missing
+                state.pendingTop += plan.squeeze.top * PRESS_SHARE * missing
+                state.pendingRight += plan.squeeze.right * PRESS_SHARE * missing
+                state.pendingBottom += plan.squeeze.bottom * PRESS_SHARE * missing
+                state.pendingDriftX += plan.driftX * PRESS_SHARE * missing
+                state.pendingDriftY += plan.driftY * PRESS_SHARE * missing
+            }
         }
         // A hand-over may only spend the elastic energy the compression budget still has, whether
         // the pose was pressed into place or the impulse is still being ramped in.
@@ -619,6 +636,8 @@ internal class ElasticReturnRecoil private constructor(
         private const val TEXT_REST_PENDING = .01f
         /** Fastest press the hand-over velocity is derived from, in landing progress per second. */
         private const val PRESS_RATE_LIMIT = 60f
+        /** 一次按压最多推进的进度：慢帧把整个窗口一步跨完时，姿态也至少分两帧长出来。 */
+        private const val PRESS_STEP_LIMIT = .5f
         /** 平移归属判断的容差（px）：分层写入者的浮点重组可能差最后一位。 */
         private const val TRANSLATION_EPSILON = .01f
 
@@ -662,6 +681,9 @@ internal class ElasticReturnRecoil private constructor(
             val driver = start(view, RESUME_LANDING, spring, onPositionChanged,
                 seedOf(from.pose(), view)) ?: return null
             driver.pressed = true
+            // 接手时姿态已经到位：按压进度记为走完，放手不再补冲量。
+            driver.pressApplied = 1f
+            driver.pressTarget = 1f
             driver.release()
             return driver
         }
