@@ -8,6 +8,32 @@
 
 - 可选桥 `lumen-bridge-meguviz-android`（未发布，默认不进构建，`docs/MEGUVIZ_BRIDGE.md`）：Activity 上一行接入 `openLumenSurfaces()`（自动打开只读窗口会话并交给生命周期；重复调用返回同一会话，参数冲突、非主线程、Activity 已销毁或不是 LifecycleOwner 时直接报错；默认配色跟随深浅色），已有窗口会话的宿主用 `WindowSession.openLumenSurfaces()`；会话随窗口会话关闭，不另登记 Activity 回调；版本由 `platform(meguviz-bom)` 对齐。Meguviz 1.2.0 上 Maven Central 之前只在 `-Plumen.meguviz=true` 的本地构建里存在，CI、JitPack 与不用 Meguviz 的宿主不受影响。Sample 同时多一个演示页 `MeguvizBridgeActivity` 与设备测试 `MeguvizBridgeTest`、`MeguvizBridgeBenchmarkTest`：只用 Lumen、各自管理、桥接三种写法在 Xiaomi 2210132C 上的卡片窗口像素逐个相同（含退到后台再回来），首帧、滚动帧 p50/p90、静止与后台唤醒、PSS、接入分配与冷启动没有可分辨的差别。
 
+## [1.6.3] - 2026-12-06
+
+### 新增
+
+- `LumenRecoil`：落地回弹的统一后端公开入口。`start(view, landing, onPositionChanged, from)` 返回 `RecoilSession`（`press` / `release` / `calm` / `cancel` / `pressTextsIn` / `follow` / `pose`），`resume(view, session)` 把一段正在弹的姿态与动量换算到新几何上继续，`cancel(view)` 立刻收掉。落地描述 `ReturnRecoilLanding` / `ReturnRecoilEdges` 提升为公开词汇并新增 `gain` 幅度倍率；`RecoilPose` 承载跨控件、跨几何交接所需的挤压比例、浮移与速度。既有四条收回链路（Activity 形变、图标面板、气泡、弹窗来源控件）改走同一入口，行为不变。
+
+- `SectionExpansionController` 新增可选参数 `recoil`（默认 `false`）：手风琴展开与收起接入落地回弹。展开从上沿被拉下、下沿被顶住，整体顺展开方向继续往下再弹回；收起落到下沿，布局生效帧把途中压住的姿态与动量换到收起后的几何上继续。幅度按展开后控件面积加权（0.8–1.8 倍），与弹簧的时间换算同源；不接就完全不影响既有行为。
+
+### 修复
+
+- 回弹驱动的终止条件把文字轴（缩放比例）当长度判断，落地首帧即被判定静止，回弹完全不播放；文字轴改用自身量纲的容差，且只在边框与文字都静止后才结束。
+
+- 驱动遇到重排（子树长高、父级重新布局）不再退出并还原，而是按新旧几何换算姿态与速度后原地续跑；位移改为可叠加，分节行折叠与回弹可以同时写同一属性，嵌套分节不再逐帧互相覆盖而抖动或留下永久位移。
+
+- 互动控制器只在按压回弹目标本身时交接姿态；按住它的后代不再掐掉祖先还在弹的回弹。
+
+- `calm()` 不再唤醒已停止的驱动用旧姿态覆盖新写入者；裁剪占用按登记过的视图交还，卡片背景定界不再停在旧高度。
+
+- 展开的预拉与落地合成一段连续施压（进度取完成度、压满即放手），去掉中间的回松。
+
+### 性能
+
+- 裁剪层的可见下沿变化不到半像素时跳过重定界与描边重算；回弹在动画期间不再与共享帧重复通知位移。
+
+## [1.6.2] - 2026-11-09
+
 - `LumenSurfacePresets.floating` 补上 `@JvmOverloads`：Java 可以写无参的 `LumenSurfacePresets.floating()`，与 `fadingBand()`、`card()`、`staticPanel()` 一致（此前 Java 只能写 `floating(LumenSurfaceMaterial.FROSTED)`，而 `docs/SURFACE_SESSIONS.md` 的第一个示例用的正是无参形式）。只新增一个静态重载，Kotlin 调用点与已有签名不变；JVM 契约 `SurfaceCardPresetTest.everyPresetHasAZeroArgumentStaticFormForJava` 用反射核对四个预设的无参静态方法存在且结果与 Kotlin 默认调用逐字段相等。
 
 - `LumenSurfacePresets.card(radiusDp, material)`：卡片角色采样表面的起点，与手写选项逐字段相等（`SurfaceCardPresetTest`）；Sample 材质浓度沙盒的四块玻璃改用它，`MaterialOpacityRegressionTest` 的逐像素断言照常通过。

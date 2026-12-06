@@ -1,15 +1,15 @@
 # API 与模块速查
 
-本速查对应 `LumenCoacervationEngine` 版本 `1.6.2`（契约版本 `LumenEngine.CONTRACT_VERSION = 1`）。
+本速查对应 `LumenCoacervationEngine` 版本 `1.6.3`（契约版本 `LumenEngine.CONTRACT_VERSION = 1`）。
 
 ## 1. 仓库坐标与工具链基线
 
 - **Maven Central**（已发布，**不在 `meguviz-bom:1.2.0` 内**）：
-  - `io.github.jichuo1:<模块>:1.6.2`
+  - `io.github.jichuo1:<模块>:1.6.3`
 - **JitPack**（已发布）：
-  - `com.github.jichuo1.LumenCoacervationEngine:<模块>:1.6.2`（仓库 `https://jitpack.io`）
+  - `com.github.jichuo1.LumenCoacervationEngine:<模块>:1.6.3`（仓库 `https://jitpack.io`）
 - **本地仓库 / 复合构建**：
-  - 本地出版：`com.lumen.coacervation.engine:<模块>:1.6.2`（运行 `publishAllPublicationsToProjectLocalRepository` 输出至 `build/repo`）
+  - 本地出版：`com.lumen.coacervation.engine:<模块>:1.6.3`（运行 `publishAllPublicationsToProjectLocalRepository` 输出至 `build/repo`）
 - **SDK 与编译基线**：
   - `minSdk`: `27`（Android 8.1）
   - `compileSdk`: `37` 及以上（`1.6.0`/`1.6.1` 曾要求 `37.2`，`1.6.2` 已改回 `37`；仅库自身编译内部原生 backdrop 时用 `37.2`）
@@ -19,17 +19,17 @@
 
 ## 2. 全部模块矩阵
 
-| 模块 | Maven Central 坐标（`1.6.2`） | 核心传递依赖 | 职责与适用范围 |
+| 模块 | Maven Central 坐标（`1.6.3`） | 核心传递依赖 | 职责与适用范围 |
 |---|---|---|---|
-| `lumen-engine` | `io.github.jichuo1:lumen-engine:1.6.2` | `androidx.core:core-ktx` | 柔光与高级材质、局部会话、悬浮栏可读性、回弹视口、触摸光晕、Fluent/Mica/Prism、控件软阴影、材质浓度 |
-| `lumen-motion` | `io.github.jichuo1:lumen-motion:1.6.2` | `lumen-engine` | 长按弹性、可打断动画、锚点弹窗、全屏形变、翻页/文字链、手风琴、定位高亮、滑块/底栏/液态磁贴、传感器光源 |
-| `lumen-controls` | `io.github.jichuo1:lumen-controls:1.6.2` | `lumen-engine`、AppCompat、RecyclerView | `SwitchCompat` / `CheckBox` / `EditText` 换装、`switchParts` 识别、`stopScroll`、长按拖拽排序 |
-| `lumen-compose` | `io.github.jichuo1:lumen-compose:1.6.2` | `lumen-engine`、`lumen-motion`、Compose BOM `2026.09.00` | **局部原型**：Compose 局部材质、背景采样、Lazy 生命周期、长按弹性；不含全页托管/Modal/预测返回 |
-| `lumen-effects` | `io.github.jichuo1:lumen-effects:1.6.2` | `lumen-motion` | `LumenEffectLayer`（薄膜、纸张、有限能量与粒子，`ViewOverlay` 独立装饰） |
-| `lumen-assets` | `io.github.jichuo1:lumen-assets:1.6.2` | `lumen-motion` | `LumenAssetSession` 统一播放会话、预算门控与后台解码线程管理 |
-| `lumen-assets-lottie` | `io.github.jichuo1:lumen-assets-lottie:1.6.2` | `lumen-assets`、`com.airbnb.android:lottie:6.7.1` | `LumenLottieFactory`（JSON 与内嵌 Base64 位图，不解析网络/字体） |
-| `lumen-assets-pag` | `io.github.jichuo1:lumen-assets-pag:1.6.2` | `lumen-assets`、`com.tencent.tav:libpag:4.5.98-noffavc` | `LumenPagFactory`（自带原生 `.so`，禁用磁盘缓存） |
-| `lumen-assets-rive` | `io.github.jichuo1:lumen-assets-rive:1.6.2` | `lumen-assets`、`app.rive:rive-android:11.14.0` | `LumenRiveFactory`（保留 `11.14.0` 以兼容 `minSdk 27`；默认 `CANVAS` 后端） |
+| `lumen-engine` | `io.github.jichuo1:lumen-engine:1.6.3` | `androidx.core:core-ktx` | 柔光与高级材质、局部会话、悬浮栏可读性、回弹视口、触摸光晕、Fluent/Mica/Prism、控件软阴影、材质浓度 |
+| `lumen-motion` | `io.github.jichuo1:lumen-motion:1.6.3` | `lumen-engine` | 长按弹性、可打断动画、锚点弹窗、全屏形变、翻页/文字链、手风琴、定位高亮、滑块/底栏/液态磁贴、传感器光源 |
+| `lumen-controls` | `io.github.jichuo1:lumen-controls:1.6.3` | `lumen-engine`、AppCompat、RecyclerView | `SwitchCompat` / `CheckBox` / `EditText` 换装、`switchParts` 识别、`stopScroll`、长按拖拽排序 |
+| `lumen-compose` | `io.github.jichuo1:lumen-compose:1.6.3` | `lumen-engine`、`lumen-motion`、Compose BOM `2026.09.00` | **局部原型**：Compose 局部材质、背景采样、Lazy 生命周期、长按弹性；不含全页托管/Modal/预测返回 |
+| `lumen-effects` | `io.github.jichuo1:lumen-effects:1.6.3` | `lumen-motion` | `LumenEffectLayer`（薄膜、纸张、有限能量与粒子，`ViewOverlay` 独立装饰） |
+| `lumen-assets` | `io.github.jichuo1:lumen-assets:1.6.3` | `lumen-motion` | `LumenAssetSession` 统一播放会话、预算门控与后台解码线程管理 |
+| `lumen-assets-lottie` | `io.github.jichuo1:lumen-assets-lottie:1.6.3` | `lumen-assets`、`com.airbnb.android:lottie:6.7.1` | `LumenLottieFactory`（JSON 与内嵌 Base64 位图，不解析网络/字体） |
+| `lumen-assets-pag` | `io.github.jichuo1:lumen-assets-pag:1.6.3` | `lumen-assets`、`com.tencent.tav:libpag:4.5.98-noffavc` | `LumenPagFactory`（自带原生 `.so`，禁用磁盘缓存） |
+| `lumen-assets-rive` | `io.github.jichuo1:lumen-assets-rive:1.6.3` | `lumen-assets`、`app.rive:rive-android:11.14.0` | `LumenRiveFactory`（保留 `11.14.0` 以兼容 `minSdk 27`；默认 `CANVAS` 后端） |
 | `lumen-bridge-meguviz-android` | `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2` | `lumen-engine`、`meguviz-bom:1.2.0`、`meguviz-android-window`、`meguviz-android-lifecycle` | 把 `LumenSurfaceSession` 绑定到 `MeguvizAndroid` 的 `WindowSession`；源码内默认需 `-Plumen.meguviz=true` 才参与构建 |
 
 ## 3. 关键 API 签名速查

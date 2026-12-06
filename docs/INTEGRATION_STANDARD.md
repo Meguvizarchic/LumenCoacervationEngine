@@ -25,7 +25,7 @@
 宿主**应当**按下面的优先级选一种方式接入：
 
 1. **Maven 坐标**。模块名相同、group 随渠道不同；版本取最新的 Release 或 `CHANGELOG.md`，所选模块**必须**使用同一个版本：
-   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.2` 全系列模块及 `lumen-bridge-meguviz-android` 均已发布到 Central；发布流程见 `CENTRAL_PUBLISHING.md`）；
+   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.3` 全系列模块及 `lumen-bridge-meguviz-android` 均已发布到 Central；发布流程见 `CENTRAL_PUBLISHING.md`）；
    - JitPack：`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`，仓库 `maven("https://jitpack.io")`；
    - 本地仓库：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
 
@@ -678,9 +678,10 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
 
 ### 13.7 手风琴
 
-`SectionExpansionController(card, content, chevron, density, notifyPositionChanged = { lumen.notifyPositionChanged() })`。
+`SectionExpansionController(card, content, chevron, density, notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = false)`。
 
 - `content` 是 `card` 的子 View，初始为 `GONE`；展开和收起都调用 `setExpanded(target)`。
+- `recoil = true` 时（自 1.6.3，可选）展开与收起接入 `LumenRecoil` 落地回弹：展开上沿被拉下、下沿被顶住并顺展开方向再弹回，收起落到下沿并在布局生效帧把姿态与动量换到收起后的几何上继续；幅度按展开后控件面积加权。不接则行为与旧版完全一致。
 - 一个进度弹簧同时驱动以下几项：
   - 整条祖先链的圆角裁剪；
   - 内容行的级联显影；

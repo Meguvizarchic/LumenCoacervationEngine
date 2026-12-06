@@ -252,6 +252,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `MotionRect(left, top, right, bottom)` | 与 Android 无关的矩形（屏幕或窗口坐标） | §13 |
 | `MorphCornerPolicy.collapsedRadius(declared, width, height)` | 形变起点圆角：来源声明的圆角（≤ 短边一半），没有声明取短边一半 | §14.2 |
 | `MorphCornerMode { DECLARED, CAPSULE }`；`MorphCornerPolicy.collapsedRadius(declared, width, height, mode)`；`LumenModalPresenter.anchorCornerMode`（自 1.1.0） | 默认取来源声明圆角；CAPSULE 保留短边一半的起点。呈现器每次 present 固定规则，不改变已显示面板；原三参数方法和构造签名保留 | §14.7 |
+| `LumenRecoil` / `RecoilSession`（自 1.6.3） | `start(view, landing, onPositionChanged = null, from = null)`、`resume(view, session, onPositionChanged = null)`、`cancel(view)`；会话 `press(progress)` / `release()` / `calm()` / `cancel()` / `pressTextsIn(container)` / `follow(view)` / `pose()`。落地描述 `ReturnRecoilLanding(travel, velocity, titleTravelX, titleTravelY, hasTitle, gain)` 与 `ReturnRecoilEdges(left, top, right, bottom)`；`RecoilPose` 承载跨控件/跨几何交接的挤压比例、浮移与速度 | §11.2、§13.7 |
 | `LumenEasing` | `emphasizedDecelerate()`、`emphasizedAccelerate()`、`standard()`、`secondaryExpand()`、`secondaryCollapse()` | §13.9 |
 | `MicroMotion` | `swapText(view, text, restAlpha = 1f)`、`showBadge(v, growFromEnd = false)`、`hideBadge(v)`、`setVisible(parent, child, visible, animate = true)`、`revealHint(root, hint, show, announcement = null)` | §13.9 |
 
@@ -289,7 +290,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenPagePager(context)` | 页数不限；`selectPage(index, animate = true)`、`selectedPage`、`pagePosition`、`isSettled`、`motionAnchorY`、`switchParts`；回调 `onPageSelected` / `onMotionStarted` / `onUserInteraction` / `onPositionChanged`；`LumenPagePager.frameworkSwitchParts(view)` | §13.6 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()` | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
-| `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()` | §13.7 |
+| `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
 ### 11.6 控件（`com.lumen.coacervation.engine.widget`）

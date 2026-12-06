@@ -1,6 +1,6 @@
 # 迁移对照与排障指南
 
-本文覆盖存量代码向 `LumenCoacervationEngine 1.6.2` 迁移的前后对照、联合生命周期顺序、高频问题排查及安全回退方法。
+本文覆盖存量代码向 `LumenCoacervationEngine 1.6.3` 迁移的前后对照、联合生命周期顺序、高频问题排查及安全回退方法。
 
 ## 1. 存量代码迁移前后对照
 
@@ -115,7 +115,7 @@ surfaces.ensure(card, LumenSurfacePresets.card(radiusDp = 18f), content)
 
 | 现象或异常 | 根因 | 处理方式 |
 |---|---|---|
-| `checkAarMetadata` 报错要求 `compileSdk 37.2` | 消费方误用了 `1.6.0` 或 `1.6.1` | 升级所有 `lumen-*` 坐标到 `1.6.2`（仅要求 `compileSdk 37`） |
+| `checkAarMetadata` 报错要求 `compileSdk 37.2` | 消费方误用了 `1.6.0` 或 `1.6.1` | 升级所有 `lumen-*` 坐标到 `1.6.3`（仅要求 `compileSdk 37`） |
 | 同一进程出现材质开关反复失效或状态错乱 | 通过 shade / relocate 引入了两份引擎，两个单例读写同一偏好文件 | 全进程只保留一份引擎依赖，禁止对引擎做包名重定位 |
 | `openLumenSurfaces()` 抛 `IllegalArgumentException` | 在裸 `android.app.Activity`（非 `LifecycleOwner`）上调用 | 改用 `AppCompatActivity`/`ComponentActivity`，或自行打开 `WindowSession` 并调用 `windowSession.openLumenSurfaces()` |
 | `openLumenSurfaces()` 抛 `IllegalStateException` | 在非主线程、已销毁 Activity 上调用，或同一 Activity 重复调用传入了不同参数 | 保持同一参数并在主线程调用；需改参数时先 `close()` 原会话 |
@@ -124,7 +124,7 @@ surfaces.ensure(card, LumenSurfacePresets.card(radiusDp = 18f), content)
 | 长按弹性或控件阴影被切出直角边界 | 直接宿主容器未关闭裁剪 | 在直接宿主容器设置 `clipChildren = false`、`clipToPadding = false` 并预留外扩空间 |
 | 切换 `SkinId.LIQUID` 或设置 `effectTuning` 后无变化 | 写入偏好后未重建 Activity，或 `LumenEngine.selectMaterial` 返回 `false` | 仅当返回 `true` 时调用 `recreate()`；返回 `false` 时还原界面开关 |
 | `RecyclerView` 拖拽排序时条目弹回或行闪动 | 拖动中途提交了外部列表更新，或未关闭 change 动画 | 仅在 `LumenReorderCallback` 的 `onDrop` 提交数据；设 `supportsChangeAnimations = false` |
-| Rive 在 API 27–28 设备加载失败（`UNSUPPORTED_ABI`） | 强行升级 `rive-android` 到含 ELF TLS 的版本 | 使用 `lumen-assets-rive:1.6.2` 绑定的 `11.14.0`（默认 `CANVAS` 后端） |
+| Rive 在 API 27–28 设备加载失败（`UNSUPPORTED_ABI`） | 强行升级 `rive-android` 到含 ELF TLS 的版本 | 使用 `lumen-assets-rive:1.6.3` 绑定的 `11.14.0`（默认 `CANVAS` 后端） |
 
 ## 4. 安全回退方案
 
