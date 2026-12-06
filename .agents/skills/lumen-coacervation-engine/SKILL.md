@@ -1,6 +1,6 @@
 ---
 name: lumen-coacervation-engine
-description: 为 Android View 及局部 Compose 工程接入或迁移凝光视效引擎（LumenCoacervationEngine 1.6.3）。当工程需要玻璃/磨砂/折射/亚克力/云母/棱镜材质、长按弹性形变、锚点弹窗与预测式返回、动画资产会话，或与 MeguvizAndroid WindowSession 联合托管时触发；关键词包括 LumenSurfaceSession、LumenActivityDelegate、LumenElasticInteraction、LumenModalPresenter、openLumenSurfaces、LumenEngine。通用计算与视频帧调度转交 MeguvizCompute / MeguvizMedia，纯 Drawable 适配器转交 MeguvizDrawable，声明式 UiScope 节点管理转交 MeguvizUI。
+description: 为 Android View 及局部 Compose 工程接入或迁移凝光视效引擎（LumenCoacervationEngine 1.6.4）。当工程需要玻璃/磨砂/折射/亚克力/云母/棱镜材质、长按弹性形变、锚点弹窗与预测式返回、动画资产会话，或与 MeguvizAndroid WindowSession 联合托管时触发；关键词包括 LumenSurfaceSession、LumenActivityDelegate、LumenElasticInteraction、LumenModalPresenter、openLumenSurfaces、LumenEngine。通用计算与视频帧调度转交 MeguvizCompute / MeguvizMedia，纯 Drawable 适配器转交 MeguvizDrawable，声明式 UiScope 节点管理转交 MeguvizUI。
 ---
 
 # LumenCoacervationEngine 接入与迁移
@@ -18,16 +18,16 @@ LumenCoacervationEngine 为 Android View 应用（`minSdk 27`、`compileSdk 37+`
 
 ## 第 2 阶段：选择模块与接入依赖
 
-`1.6.3` 已发布到 Maven Central（`io.github.jichuo1:<模块>:1.6.3`，**不在 `meguviz-bom:1.2.0` 内**）与 JitPack（`com.github.jichuo1.LumenCoacervationEngine:<模块>:1.6.3`）。按实际场景只引入必需模块，禁止顺手添加未使用的可选桥或播放器运行时：
+`1.6.4` 已发布到 Maven Central（`io.github.jichuo1:<模块>:1.6.4`，**不在 `meguviz-bom:1.2.0` 内**）与 JitPack（`com.github.jichuo1.LumenCoacervationEngine:<模块>:1.6.4`）。按实际场景只引入必需模块，禁止顺手添加未使用的可选桥或播放器运行时：
 
 | 场景 | 坐标（Maven Central） | 边界说明 |
 |---|---|---|
-| 局部表面、Fluent/Mica/Prism、全页委托 | `io.github.jichuo1:lumen-engine:1.6.3` | 必需核心，仅依赖 AndroidX core |
-| 长按弹性、锚点弹窗、全屏形变、翻页/滑块 | `io.github.jichuo1:lumen-motion:1.6.3` | 依赖 `lumen-engine`，无 AppCompat 依赖 |
-| AppCompat 控件换装、`RecyclerView` 拖拽排序 | `io.github.jichuo1:lumen-controls:1.6.3` | 唯一引入 AppCompat/RecyclerView 的模块 |
-| 局部 Compose 材质与长按弹性 | `io.github.jichuo1:lumen-compose:1.6.3` | **仅局部原型**；不含全页托管、Modal/预测返回 |
-| 薄膜/纸张/能量/粒子独立装饰 | `io.github.jichuo1:lumen-effects:1.6.3` | 挂在 `ViewOverlay`，不采样背后内容 |
-| 统一动画资产播放与格式后端 | `io.github.jichuo1:lumen-assets:1.6.3` + `-lottie`/`-pag`/`-rive` | 按格式单选；PAG/Rive 含原生 `.so` |
+| 局部表面、Fluent/Mica/Prism、全页委托 | `io.github.jichuo1:lumen-engine:1.6.4` | 必需核心，仅依赖 AndroidX core |
+| 长按弹性、锚点弹窗、全屏形变、翻页/滑块 | `io.github.jichuo1:lumen-motion:1.6.4` | 依赖 `lumen-engine`，无 AppCompat 依赖 |
+| AppCompat 控件换装、`RecyclerView` 拖拽排序 | `io.github.jichuo1:lumen-controls:1.6.4` | 唯一引入 AppCompat/RecyclerView 的模块 |
+| 局部 Compose 材质与长按弹性 | `io.github.jichuo1:lumen-compose:1.6.4` | **仅局部原型**；不含全页托管、Modal/预测返回 |
+| 薄膜/纸张/能量/粒子独立装饰 | `io.github.jichuo1:lumen-effects:1.6.4` | 挂在 `ViewOverlay`，不采样背后内容 |
+| 统一动画资产播放与格式后端 | `io.github.jichuo1:lumen-assets:1.6.4` + `-lottie`/`-pag`/`-rive` | 按格式单选；PAG/Rive 含原生 `.so` |
 | 与 `MeguvizAndroid` 窗口会话联合托管 | `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2` | 需配合 `platform("io.github.jichuo1.meguviz:meguviz-bom:1.2.0")` |
 
 > **兄弟桥发布状态边界**：`lumen-bridge-meguviz-android:1.6.2` 已发布到 Maven Central；Meguviz 侧的 `meguviz-ui-lumen-bridge` 与 `meguviz-drawable-lumen` 尚未发布到 Maven Central，仅可源码构建。

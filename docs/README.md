@@ -43,6 +43,7 @@
 
 | 文档 | 快照对象 |
 |---|---|
+| [RELEASE_1.6.4_REVIEW.md](RELEASE_1.6.4_REVIEW.md) | 按压每帧推进上限与缺口冲量补齐的发布审阅：1.6.3 tag 冒烟偶发失败的原因、补丁修复与新增设备用例 |
 | [RELEASE_1.6.3_REVIEW.md](RELEASE_1.6.3_REVIEW.md) | 落地回弹统一后端与全局调参、排序海拔、外扩/浮移间隙预算与绝对平移让位的发布审阅，含真机验证与一项既有 API 37 裁剪用例对照 |
 | [RELEASE_1.6.2_REVIEW.md](RELEASE_1.6.2_REVIEW.md) | 局部会话 forActivity/ensure、进程内共享着色程序与内存压力释放等发布审阅 |
 | [MICA_BUILD_REVIEW_2026_10_15.md](MICA_BUILD_REVIEW_2026_10_15.md) | 云母审阅修复、构建／门禁性能基准，以及 API 37 的候选与基线设备失败对照 |

@@ -25,7 +25,7 @@
 宿主**应当**按下面的优先级选一种方式接入：
 
 1. **Maven 坐标**。模块名相同、group 随渠道不同；版本取最新的 Release 或 `CHANGELOG.md`，所选模块**必须**使用同一个版本：
-   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.3` 全系列模块及 `lumen-bridge-meguviz-android` 均已发布到 Central；发布流程见 `CENTRAL_PUBLISHING.md`）；
+   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.4` 全系列模块已发布到 Central，可选 `lumen-bridge-meguviz-android` 仍以 `1.6.2` 为准；发布流程见 `CENTRAL_PUBLISHING.md`）；
    - JitPack：`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`，仓库 `maven("https://jitpack.io")`；
    - 本地仓库：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
 
@@ -606,6 +606,7 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
 - 图标按钮的涟漪**应当**是 `CoverableRippleDrawable`，否则气泡盖上来后涟漪退场会把按钮提亮一下。
 - 气泡曲线是按短行程调的，**不得**挪用到长行程的居中形变上（§13.9）。
 - 气泡和普通锚定面板在表面开始溶解时就把四边动量交给真实 `anchor` 的内挤回弹，不等待 dismiss 或标题恢复帧才起弹；等待交接的标题副本同步挤压。仅传静态 `anchorBounds` 时不猜测来源控件。覆盖式子面板由 `captureSubPanel` 弱持有真实来源，来源仍可见时同样交接。预测返回取消、硬关或几何失效时不触发落地回弹；已按压的入口按当前姿态回浮到原状。
+- 按压每帧最多推进一半进度（自 1.6.4）：慢帧把收起动画一步送到底时，入口不会在一帧内直接被压到峰值；被卡住的那一段在放手时按冲量补齐，落地深度与正常节奏一致。
 
 ### 13.3 标题迁移与描述分层
 
@@ -645,7 +646,7 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
 - 业务上暂时不能返回时（导出中、选择器打开、页内弹窗开着），通过 `isBusinessBlocked` 告诉控制器。
 - 形变期间到达的新内容，**应当**延后到 `onExpanded` 再渲染。
 - 回弹视口**应当**在 `onExpanded` 里安装、在 `onMotionStarted` 里结束，`isStretchAllowed` 用 `controller.isSettledExpanded`。
-- 收回时真实入口的回弹：表面开始溶解的那一刻入口就提前让位，收回与回弹是同一段运动；冲量在约三帧内释放，控件从静止加速而不是落地后突然弹一下，关闭曲线保留到达速度，不先停稳或等待移窗。
+- 收回时真实入口的回弹：表面开始溶解的那一刻入口就提前让位，收回与回弹是同一段运动；冲量在约三帧内释放，控件从静止加速而不是落地后突然弹一下，关闭曲线保留到达速度，不先停稳或等待移窗。按压每帧最多推进一半进度（自 1.6.4），一次跨过整个落地窗口的慢帧也不会让入口一帧到位。
 - 回弹强度由**四条边框边与标题各自的位移量综合判别**（边框组与标题各占一半）：每条边和标题按自己的落点速度相对控件压缩预算归一化，任何单一元素都不能独自决定幅度。回弹方向取**标题平移动画的方向**（标题从展开页飞回控件的方向），与标题在控件里的左右位置无关；标题基本没动时退回边框方向。
 - 漂移与外扩都按窗口、父容器和相邻控件的可用空间限幅，贴边时转为前侧压缩；漂移用比挤压更软的弹簧回浮。复用 `LumenSpringSpec.DEFAULT`；按压可从当前非等比缩放姿态接手，其他属性动画不被取消；预测返回取消、来源失效或系统关闭动画时不触发落地回弹，已按压的入口按当前姿态回浮到原状。
 - 自 1.5.2，目标页**可以**设置 `host.followScreenCorners = true`，让展开端跟随 API 31+ 当前窗口覆盖到的屏幕四角；默认关闭。无需宿主查询圆角或逐帧更新半径，具体回退和皮肤交接见 [SKIN_MOTION.md](SKIN_MOTION.md)。

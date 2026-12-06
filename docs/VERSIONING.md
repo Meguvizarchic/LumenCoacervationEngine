@@ -51,6 +51,8 @@
 - `internal` 声明、未列入 `API.md` 的公开辅助成员、源码契约测试，都不在承诺范围内。
 - 视觉调参（颜色、模糊半径、光学强度）属于修订：同一宿主在修订版本之间的画面允许有细微差异，但不得出现结构性变化，例如表面缺失、层级错乱。
 
+1.6.4 为修订版本：提前施压改为每帧最多推进一半进度，被卡住的缺口在放手时按冲量补齐，慢帧把收起动画一步送到底时入口不再一帧到位；没有新增或改变公开 API，契约版本仍为 1，`SkinId` 与持久化协议、minSdk 27 保持兼容。
+
 1.6.3 新增落地回弹的统一后端公开入口（`LumenRecoil` / `RecoilSession` / `RecoilPose`，`ReturnRecoilLanding` 增加 `gain`）、全局调参（`LumenRecoilConfig` 的开关、强度与时长）与手风琴分节的可选回弹接入（`SectionExpansionController` 的 `recoil` 参数），并修复回弹终止条件、重排后续跑、嵌套位移叠加、按压交接、裁剪占用归还与外扩/浮移叠加越界，优化逐帧重复的裁剪定界与位移通知。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.3，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
 
 1.6.2 新增公开 API：`LumenSurfaceSession.forActivity`、`ensure` / `ensureSource`、`LumenSurfacePresets.card`、`LumenSurfaceOptions.withTint`、`LumenViewportContentSource` 的简写构造、`LumenControlOutline.create` 与视口前景入口（逐条见 `CHANGELOG.md` 和 `API.md` 里标注“未发布”的条目），并包含进程内共享着色程序、软件透镜批次、滚动矩阵等性能优化、热状态监听泄漏修复，以及库 AAR 元数据不再要求消费者用 compileSdk 37.2 编译的修复。新增公开 API 按上表属于次版本，本次按用户明确指定保持 1.6.2，作为编号例外；与 1.6.1 的公开 API 对比（2026-11-09，`javap -public`）没有删除或改变任何声明，只有新增，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。可选桥 `lumen-bridge-meguviz-android` 默认不进构建，不随这个版本发布。
