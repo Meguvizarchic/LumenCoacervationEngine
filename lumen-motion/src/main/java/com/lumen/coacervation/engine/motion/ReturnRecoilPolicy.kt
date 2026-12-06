@@ -46,7 +46,7 @@ public class ReturnRecoilLanding(
     val titleTravelX: Float = 0f,
     val titleTravelY: Float = 0f,
     val hasTitle: Boolean = false,
-    /** 幅度倍率：接入方按自己的"质量"（面积）加权，大控件压得更深。 */
+    /** 幅度倍率：接入方按自己的"质量"（面积）加权，大控件压得更深；[LumenRecoilConfig.strength] 会再乘一次。 */
     val gain: Float = 1f
 )
 
@@ -226,10 +226,13 @@ internal object ReturnRecoilPolicy {
      * the sides facing the incoming title give way first, so the control squashes toward where the
      * title came from instead of sliding. A title that did not travel leaves the direction to the
      * border. Room that is missing for the float turns into extra squeeze on the leading side.
+     * [strength] is the global amplitude multiplier ([LumenRecoilConfig.strength]); it multiplies
+     * the caller's mass gain, while the compression and drift budgets still cap the result.
      */
     fun plan(landing: ReturnRecoilLanding, width: Float, height: Float, density: Float,
              room: ReturnRecoilEdges, spring: LumenSpringSpec,
-             driftSpring: LumenSpringSpec = DRIFT_SPRING): ReturnRecoilPlan {
+             driftSpring: LumenSpringSpec = DRIFT_SPRING,
+             strength: Float = 1f): ReturnRecoilPlan {
         val available = ReturnRecoilEdges(room.left.coerceAtLeast(0f), room.top.coerceAtLeast(0f),
             room.right.coerceAtLeast(0f), room.bottom.coerceAtLeast(0f))
         val travel = landing.travel
@@ -285,7 +288,9 @@ internal object ReturnRecoilPolicy {
             titleWeight * titleAmount * maxOf(0f, directionY)
         val partBottom = borderWeight * borderY * share(bottom, verticalTravel) +
             titleWeight * titleAmount * maxOf(0f, -directionY)
-        val gain = if (landing.gain.isFinite()) landing.gain.coerceIn(.1f, 3f) else 1f
+        // 接入方的质量倍率 × 全局强度；预算与限幅照旧，强度只改变分配的深度。
+        val gain = (if (landing.gain.isFinite()) landing.gain.coerceIn(.1f, 3f) else 1f) *
+            (if (strength.isFinite()) strength.coerceIn(0f, 3f) else 1f)
         var squeezeLeft = partLeft * xBudget * speed * gain
         var squeezeRight = partRight * xBudget * speed * gain
         var squeezeTop = partTop * yBudget * speed * gain
@@ -363,10 +368,11 @@ internal object ReturnRecoilPolicy {
     fun transform(width: Float, height: Float, pivotX: Float, pivotY: Float,
                   original: ElasticTransform, insets: ReturnRecoilEdges, driftX: Float, driftY: Float,
                   room: ReturnRecoilEdges, out: ReturnRecoilPose) {
-        val left = pinned(insets.left, room.left, original.scaleX)
-        val top = pinned(insets.top, room.top, original.scaleY)
-        val right = pinned(insets.right, room.right, original.scaleX)
-        val bottom = pinned(insets.bottom, room.bottom, original.scaleY)
+        // 浮移先花掉可用空间，外扩只能用剩下的部分：两段峰值叠加时也不能越过邻居或父级内缘。
+        val left = pinned(insets.left, remaining(room.left, -driftX), original.scaleX)
+        val top = pinned(insets.top, remaining(room.top, -driftY), original.scaleY)
+        val right = pinned(insets.right, remaining(room.right, driftX), original.scaleX)
+        val bottom = pinned(insets.bottom, remaining(room.bottom, driftY), original.scaleY)
         val compressionX = (left + right) / width
         val compressionY = (top + bottom) / height
         out.scaleX = original.scaleX * (1f - compressionX)
@@ -385,6 +391,11 @@ internal object ReturnRecoilPolicy {
 
     private fun pinned(inset: Float, room: Float, scale: Float): Float =
         if (scale > 0f && room.isFinite()) inset.coerceAtLeast(-room / scale) else inset
+
+    /** 一侧剩余的外扩空间：浮移朝这一侧移动时先把它用掉。 */
+    private fun remaining(room: Float, drift: Float): Float =
+        if (!room.isFinite() || !drift.isFinite()) room
+        else (room - drift.coerceAtLeast(0f)).coerceAtLeast(0f)
 
     private class Drift(val velocity: Float, val blocked: Float)
 

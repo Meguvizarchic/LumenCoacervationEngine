@@ -5,6 +5,7 @@ import android.view.View
 import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenRecoil
+import com.lumen.coacervation.engine.motion.LumenRecoilConfig
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
@@ -64,6 +65,10 @@ public class ReorderDepthMotion {
         private var posted = false
 
         fun lift(view: View, targetScale: Float, alpha: Float) {
+            if (!LumenRecoilConfig.enabled || LumenRecoilConfig.strength <= 0f) {
+                if (target?.get() === view) cancel(view)
+                return
+            }
             val current = target?.get()
             if (current != null && current !== view) cancel(current)
             val density = view.resources.displayMetrics.density
@@ -75,8 +80,10 @@ public class ReorderDepthMotion {
                 density, LIFT_SPRING)
             fadeSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
                 density, LIFT_FADE)
-            scaleTarget = targetScale
-            alphaTarget = alpha
+            // 全局强度也作用于拾起的"海拔"：0.5 时半程，2 时更夸张；落地由 LumenRecoil 统一加权。
+            val strength = LumenRecoilConfig.strength
+            scaleTarget = 1f + (targetScale - 1f) * strength
+            alphaTarget = (1f - (1f - alpha) * strength).coerceIn(0f, 1f)
             // 从当前值继续：同一行反复拾起不跳档。
             scale.reset(view.scaleX)
             fade.reset(view.alpha)
@@ -135,9 +142,19 @@ public class ReorderDepthMotion {
             }
             val last = lastFrameNanos
             lastFrameNanos = frameTimeNanos
+            val durationScale = AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale
+            if (!durationScale.isFinite() || durationScale <= 0f) {
+                // 系统关闭动画时直接落位，不把无穷大的时间步喂给弹簧。
+                if (!handedOver) {
+                    view.scaleX = scaleTarget
+                    view.scaleY = scaleTarget
+                }
+                view.alpha = alphaTarget.coerceIn(0f, 1f)
+                stop()
+                return
+            }
             val seconds = (if (last == 0L) 1f / 120f
-            else (frameTimeNanos - last) / 1_000_000_000f) /
-                AnimatorDurationScale.current(view.context)
+            else (frameTimeNanos - last) / 1_000_000_000f) / durationScale
             val scaleRest = scale.advanceAndAtRest(seconds, scaleTarget,
                 scaleSpring.stiffness, scaleSpring.dampingRatio)
             val fadeRest = fade.advanceAndAtRest(seconds, alphaTarget,

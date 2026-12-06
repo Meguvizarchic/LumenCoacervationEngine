@@ -29,6 +29,7 @@ import androidx.test.runner.lifecycle.Stage
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.motion.LumenRecoilConfig
 import com.lumen.coacervation.engine.motion.modal.LumenModalPresenter
 import com.lumen.coacervation.engine.motion.modal.ModalAnchorStyle
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphHost
@@ -110,7 +111,7 @@ class ReturnRecoilIntegrationTest {
         }
     }
 
-    @Test fun cancelledPredictiveBackNeverSqueezesTheActivityEntry() {
+    @Test fun cancelledPredictiveBackRestoresEveryEdgeAndScaleWithoutFinishing() {
         withSource { source ->
             withDetail(source) { visit, host ->
                 val trace = main { Trace(source, inwardTravel(source, host)) { false } }
@@ -119,7 +120,9 @@ class ReturnRecoilIntegrationTest {
                 watch {
                     trace.sample()
                     expandedFrames = if (cancelled && host.expansion >= .999f) expandedFrames + 1 else 0
-                    expandedFrames >= QUIET_FRAMES
+                    expandedFrames >= QUIET_FRAMES && source.displacement() <= EPSILON &&
+                        abs(source.anchor.scaleX - 1f) <= SCALE_EPSILON &&
+                        abs(source.anchor.scaleY - 1f) <= SCALE_EPSILON
                 }.use { frames ->
                     main {
                         visit.activity!!.onBackPressedDispatcher.apply {
@@ -138,18 +141,49 @@ class ReturnRecoilIntegrationTest {
                         visit.activity!!.onBackPressedDispatcher.dispatchOnBackCancelled()
                         cancelled = true
                     }
-                    frames.await("Cancelled predictive back did not return to expanded")
+                    frames.await("Cancelled predictive back did not restore the entry and return to expanded")
                 }
                 main {
-                    assertEquals("Cancellation must not deform any source edge: ${trace.describe()}", 0f, trace.peak, EPSILON)
+                    // 表面随手指溶解时入口提前让位；取消后按当前姿态回浮，不再追加落地冲量。
+                    assertTrue("A cancelled gesture must still yield while the surface dissolves: ${trace.describe()}",
+                        trace.peak > 0f)
                     assertFalse(visit.activity!!.isFinishing)
                     assertEquals(0, visit.destroyCount)
+                    assertEquals("Cancellation must restore every source edge: ${trace.describe()}",
+                        0f, source.displacement(), EPSILON)
                     assertEquals(source.baseX, source.anchor.translationX, EPSILON)
                     assertEquals(source.baseY, source.anchor.translationY, EPSILON)
                     assertEquals(1f, source.anchor.scaleX, SCALE_EPSILON)
                     assertEquals(1f, source.anchor.scaleY, SCALE_EPSILON)
                 }
             }
+        }
+    }
+
+    @Test fun disabledRecoilLeavesTheSourceUntouched() {
+        LumenRecoilConfig.enabled = false
+        try {
+            withPanel(ModalAnchorStyle.CONTAINER) { source, panel ->
+                var peak = 0f
+                var closedFrames = 0
+                watch {
+                    peak = maxOf(peak, source.displacement())
+                    closedFrames = if (!panel.dialog.isShowing && panel.closes == 1) closedFrames + 1 else 0
+                    closedFrames >= QUIET_FRAMES
+                }.use { frames ->
+                    main { panel.dismiss() }
+                    frames.await("The panel did not close with recoil disabled")
+                }
+                main {
+                    assertEquals("Disabled recoil must not move the source: peak=$peak", 0f, peak, EPSILON)
+                    assertEquals(1, panel.closes)
+                    assertEquals(0, source.clicks)
+                    Transform(source.baseX, source.baseY, 1f, 1f).assertMatches(
+                        "Disabled recoil must leave the source at rest", source.transform())
+                }
+            }
+        } finally {
+            LumenRecoilConfig.reset()
         }
     }
 
@@ -317,7 +351,7 @@ class ReturnRecoilIntegrationTest {
             var transferred = false
             var translationEnds = 0
             var translationCancels = 0
-            var protectedFrames = 0
+            var settledFrames = 0
             watch {
                 if (!transferred && !panel.dialog.isShowing && source.displacement() > source.motionThreshold) {
                     if (detach) {
@@ -338,20 +372,25 @@ class ReturnRecoilIntegrationTest {
                     }
                     transferred = true
                 } else if (transferred && (detach || translationEnds == 1)) {
+                    // 位移与回弹并行：别的写入者拿走的位移必须原样保留，弹簧只在收尾时归还自己仍持有的缩放。
                     assertEquals("Old squeeze overwrote the new X owner", foreignX, source.anchor.translationX, EPSILON)
                     assertEquals("Old squeeze overwrote the new Y owner", foreignY, source.anchor.translationY, EPSILON)
-                    assertEquals("Yield must restore only the still-owned scaleX", 1f, source.anchor.scaleX, SCALE_EPSILON)
-                    assertEquals("Yield must restore only the still-owned scaleY", 1f, source.anchor.scaleY, SCALE_EPSILON)
-                    if (source.anchor.isAttachedToWindow && source.anchor.isLaidOut) protectedFrames++
+                    val scalesRestored = abs(source.anchor.scaleX - 1f) <= SCALE_EPSILON &&
+                        abs(source.anchor.scaleY - 1f) <= SCALE_EPSILON
+                    settledFrames = if (scalesRestored) settledFrames + 1 else 0
                 }
                 assertEquals("The foreign translation animator must not be cancelled", 0, translationCancels)
-                protectedFrames >= QUIET_FRAMES
+                transferred && settledFrames >= QUIET_FRAMES && panel.closes == 1
             }.use { frames ->
                 main { panel.dismiss() }
-                frames.await("No observable squeeze/ownership transfer (detach=$detach)")
+                frames.await("Squeeze and ownership transfer did not settle (detach=$detach)")
             }
             main {
                 if (!detach) assertEquals(1, translationEnds)
+                assertEquals(foreignX, source.anchor.translationX, EPSILON)
+                assertEquals(foreignY, source.anchor.translationY, EPSILON)
+                assertEquals("Settling must restore only the still-owned scaleX", 1f, source.anchor.scaleX, SCALE_EPSILON)
+                assertEquals("Settling must restore only the still-owned scaleY", 1f, source.anchor.scaleY, SCALE_EPSILON)
                 assertEquals(1, panel.closes)
                 assertEquals(0, source.clicks)
             }
@@ -452,8 +491,9 @@ class ReturnRecoilIntegrationTest {
     private class Source(val activity: SurfaceSandboxActivity, bubble: Boolean, bottomRight: Boolean,
                          wrapped: Boolean, centered: Boolean, private val stacked: Boolean) {
         private val density = activity.resources.displayMetrics.density
-        val baseX = if (centered) 0f else 7f * density
-        val baseY = if (centered) 0f else -5f * density
+        // 堆叠行必须和上下相邻行同列对位；基准平移只用于验证外部写入的位移，不能带进邻居间隙。
+        val baseX = if (centered || stacked) 0f else 7f * density
+        val baseY = if (centered || stacked) 0f else -5f * density
         val motionThreshold = .15f * density
         lateinit var originalScreenRect: RectF
             private set
@@ -535,14 +575,14 @@ class ReturnRecoilIntegrationTest {
             (anchor.translationY - baseY) + (anchor.height * .5f - anchor.pivotY) * (anchor.scaleY - 1f))
 
         fun insideParent(): Boolean {
+            // 基准位移以页面根为参照；行内父级可能和控件同宽（列布局），不能用它判越界。
             val location = IntArray(2)
             val parentLocation = IntArray(2)
-            val parent = anchor.parent as View
             anchor.getLocationOnScreen(location)
-            parent.getLocationOnScreen(parentLocation)
+            root.getLocationOnScreen(parentLocation)
             return location[0] >= parentLocation[0] - EPSILON && location[1] >= parentLocation[1] - EPSILON &&
-                location[0] + anchor.width * anchor.scaleX <= parentLocation[0] + parent.width + EPSILON &&
-                location[1] + anchor.height * anchor.scaleY <= parentLocation[1] + parent.height + EPSILON
+                location[0] + anchor.width * anchor.scaleX <= parentLocation[0] + root.width + EPSILON &&
+                location[1] + anchor.height * anchor.scaleY <= parentLocation[1] + root.height + EPSILON
         }
 
         fun overlapsSibling(): Boolean {
@@ -695,7 +735,7 @@ class ReturnRecoilIntegrationTest {
                 shift.first.isFinite() && shift.second.isFinite())
             assertEquals("Squeeze must not change pivotX", pivotX, source.anchor.pivotX, EPSILON)
             assertEquals("Squeeze must not change pivotY", pivotY, source.anchor.pivotY, EPSILON)
-            assertTrue("The control must stay inside its parent: ${describe()}", source.insideParent())
+            assertTrue("The control must stay inside the page root: ${describe()}", source.insideParent())
             if (isClosed && firstClosedFrame == null) firstClosedFrame = frame
             if (fading?.invoke() == true && firstFadeFrame == null) firstFadeFrame = frame
             val moved = distance > EPSILON || abs(current.scaleX - 1f) > SCALE_EPSILON ||

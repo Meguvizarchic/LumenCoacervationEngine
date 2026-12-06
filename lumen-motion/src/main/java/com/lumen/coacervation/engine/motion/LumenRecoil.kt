@@ -13,6 +13,7 @@ import com.lumen.coacervation.engine.interaction.ReturnRecoilState
  *
  * 现有的四条收回链路（Activity 形变、气泡面板、图标面板、弹窗来源控件）与手风琴分节
  * 共用这同一个驱动；区别只在各自怎么描述"落下来的是哪条边、走了多远、多快"。
+ * 开关、强度与时长由 [LumenRecoilConfig] 统一调参，接入方不需要逐处传参。
  *
  * 用法：
  * ```
@@ -27,7 +28,8 @@ public object LumenRecoil {
     /**
      * @param onPositionChanged 形变每一帧的回调；位移表面需要它刷新采样原点。为空时只重绘。
      * @param from 另一个控件此刻的姿态；按本控件几何换算后作为起点，交接处不跳。
-     * @return null 表示当前不可用（未附加、动画被关闭、或该控件正被别的弹性变换占用）。
+     * @return null 表示当前不可用（未附加、系统动画被关闭、[LumenRecoilConfig.enabled] 关闭、
+     * 强度为 0，或该控件正被别的弹性变换占用）。
      */
     public fun start(
         view: View,

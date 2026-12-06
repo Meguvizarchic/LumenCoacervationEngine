@@ -267,12 +267,25 @@ public class ElasticTransformLeases<Key : Any, Owner : Any> {
         var writtenY = original.translationY
         var writtenScaleX = original.scaleX
         var writtenScaleY = original.scaleY
+        /**
+         * 分层写入者（分节行折叠等）记下的位移增量，基准是 [writtenX]/[writtenY]。
+         * 回弹只和这一层叠加；直接写绝对位移的外部动画不在其中，会按"被接管"让位。
+         */
+        var layeredX = 0f
+            internal set
+        var layeredY = 0f
+            internal set
 
         fun record(x: Float, y: Float, scaleX: Float, scaleY: Float) {
             writtenX = x
             writtenY = y
             writtenScaleX = scaleX
             writtenScaleY = scaleY
+        }
+
+        /** 分层写入者写完 translationY 后登记；回弹下一帧把它叠在自己的姿态上。 */
+        internal fun recordLayeredY(value: Float) {
+            layeredY = value - writtenY
         }
     }
 
@@ -281,11 +294,18 @@ public class ElasticTransformLeases<Key : Any, Owner : Any> {
     fun owner(key: Key): Owner? = leases[key]?.owner?.get()
     fun current(key: Key): Lease<Owner>? = leases[key]
 
-    fun acquire(key: Key, owner: Owner, observed: ElasticTransform): Lease<Owner> =
-        Lease(leases[key]?.original ?: observed, owner).also {
+    fun acquire(key: Key, owner: Owner, observed: ElasticTransform): Lease<Owner> {
+        val previous = leases[key]
+        return Lease(previous?.original ?: observed, owner).also {
             it.record(observed.translationX, observed.translationY, observed.scaleX, observed.scaleY)
+            // 换驱动接手时把分层位移带过去：分节行折叠的那一层还在屏幕上，不能掉一帧。
+            if (previous != null) {
+                it.layeredX = previous.layeredX
+                it.layeredY = previous.layeredY
+            }
             leases[key] = it
         }
+    }
 
     fun owns(key: Key, lease: Lease<Owner>): Boolean = leases[key] === lease
 

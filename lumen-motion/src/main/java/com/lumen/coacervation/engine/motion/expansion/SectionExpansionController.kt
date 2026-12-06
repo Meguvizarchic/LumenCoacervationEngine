@@ -824,6 +824,7 @@ public class SectionExpansionController(
                 val (view, state) = iterator.next()
                 view.translationY = state.originalY + recoilY(view) +
                     if (state.used) state.translation else 0f
+                recordLayered(view)
                 view.alpha = state.originalAlpha * if (state.used) state.alpha else 1f
                 if (!state.used) iterator.remove()
             }
@@ -832,9 +833,16 @@ public class SectionExpansionController(
         fun restoreAll() {
             for ((view, state) in states) {
                 view.translationY = state.originalY + recoilY(view)
+                recordLayered(view)
                 view.alpha = state.originalAlpha
             }
             states.clear()
+        }
+
+        /** 本层写完 translationY 后登记成回弹可叠加的那一层；直接写绝对位移的外部动画不会走这里。 */
+        private fun recordLayered(view: View) {
+            val lease = ElasticViewTransforms.leases.current(view) ?: return
+            if (lease.owner.get()?.returnRecoil == true) lease.recordLayeredY(view.translationY)
         }
 
         /** 回弹叠在这一层上的位移（姿态相对接管前原值的增量）。 */

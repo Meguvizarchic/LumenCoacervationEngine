@@ -395,6 +395,57 @@ class ReturnRecoilPolicyTest {
         assertTrue("同一段落地在更重的控件上压得更深", heavy.squeeze.bottom > plain.squeeze.bottom)
     }
 
+    @Test fun globalStrengthScalesTheLandingAndZeroSuppressesIt() {
+        val landing = landing(ReturnRecoilEdges(6f, 4f, 6f, 4f), 30f to 200f)
+        fun total(strength: Float) = ReturnRecoilPolicy.plan(landing, 120f, 80f, 1f, freeRoom,
+            squeezeSpring(), floatSpring(), strength).let {
+            it.squeeze.left + it.squeeze.right + it.squeeze.top + it.squeeze.bottom +
+                abs(it.driftX) + abs(it.driftY)
+        }
+        val normal = total(1f)
+        val strong = total(1.5f)
+        assertEquals("Zero strength must not deform", 0f, total(0f), .001f)
+        assertTrue("Stronger tuning must land deeper: normal=$normal strong=$strong", strong > normal * 1.1f)
+    }
+
+    @Test fun aFloatSpendsTheGapBeforeOutwardExpansion() {
+        val room = ReturnRecoilEdges(10f, 10f, 10f, 10f)
+        val original = ElasticTransform(0f, 0f, 1f, 1f)
+        val dragged = pose(ReturnRecoilEdges(0f, 0f, 0f, -30f), 0f, 6f, room, original)
+        assertEquals("Drift plus outward expansion may not exceed the neighbour gap",
+            10f, bottomShift(original, dragged, 40f, 80f), .001f)
+        val sideways = pose(ReturnRecoilEdges(-30f, 0f, 0f, 0f), -6f, 0f, room, original)
+        assertEquals("The same budget applies on the left edge",
+            -10f, leftShift(original, sideways, 60f), .001f)
+    }
+
+    @Test fun recoilTuningIsGovernedByOneConfigAtEveryEntry() {
+        val driver = MotionSource.file("ElasticReturnRecoil")
+        val config = MotionSource.file("LumenRecoilConfig")
+        val reorder = MotionSource.file("ReorderDepthMotion")
+        assertTrue("Every driver creation checks the switch and a zero strength",
+            driver.contains("if (!LumenRecoilConfig.enabled || LumenRecoilConfig.strength <= 0f) return null"))
+        assertTrue("The landing amplitude comes from the same strength",
+            driver.contains("LumenRecoilConfig.strength"))
+        assertTrue("Frame stepping comes from the same duration scale",
+            driver.contains("LumenRecoilConfig.durationScale"))
+        assertTrue("The reorder altitude obeys the same switch, strength and time",
+            reorder.contains("if (!LumenRecoilConfig.enabled || LumenRecoilConfig.strength <= 0f)") &&
+                reorder.contains("LumenRecoilConfig.durationScale") &&
+                reorder.contains("(targetScale - 1f) * strength"))
+        assertTrue("Strength and duration clamp on write, NaN falls back to defaults",
+            config.contains("value.coerceIn(MIN_STRENGTH, MAX_STRENGTH)") &&
+                config.contains("value.coerceIn(MIN_DURATION_SCALE, MAX_DURATION_SCALE)") &&
+                config.contains("if (value.isFinite())"))
+        assertTrue("Reset restores all three knobs",
+            config.contains("fun reset()") && config.contains("durationScale = 1f"))
+        assertTrue("换驱动接手时分层位移要带过去，不能掉一帧",
+            MotionSource.file("ElasticMotionPolicy").contains("it.layeredX = previous.layeredX") &&
+                MotionSource.file("ElasticMotionPolicy").contains("it.layeredY = previous.layeredY"))
+        assertTrue("系统关闭动画时排序动效直接落位，不把无穷时间步喂给弹簧",
+            reorder.contains("durationScale <= 0f"))
+    }
+
     @Test fun theUnifiedBackendIsTheSingleEntryPoint() {
         val facade = MotionSource.file("LumenRecoil")
         val driver = MotionSource.file("ElasticReturnRecoil")
@@ -412,10 +463,16 @@ class ReturnRecoilPolicyTest {
                 driver.contains("base.left.value * fade + peak.left * shape"))
         assertTrue("驱动必须实现公开会话，外部只认接口",
             driver.contains("View.OnAttachStateChangeListener, RecoilSession"))
-        assertTrue("位移可叠加：外部层写进来的偏移原样保留，姿态叠在它上面",
-            driver.contains("val externalX = view.translationX - lease.writtenX") &&
+        assertTrue("位移只叠加登记过的分层通道，姿态叠在它上面",
+            driver.contains("val externalX = lease.layeredX") &&
+                driver.contains("val externalY = lease.layeredY") &&
                 driver.contains("view.translationY = pose.translationY + externalY") &&
-                driver.contains("view.translationY -= lease.writtenY - lease.original.translationY"))
+                MotionSource.file("SectionExpansionController").contains("lease.recordLayeredY(view.translationY)"))
+        assertTrue("绝对平移动画一写进来就让位，只归还仍持有的缩放",
+            driver.contains("private fun translationHolds") &&
+                driver.contains("if (!translationHolds(view))") &&
+                driver.contains("if (translationHolds(view))") &&
+                MotionSource.file("ElasticMotionPolicy").contains("internal fun recordLayeredY("))
         assertTrue("重排不算退出理由：几何变了先把姿态换算到新几何再续跑（并行、可打断）",
             driver.contains("if (!geometryHolds(view)) rebase(view)") &&
                 driver.contains("private fun rebase(view: View)") &&
@@ -434,7 +491,8 @@ class ReturnRecoilPolicyTest {
             assertFalse(forbidden, driver.contains(forbidden))
         }
         assertTrue(driver.contains("view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY"))
-        assertTrue(driver.contains("ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)"))
+        assertTrue(driver.contains("ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring,") &&
+            driver.contains("LumenRecoilConfig.strength"))
         assertTrue(driver.contains("ReturnRecoilPolicy.withinBudget(planned,"))
         assertTrue(driver.contains("ReturnRecoilPolicy.rampRelease(seconds, rampTau)"))
         assertTrue(driver.contains("outwardRoom(view, room)"))
@@ -474,7 +532,9 @@ class ReturnRecoilPolicyTest {
         assertTrue("The text axis is a scale, so it needs its own rest tolerance",
             step.contains("textAxis.atRest(0f, TEXT_REST_TOLERANCE)"))
         val handOver = driver.after("private fun start() {").before("private fun step(")
-        assertTrue("The hand-over frame must already show motion", handOver.contains("if (!step(1f /"))
+        assertTrue("The hand-over frame must already show motion", handOver.contains("if (!step(frame))"))
+        assertTrue("The first step obeys the same global time scale as the loop",
+            handOver.contains("LumenRecoilConfig.durationScale"))
         assertTrue(handOver.contains("apply()"))
         assertTrue(driver.contains("fun calm()"))
         assertTrue("被接管或已收尾的驱动不能再被 calm 唤醒去覆盖新写入者",

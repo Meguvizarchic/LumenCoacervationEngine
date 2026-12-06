@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
+import com.lumen.coacervation.engine.motion.LumenRecoilConfig
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.RecoilPose
 import com.lumen.coacervation.engine.motion.RecoilSession
@@ -163,6 +164,11 @@ internal class ElasticReturnRecoil private constructor(
             stop()
             return
         }
+        // 直接写绝对平移的外部动画拿走了位移：让位，只归还自己仍持有的缩放。
+        if (!translationHolds(view)) {
+            stop()
+            return
+        }
         // 重排了就先把姿态换算到新几何上，按新几何继续压，不能因为几何变了就退出。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
@@ -311,11 +317,16 @@ internal class ElasticReturnRecoil private constructor(
             stop()
             return
         }
+        // 绝对平移动画一写进来就让位：不能让回弹残余被当成外部位移焊进最终落点。
+        if (!translationHolds(view)) {
+            stop()
+            return
+        }
         // 子树长高、父级重排都会改这里的几何：换算后原地续跑，弹簧和姿态都不重来。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
         val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) /
-            AnimatorDurationScale.current(view.context)
+            (AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale)
         lastFrameNanos = frameTimeNanos
         if (!step(seconds)) {
             stop()
@@ -335,6 +346,11 @@ internal class ElasticReturnRecoil private constructor(
             ElasticViewTransforms.leases.owns(view, lease) &&
             view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY &&
             ValueAnimator.areAnimatorsEnabled() && AnimatorDurationScale.current(view.context) > 0f
+
+    /** 平移是否仍是"我们的姿态 + 登记过的分层位移"；绝对平移动画会让它不成立。 */
+    private fun translationHolds(view: View): Boolean =
+        kotlin.math.abs(view.translationX - (lease.writtenX + lease.layeredX)) <= TRANSLATION_EPSILON &&
+            kotlin.math.abs(view.translationY - (lease.writtenY + lease.layeredY)) <= TRANSLATION_EPSILON
 
     /** 身份之外的几何是否还是驱动创建时那一份。 */
     private fun geometryHolds(view: View): Boolean =
@@ -403,7 +419,8 @@ internal class ElasticReturnRecoil private constructor(
     }
 
     private fun planLanding() {
-        val planned = ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring)
+        val planned = ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring,
+            LumenRecoilConfig.strength)
         plan = ReturnRecoilPolicy.withinBudget(planned,
             state.left.value + state.right.value, state.top.value + state.bottom.value,
             width, height, density, spring)
@@ -419,7 +436,13 @@ internal class ElasticReturnRecoil private constructor(
 
     private fun start() {
         val view = reference.get() ?: return
-        if (!step(1f / (view.display?.refreshRate?.takeIf { it > 30f } ?: 60f))) {
+        if (!translationHolds(view)) {
+            stop()
+            return
+        }
+        val frame = 1f / (view.display?.refreshRate?.takeIf { it > 30f } ?: 60f) /
+            (AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale).coerceAtLeast(.01f)
+        if (!step(frame)) {
             stop()
             return
         }
@@ -470,9 +493,9 @@ internal class ElasticReturnRecoil private constructor(
         driftX = state.driftX.value
         driftY = state.driftY.value
         ReturnRecoilPolicy.transform(width, height, pivotX, pivotY, lease.original, insets, driftX, driftY, room, pose)
-        // 位移可叠加：外部层（分节行折叠）写进来的偏移原样保留，我们的姿态叠在它上面。
-        val externalX = view.translationX - lease.writtenX
-        val externalY = view.translationY - lease.writtenY
+        // 只有登记过的分层位移（分节行折叠）可叠加；直接写绝对平移的外部动画已经让位。
+        val externalX = lease.layeredX
+        val externalY = lease.layeredY
         lease.record(pose.translationX, pose.translationY, pose.scaleX, pose.scaleY)
         view.translationX = pose.translationX + externalX
         view.translationY = pose.translationY + externalY
@@ -502,9 +525,11 @@ internal class ElasticReturnRecoil private constructor(
         view.removeOnAttachStateChangeListener(this)
         if (!ElasticViewTransforms.leases.owns(view, lease)) return
         if (restore) {
-            // 只撤掉我们叠上去的那份姿态；外部层写的位移原样保留，交接处不跳。
-            view.translationX -= lease.writtenX - lease.original.translationX
-            view.translationY -= lease.writtenY - lease.original.translationY
+            // 只撤掉仍由我们写着的姿态；被外部动画接走的平移原样保留，交接处不跳。
+            if (translationHolds(view)) {
+                view.translationX -= lease.writtenX - lease.original.translationX
+                view.translationY -= lease.writtenY - lease.original.translationY
+            }
             if (view.scaleX == lease.writtenScaleX) view.scaleX = lease.original.scaleX
             if (view.scaleY == lease.writtenScaleY) view.scaleY = lease.original.scaleY
             onPositionChanged(view)
@@ -594,11 +619,14 @@ internal class ElasticReturnRecoil private constructor(
         private const val TEXT_REST_PENDING = .01f
         /** Fastest press the hand-over velocity is derived from, in landing progress per second. */
         private const val PRESS_RATE_LIMIT = 60f
+        /** 平移归属判断的容差（px）：分层写入者的浮点重组可能差最后一位。 */
+        private const val TRANSLATION_EPSILON = .01f
 
         fun start(view: View, landing: ReturnRecoilLanding,
                   spring: LumenSpringSpec = ReturnRecoilPolicy.LANDING_SPRING,
                   onPositionChanged: (View) -> Unit = ::invalidateSurfaces,
                   seed: ReturnRecoilState? = null): ElasticReturnRecoil? {
+            if (!LumenRecoilConfig.enabled || LumenRecoilConfig.strength <= 0f) return null
             if (!view.isAttachedToWindow || !view.isShown || !ValueAnimator.areAnimatorsEnabled() ||
                 view.width <= 0 || view.height <= 0 || view.scaleX <= 0f || view.scaleY <= 0f ||
                 !landing.travel.left.isFinite() || !landing.travel.top.isFinite() ||
