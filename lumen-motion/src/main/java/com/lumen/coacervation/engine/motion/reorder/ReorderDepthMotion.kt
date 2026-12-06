@@ -1,0 +1,203 @@
+package com.lumen.coacervation.engine.motion.reorder
+
+import android.view.Choreographer
+import android.view.View
+import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
+import com.lumen.coacervation.engine.motion.LumenRecoil
+import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
+import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
+import java.lang.ref.WeakReference
+
+/**
+ * 长按排序的"海拔"动效：拾起时整行升向观察者（低阻尼、带明显过冲），放下时落回原尺寸、
+ * 触底压一下再弹回。
+ *
+ * 深度模型与收回回弹同源：列表是海拔 0 米的地面，被拖动的行升到地面之上；松手后它落回
+ * 自己的格子，"落地"由 [LumenRecoil] 表达（整行被压一下再回弹）。弹簧的时长与落地的幅度
+ * 都按行自身的面积换算质量——大行更沉、升落更慢、落地让位更深，小行更轻快。
+ *
+ * 与 `LumenReorderCallback` 的拾起/放下钩子配对使用：把 [lift] / [drop] 接到宿主自己的
+ * `ReorderMotion` 实现里即可；不接的话回调保持它原有的放大与回位。
+ *
+ * 生命周期约定：[lift] 之后的状态要一直留到 [drop]——升起弹簧静止了不代表可以放下，
+ * 行还在手上；[drop] 之后才清掉，并在落回原尺寸的那一刻触发落地。
+ */
+public class ReorderDepthMotion {
+
+    private val lifter = Lifter()
+
+    /**
+     * 拾起：从当前尺寸升到 [targetScale]，透明度降到 [alpha]。
+     * [targetScale] 由调用方按行尺寸封顶（复用 `LumenReorderCallback.liftScale`）。
+     */
+    public fun lift(view: View, targetScale: Float, alpha: Float = LIFT_ALPHA) {
+        lifter.lift(view, targetScale, alpha)
+    }
+
+    /** 放下：落回 1，触底那一帧压一下再弹回。 */
+    public fun drop(view: View) {
+        lifter.drop(view)
+    }
+
+    /** 回收（行被复用或拖拽被取消）：停掉并立刻还原。 */
+    public fun cancel(view: View) {
+        lifter.cancel(view)
+    }
+
+    private class Lifter : Choreographer.FrameCallback {
+        private var target: WeakReference<View>? = null
+        private val scale = ElasticSpringAxis(1f, 0f)
+        private val fade = ElasticSpringAxis(1f, 0f)
+        private var scaleTarget = 1f
+        private var alphaTarget = 1f
+        /** 是否还握着这一行：升起弹簧静止后仍然为 true，直到 [drop] 或 [cancel]。 */
+        private var held = false
+        private var falling = false
+        /** 触底后缩放归落地回弹所有，本循环只剩透明度。 */
+        private var handedOver = false
+        private var scaleSpring: LumenSpringSpec = LIFT_SPRING
+        private var fadeSpring: LumenSpringSpec = LIFT_FADE
+        private var lastFrameNanos = 0L
+        private var posted = false
+
+        fun lift(view: View, targetScale: Float, alpha: Float) {
+            val current = target?.get()
+            if (current != null && current !== view) cancel(current)
+            val density = view.resources.displayMetrics.density
+            target = WeakReference(view)
+            held = true
+            falling = false
+            handedOver = false
+            scaleSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
+                density, LIFT_SPRING)
+            fadeSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
+                density, LIFT_FADE)
+            scaleTarget = targetScale
+            alphaTarget = alpha
+            // 从当前值继续：同一行反复拾起不跳档。
+            scale.reset(view.scaleX)
+            fade.reset(view.alpha)
+            schedule()
+        }
+
+        fun drop(view: View) {
+            if (target?.get() !== view || !held) {
+                // 没接管过这一行（例如行在拾起前就被复用）：兜底还原，别把它留在抬起态。
+                view.scaleX = 1f
+                view.scaleY = 1f
+                view.alpha = 1f
+                return
+            }
+            held = false
+            falling = true
+            handedOver = false
+            scaleTarget = 1f
+            alphaTarget = 1f
+            scaleSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
+                view.resources.displayMetrics.density, DROP_SPRING)
+            fadeSpring = scaleSpring
+            schedule()
+        }
+
+        fun cancel(view: View) {
+            if (target?.get() !== view) return
+            stop()
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.alpha = 1f
+            LumenRecoil.cancel(view)
+        }
+
+        private fun schedule() {
+            if (posted) return
+            posted = true
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+
+        private fun stop() {
+            posted = false
+            Choreographer.getInstance().removeFrameCallback(this)
+            target = null
+            held = false
+            falling = false
+            lastFrameNanos = 0L
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            posted = false
+            val view = target?.get() ?: return
+            if (!view.isAttachedToWindow) {
+                stop()
+                return
+            }
+            val last = lastFrameNanos
+            lastFrameNanos = frameTimeNanos
+            val seconds = (if (last == 0L) 1f / 120f
+            else (frameTimeNanos - last) / 1_000_000_000f) /
+                AnimatorDurationScale.current(view.context)
+            val scaleRest = scale.advanceAndAtRest(seconds, scaleTarget,
+                scaleSpring.stiffness, scaleSpring.dampingRatio)
+            val fadeRest = fade.advanceAndAtRest(seconds, alphaTarget,
+                fadeSpring.stiffness, fadeSpring.dampingRatio)
+            if (!handedOver) {
+                view.scaleX = scale.value
+                view.scaleY = scale.value
+            }
+            view.alpha = fade.value.coerceIn(0f, 1f)
+            if (falling && !handedOver && scale.value <= scaleTarget) {
+                // 触底那一帧就把缩放交给落地回弹：下落与压弹是同一段运动，中间不留收敛尾巴。
+                handedOver = true
+                falling = false
+                land(view)
+            }
+            if (!scaleRest || !fadeRest) {
+                schedule()
+                return
+            }
+            lastFrameNanos = 0L
+            // 只有真正落下（已交棒给落地回弹）才收尾；升起弹簧静止时状态继续留着，
+            // 行还在手上，drop 还要靠它找到这一行。
+            if (handedOver) stop()
+        }
+
+        /** 落回原尺寸的那一帧才触底：整行被列表压一下再弹回，幅度按行质量加权。 */
+        private fun land(view: View) {
+            val width = view.width.toFloat()
+            val height = view.height.toFloat()
+            if (width <= 0f || height <= 0f) return
+            val density = view.resources.displayMetrics.density
+            val landing = ReturnRecoilLanding(
+                ReturnRecoilEdges(bottom = height), ReturnRecoilEdges(),
+                titleTravelX = 0f, titleTravelY = height, hasTitle = true,
+                gain = ReturnRecoilPolicy.amplitudeGain(width, height, density))
+            LumenRecoil.start(view, landing, null, null)?.release()
+        }
+
+        private fun ElasticSpringAxis.advanceAndAtRest(
+            seconds: Float, target: Float, stiffness: Float, dampingRatio: Float
+        ): Boolean {
+            advance(seconds, target, stiffness, dampingRatio)
+            return atRest(target, RANGE_TOLERANCE)
+        }
+    }
+
+    public companion object {
+        /** 拾起时最多压低到的透明度。 */
+        public const val LIFT_ALPHA: Float = .9f
+
+        /** 升起：低阻尼，落定时明显过冲一下，读作"被拿起来"。 */
+        public val LIFT_SPRING: LumenSpringSpec = LumenSpringSpec.ofResponseBounce(.34f, .68f)
+
+        /** 透明度只做单调淡出，不跟着过冲。 */
+        public val LIFT_FADE: LumenSpringSpec = LumenSpringSpec.ofResponseBounce(.24f, .1f)
+
+        /** 落下：比升起更快、更收，落地紧接着由回弹接走。 */
+        public val DROP_SPRING: LumenSpringSpec = LumenSpringSpec.ofResponseBounce(.2f, .5f)
+
+        /** 尺寸/透明度的收敛阈值（比例）。 */
+        private const val RANGE_TOLERANCE = .0005f
+    }
+}

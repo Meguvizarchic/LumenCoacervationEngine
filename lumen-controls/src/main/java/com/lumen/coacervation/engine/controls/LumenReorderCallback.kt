@@ -32,7 +32,9 @@ public class LumenReorderCallback @JvmOverloads constructor(
     private val canDrag: (position: Int) -> Boolean,
     private val onMove: (from: Int, to: Int) -> Boolean,
     private val onDrop: (finalPosition: Int) -> Unit,
-    private val directions: Int? = null
+    private val directions: Int? = null,
+    /** 拾起/放下的外观接管；为空时用内置的放大、降透明与回位动画。 */
+    private val motion: ReorderMotion? = null
 ) : ReorderCleanupCallback() {
 
     /** 当前是否有行正被拖动（宿主据此暂停外部数据提交）。 */
@@ -77,10 +79,15 @@ public class LumenReorderCallback @JvmOverloads constructor(
             // 放大量按卡片尺寸封顶：大卡片（网格大方块、横幅）按比例放大 3% 会鼓出一大圈。
             val view = viewHolder.itemView
             val lift = liftScale(maxOf(view.width, view.height), view.resources.displayMetrics.density)
-            view.animate()
-                .scaleX(lift).scaleY(lift).alpha(LIFT_ALPHA)
-                .setInterpolator(settleEase)
-                .setDuration(LIFT_MS).start()
+            val motion = motion
+            if (motion != null) {
+                motion.onLift(view, lift)
+            } else {
+                view.animate()
+                    .scaleX(lift).scaleY(lift).alpha(LIFT_ALPHA)
+                    .setInterpolator(settleEase)
+                    .setDuration(LIFT_MS).start()
+            }
         }
     }
 
@@ -101,10 +108,15 @@ public class LumenReorderCallback @JvmOverloads constructor(
     }
 
     override fun onCleared(viewHolder: RecyclerView.ViewHolder) {
-        viewHolder.itemView.animate()
-            .scaleX(1f).scaleY(1f).alpha(1f)
-            .setInterpolator(settleEase)
-            .setDuration(DROP_RESTORE_MS).start()
+        val motion = motion
+        if (motion != null) {
+            motion.onDrop(viewHolder.itemView)
+        } else {
+            viewHolder.itemView.animate()
+                .scaleX(1f).scaleY(1f).alpha(1f)
+                .setInterpolator(settleEase)
+                .setDuration(DROP_RESTORE_MS).start()
+        }
         if (!drops.finish(viewHolder, viewHolder.bindingAdapterPosition)) return
         isDragging = drops.isDragging
         if (!isDragging && drops.hasCompletedDrops && !deliveryPosted) {

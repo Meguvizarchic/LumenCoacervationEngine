@@ -548,7 +548,7 @@ root（bindRoot）
 
 ### 12.5 列表拖拽排序（`lumen-controls`）
 
-`ItemTouchHelper(LumenReorderCallback(canDrag, onMove, onDrop)).attachToRecyclerView(list)` 的效果：
+`ItemTouchHelper(LumenReorderCallback(canDrag, onMove, onDrop)).attachToRecyclerView(list)` 的效果（可选传 `motion = ReorderMotion` 接管拾起/放下的外观，引擎侧实现是 `ReorderDepthMotion`：升起带过冲、落下触底压一下再弹回，参数按行面积换算质量）：
 
 - 长按拾起时有轻触觉反馈，同时放大到 1.03、透明度降到 0.9；
 - 其余行逐级补位；

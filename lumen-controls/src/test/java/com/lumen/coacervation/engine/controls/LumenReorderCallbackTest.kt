@@ -30,4 +30,25 @@ class LumenReorderCallbackTest {
         assertEquals(LumenReorderCallback.LIFT_SCALE, LumenReorderCallback.liftScale(0, density), 0f)
         assertEquals(LumenReorderCallback.LIFT_SCALE, LumenReorderCallback.liftScale(1000, Float.NaN), 0f)
     }
+
+    @Test fun injectedMotionTakesOverTheLiftAndDropVisuals() {
+        val source = reorderCallbackSource()
+        assertTrue(source.contains("private val motion: ReorderMotion? = null"))
+        assertTrue("给了接管实现就不再执行内置放大", source.contains("if (motion != null) {"))
+        assertTrue(source.contains("motion.onLift(view, lift)"))
+        assertTrue(source.contains("motion.onDrop(viewHolder.itemView)"))
+        assertTrue("放大量仍按尺寸封顶后再交给接管实现",
+            source.contains("liftScale(maxOf(view.width, view.height), view.resources.displayMetrics.density)"))
+    }
+
+    private fun reorderCallbackSource(): String {
+        for (relative in listOf(
+            "src/main/java/com/lumen/coacervation/engine/controls/LumenReorderCallback.kt",
+            "lumen-controls/src/main/java/com/lumen/coacervation/engine/controls/LumenReorderCallback.kt"
+        )) {
+            val file = java.io.File(relative)
+            if (file.isFile) return file.readText()
+        }
+        throw AssertionError("LumenReorderCallback.kt not found")
+    }
 }

@@ -14,6 +14,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
 import com.lumen.coacervation.engine.controls.LumenReorderCallback
+import com.lumen.coacervation.engine.motion.reorder.ReorderDepthMotion
+import com.lumen.coacervation.engine.controls.ReorderMotion
 import com.lumen.coacervation.engine.host.LumenControlShadow
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.model.LumenPalette
@@ -392,6 +394,7 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
     }
     val status = panelText("顺序：${items.joinToString("、")}")
+    val depth = ReorderDepthMotion()
     ItemTouchHelper(LumenReorderCallback(
         canDrag = { true },
         onMove = { from, to ->
@@ -400,7 +403,11 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
             true
         },
         // 拖动中途不提交数据，松手后一次性落库。
-        onDrop = { MicroMotion.swapText(status, "顺序：${items.joinToString("、")}") }
+        onDrop = { MicroMotion.swapText(status, "顺序：${items.joinToString("、")}") },
+        motion = object : ReorderMotion {
+            override fun onLift(view: View, targetScale: Float) = depth.lift(view, targetScale)
+            override fun onDrop(view: View) = depth.drop(view)
+        }
     )).attachToRecyclerView(list)
     content.addView(list, LinearLayout.LayoutParams(-1, -2))
     content.addView(status, cardParams())
@@ -444,7 +451,11 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
             gridAdapter.notifyItemMoved(from, to)
             true
         },
-        onDrop = {}
+        onDrop = {},
+        motion = object : ReorderMotion {
+            override fun onLift(view: View, targetScale: Float) = depth.lift(view, targetScale)
+            override fun onDrop(view: View) = depth.drop(view)
+        }
     )).attachToRecyclerView(gridList)
     content.addView(gridList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     content.addView(TextView(this).apply {

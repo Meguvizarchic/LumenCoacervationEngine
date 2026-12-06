@@ -290,6 +290,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenPagePager(context)` | 页数不限；`selectPage(index, animate = true)`、`selectedPage`、`pagePosition`、`isSettled`、`motionAnchorY`、`switchParts`；回调 `onPageSelected` / `onMotionStarted` / `onUserInteraction` / `onPositionChanged`；`LumenPagePager.frameworkSwitchParts(view)` | §13.6 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()` | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
+| `ReorderDepthMotion`（未发布，`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil` | §12.5、§14.5 |
 | `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
@@ -315,7 +316,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | 声明 | 说明 | 标准 |
 |---|---|---|
 | `LumenControls.switchParts(view): Pair<Drawable?, Drawable?>?` | `SwitchCompat` 的（轨道, 滑块），接到 `LumenPagePager.switchParts` | §13.6 |
-| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1` | §12.5、§14.5 |
+| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?`（未发布）接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画 | §12.5、§14.5 |
 | `LumenReorderCallback.directionsFor(layoutManager)`、`liftScale(longSidePx, density)`、`dropSettleDurationMs(px)` | 自动方向、按尺寸封顶的拾起放大、按距离的落位时长 | §14.5 |
 
 

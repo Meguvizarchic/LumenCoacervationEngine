@@ -1,0 +1,22 @@
+package com.lumen.coacervation.engine.controls
+
+import android.view.View
+
+/**
+ * 拾起/放下时的外观接管。
+ *
+ * 默认（不传）时 [LumenReorderCallback] 自己做"放大 + 降低透明度 + 松手回位"；
+ * 传了就完全交给实现方——例如引擎的 `ReorderDepthMotion` 会把这一对动作扩展成
+ * "升向观察者 / 落回地面并压一下再弹回"的深度动效。
+ *
+ * 实现方要保证：拾起后行的位移（跟手拖动）仍归 `ItemTouchHelper`，这里只碰缩放与透明度。
+ */
+public interface ReorderMotion {
+    /**
+     * 行被拾起。[targetScale] 已按行尺寸封顶（见 `LumenReorderCallback.liftScale`）。
+     */
+    public fun onLift(view: View, targetScale: Float)
+
+    /** 行松手落位。调用后行应回到缩放 1、透明度 1。 */
+    public fun onDrop(view: View)
+}
