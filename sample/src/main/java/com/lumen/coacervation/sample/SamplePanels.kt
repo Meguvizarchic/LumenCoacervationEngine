@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
@@ -20,6 +21,10 @@ import com.lumen.coacervation.engine.host.LumenControlShadow
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.motion.MicroMotion
+import com.lumen.coacervation.engine.motion.pager.LumenInlinePager
+import com.lumen.coacervation.engine.motion.pager.LumenPagePager
+import com.lumen.coacervation.engine.motion.pager.LumenPageScrollView
+import com.lumen.coacervation.engine.controls.LumenControls
 import com.lumen.coacervation.engine.motion.expansion.SectionExpansionController
 import com.lumen.coacervation.engine.morph.LumenMorphTile
 import com.lumen.coacervation.engine.motion.modal.ModalAnchorStyle
@@ -230,6 +235,65 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         addView(scrub, LinearLayout.LayoutParams(-1, -2))
         addView(scrubDescription)
     }, cardParams())
+
+    content.addView(caption("内联分页：点击上方分段或在卡片内左右滑动，只有局部内容翻页，文字从顶部逐层跟随。"))
+    val inlinePager = LumenInlinePager(this).apply {
+        contentDescription = "内联权限分页"
+        switchParts = { LumenControls.switchParts(it) ?: LumenPagePager.frameworkSwitchParts(it) }
+        onPositionChanged = { lumen.notifyPositionChanged() }
+    }
+    val inlineTitles = ArrayList<View>()
+    val segments = LumenSlidingSelection(this, lumen.selectionBackground(palette.surface, 16f),
+        orientation = LinearLayout.HORIZONTAL, notifyPositionChanged = { lumen.notifyPositionChanged() }).apply {
+        tag = ElasticInteractionController.EXCLUDED_TAG
+        background = lumen.cardBackground(palette.surface)
+    }
+    val labels = listOf("按权限", "按插件")
+    val tabTexts = labels.map { label ->
+        TextView(this).apply {
+            text = label
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            foreground = CoverableRippleDrawable.rounded(palette, dp(16).toFloat())
+            segments.addOption(this)
+        }
+    }
+    segments.setOnHighlightListener { index, weight ->
+        tabTexts[index].setTextColor(ColorUtils.blendARGB(palette.textSecondary, palette.primary, weight))
+    }
+    val rows = listOf(
+        listOf("L0 · 被动声明" to "内容规则与主题", "L1 · 内容过滤" to "弹幕与评论", "L2 · 宿主适配" to "Hook 注册与运行状态"),
+        listOf("主题插件" to "已授权：主题与外观", "过滤插件" to "已授权：弹幕与评论", "适配插件" to "已授权：宿主适配")
+    )
+    rows.forEachIndexed { index, entries ->
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+        }
+        val heading = panelTitle(labels[index])
+        inlineTitles += heading
+        page.addView(heading)
+        entries.forEach { (title, summary) ->
+            page.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = lumen.cardBackground(palette.surface)
+                addView(panelTitle(title))
+                addView(panelText(summary))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+        inlinePager.addView(LumenPageScrollView(this, {}, {}).apply {
+            isFillViewport = true
+            onScrollPositionChanged = lumen::notifyScrollPositionChanged
+            addView(page, ViewGroup.LayoutParams(-1, -2))
+        }, FrameLayout.LayoutParams(-1, -1))
+    }
+    inlinePager.headings = inlineTitles
+    segments.onSelect = { inlinePager.selectPage(it) }
+    inlinePager.onPageSelected = { segments.select(it) }
+    content.addView(segments, cardParams())
+    content.addView(inlinePager, LinearLayout.LayoutParams(-1, dp(300)))
 
     // 亮度条式滑块：跟随窗口材质（柔光 / Liquid）；引擎自动排除长按弹性，不需要 EXCLUDED_TAG。
     val sliderDescription = panelText("亮度：60%")

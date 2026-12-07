@@ -237,6 +237,8 @@ public class PageTextChain(
         val boundaryRect = Rect()
         fun walk(view: View, heading: Boolean, boundary: View, between: List<ViewGroup>) {
             if (view.visibility != View.VISIBLE) return
+            // Nested pagers own their text matrices independently of the outer page motion.
+            if (view is LumenPagePager) return
             if (view.tag == ElasticInteractionController.EXCLUDED_TAG) return
             val inHeading = heading || headings.any { it === view }
             // 行内图标与文字一起动，否则分组标题的文字会与它的图标扯开。

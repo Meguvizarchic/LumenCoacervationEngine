@@ -47,12 +47,13 @@ public open class LumenPagePager @JvmOverloads constructor(
     var onUserInteraction: () -> Unit = {}
     /** After actual page translation/visibility changes, so skin sampling origins follow this frame. */
     var onPositionChanged: () -> Unit = {}
-    /**
-     * 当前这段运动的锚点（本 View 坐标系的 y）：横向拖动接手时取按下位置；底栏/键盘/搜索这类导航为 NaN，
-     * 由调用方决定锚在哪里（底栏在底部）。只在运动开始时更新，供链式联动按"离手指远近"排先后。
-     */
+    /** 文字分层的本地 y 锚点：拖动取按下位置，导航取 navigationAnchorY；NaN 由文字链按底部解析。 */
     var motionAnchorY: Float = Float.NaN
         private set
+
+    protected open val navigationAnchorY: Float get() = Float.NaN
+
+    protected open fun onPagePositionChanged() = Unit
 
     /**
      * 开关类控件的（轨道, 滑块）Drawable，边界是该控件自己的坐标。按下落在开关**控件行**上、但不在轨道/滑块
@@ -84,6 +85,7 @@ public open class LumenPagePager @JvmOverloads constructor(
     private var gestureBlocked = true
     private var gestureOwned = false
     private var blockChildStream = false
+    private var resettingRtl = false
     private val pageWidth: Int get() = (width - paddingLeft - paddingRight).coerceAtLeast(0)
     private val rtl: Boolean get() = layoutDirection == LAYOUT_DIRECTION_RTL
     private val isAtRest: Boolean get() = isSettled
@@ -122,7 +124,7 @@ public open class LumenPagePager @JvmOverloads constructor(
 
     fun selectPage(index: Int, animate: Boolean = true) {
         gestureBlocked = true
-        motionAnchorY = Float.NaN
+        motionAnchorY = navigationAnchorY
         settle(
             PageMotionPolicy.selected(index, childCount), motion.velocity(SystemClock.uptimeMillis()), animate,
             navigation = true
@@ -207,7 +209,10 @@ public open class LumenPagePager @JvmOverloads constructor(
                 positionChanged = true
             }
         }
-        if (positionChanged) onPositionChanged()
+        if (positionChanged) {
+            onPagePositionChanged()
+            onPositionChanged()
+        }
     }
 
     private fun updatePageAccessibility() {
@@ -231,7 +236,14 @@ public open class LumenPagePager @JvmOverloads constructor(
 
     override fun onRtlPropertiesChanged(layoutDirection: Int) {
         super.onRtlPropertiesChanged(layoutDirection)
-        if (isLaidOut) resetToSelection()
+        // Reading relative padding in pageWidth can re-enter this callback on Android.
+        if (!isLaidOut || resettingRtl) return
+        resettingRtl = true
+        try {
+            resetToSelection()
+        } finally {
+            resettingRtl = false
+        }
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {

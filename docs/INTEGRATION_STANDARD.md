@@ -677,6 +677,31 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
   - 销毁页面时设置 `scroll.onScrollPositionChanged = null`，再销毁引擎委托。
 - 销毁时调用 `textChain.dispose()`。
 
+#### 13.6.1 页面内联横向切换
+
+顶部「按权限 / 按插件」等分段页使用 `LumenInlinePager(context)`，只把需要切换的内容作为它的直接子 View；顶部分段条、页面标题与底栏放在分页器外，保持固定。
+
+- 与底栏 `LumenPagePager` 共用同一分页曲线、时长、速度续接、手势接管、RTL 和无障碍行为，不另起一套淡入淡出或平移动画。
+- 自动创建、驱动和释放 `PageTextChain`；普通行与图标自动参与，页内标题通过 `inlinePager.headings = listOf(...)` 指定。**不要**再为它创建第二个文字链。
+- 点击分段或键盘/无障碍导航时，文字从内联视口顶部向下分层；横向拖动时仍按手指所在高度扩散。API 27–28 保留页面平移，不启用需要 API 29 的文字绘制矩阵；系统关闭动画时直接落位。
+- `onPositionChanged` 仍留给宿主通知材质采样、悬浮栏和连续进度，不会覆盖内部文字动画。嵌套时外层文字链跳过内联分页器子树，避免两套矩阵互相覆盖；内联区域横滑由内层持有，区域外仍可切外层页。
+- 每页保持独立 View 与滚动位置；给视口明确高度或剩余空间（纵向布局 `height = 0, weight = 1`），长内容各自使用 `LumenPageScrollView`。`wrap_content` 按最高子页测量，不自动插值页高。
+
+```kotlin
+val inlinePager = LumenInlinePager(context)
+inlinePager.addView(permissionPage, FrameLayout.LayoutParams(-1, -1))
+inlinePager.addView(pluginPage, FrameLayout.LayoutParams(-1, -1))
+inlinePager.headings = listOf(permissionHeading, pluginHeading)
+segments.onSelect = { inlinePager.selectPage(it) }
+inlinePager.onPageSelected = { segments.select(it) }
+inlinePager.onPositionChanged = {
+    lumen.notifyPositionChanged()
+    chrome?.onContentMoved()
+}
+```
+
+示例里的 `segments` 是横向 `LumenSlidingSelection`；也可以沿用宿主已有分段控件，点击时调用 `selectPage`、选中回调时同步分段语义即可。无需手工转发文字链或销毁回调，移出窗口后会归还文字矩阵与裁剪，重新挂载可继续使用。
+
 ### 13.7 手风琴
 
 `SectionExpansionController(card, content, chevron, density, notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = false)`。

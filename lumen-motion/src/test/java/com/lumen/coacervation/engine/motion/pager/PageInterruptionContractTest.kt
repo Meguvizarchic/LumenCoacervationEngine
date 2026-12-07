@@ -16,6 +16,32 @@ class SettingsPageInterruptionContractTest {
     private val pager = MotionSource.file("LumenPagePager")
     private val chain = MotionSource.file("PageTextChain")
 
+    @Test fun inlinePagerSharesMotionAndOwnsItsTextChainWithoutTakingHostCallbacks() {
+        val inline = MotionSource.file("LumenInlinePager")
+        assertTrue(inline.contains(": LumenPagePager(context, attrs)"))
+        assertFalse(inline.contains("ValueAnimator"))
+        assertTrue(pager.contains("protected open val navigationAnchorY: Float get() = Float.NaN"))
+        assertTrue(pager.contains("motionAnchorY = navigationAnchorY"))
+        assertTrue(inline.contains("override val navigationAnchorY: Float get() = 0f"))
+        assertTrue(inline.contains("override fun onPagePositionChanged()"))
+        assertFalse(inline.contains("onPositionChanged ="))
+        assertTrue(inline.contains("PageTextChain(this, headings)"))
+        val detach = MotionSource.functions(inline, "onDetachedFromWindow").single()
+        assertTrue(detach.indexOf("textChain?.dispose()") < detach.indexOf("super.onDetachedFromWindow()"))
+        assertTrue(detach.contains("textChain = null"))
+        assertTrue(MotionSource.functions(inline, "onAttachedToWindow").single().contains("resetTextChain()"))
+        assertTrue(MotionSource.functions(inline, "onViewRemoved").single().contains("textChain?.onPositionChanged()"))
+        val collect = MotionSource.functions(chain, "collect").single()
+        assertTrue(collect.contains("if (view is LumenPagePager) return"))
+    }
+
+    @Test fun rtlPaddingResolutionCannotReenterThePageReset() {
+        val rtl = MotionSource.functions(pager, "onRtlPropertiesChanged").single()
+        assertTrue(rtl.contains("if (!isLaidOut || resettingRtl) return"))
+        assertTrue(rtl.indexOf("resettingRtl = true") < rtl.indexOf("resetToSelection()"))
+        assertTrue(rtl.after("finally {").contains("resettingRtl = false"))
+    }
+
     @Test fun downDoesNotFreezeTheRunningAnimation() {
         val begin = pager.after("private fun beginGesture(event: MotionEvent) {").before("private fun protectedChildAt(")
         assertFalse(begin.contains("stopMotion()"))
