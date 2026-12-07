@@ -170,7 +170,16 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
         setPadding(dp(18), 0, dp(18), dp(16))
-        repeat(4) { addView(panelText("折叠内容第 ${it + 1} 行")) }
+        repeat(4) { index ->
+            addView(LinearLayout(this@buildMotionPage).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = lumen.cardBackground(ColorUtils.blendARGB(palette.surface, palette.primary,
+                    .025f * (index + 1)), 12f)
+                addView(panelTitle("第 ${index + 1} 张 · 子条目"))
+                addView(panelText("展开逐张抽出，收起叠回父级下方"))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
     }
     val chevron = TextView(this).apply {
         text = "⌄"

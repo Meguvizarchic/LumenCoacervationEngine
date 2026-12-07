@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.interaction.ElasticDepthPose
 import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
 import com.lumen.coacervation.engine.interaction.ElasticTransform
 import com.lumen.coacervation.engine.interaction.ReturnRecoilState
@@ -419,6 +420,135 @@ class ReturnRecoilPolicyTest {
             -10f, leftShift(original, sideways, 60f), .001f)
     }
 
+    @Test fun depthProjectsIsotropicallyAroundTopCenterWithoutChangingTheRecoilPose() {
+        val raw = ElasticTransform(13f, -7f, .91f, 1.08f)
+        val depth = ElasticDepthPose(raw)
+        val width = 240f
+        for (pivotX in listOf(0f, 37f, 120f, 300f)) for (pivotY in listOf(0f, 53f, 180f)) {
+            var previousScale = Float.POSITIVE_INFINITY
+            repeat(8) { index ->
+                val factor = Math.pow(.92, index.toDouble()).toFloat()
+                depth.project(width, pivotX, pivotY, factor)
+                assertEquals(factor, depth.writtenScaleX / raw.scaleX, .00001f)
+                assertEquals(factor, depth.writtenScaleY / raw.scaleY, .00001f)
+                assertTrue(depth.writtenScaleX <= previousScale)
+                previousScale = depth.writtenScaleX
+                // The projected top and horizontal center stay at their original screen positions.
+                assertEquals(raw.translationY + pivotY * (1f - raw.scaleY),
+                    depth.writtenY + pivotY * (1f - depth.writtenScaleY), .0001f)
+                assertEquals(raw.translationX + pivotX + (width / 2f - pivotX) * raw.scaleX,
+                    depth.writtenX + pivotX + (width / 2f - pivotX) * depth.writtenScaleX, .0001f)
+                assertEquals(raw.translationX, depth.rawX, 0f)
+                assertEquals(raw.translationY, depth.rawY, 0f)
+                assertEquals(raw.scaleX, depth.rawScaleX, 0f)
+                assertEquals(raw.scaleY, depth.rawScaleY, 0f)
+            }
+        }
+    }
+
+    @Test fun depthUpdatesAndRemovalUseTheCurrentRawPoseNotTheInitialRestPose() {
+        val depth = ElasticDepthPose(ElasticTransform(0f, 0f, 1f, 1f))
+        depth.project(200f, 40f, 70f, .75f)
+        depth.record(12f, 38f, .9f, 1.04f) // includes the currently registered layered Y
+        depth.project(200f, 40f, 70f)
+        assertEquals(.675f, depth.writtenScaleX, .0001f)
+        assertEquals(.78f, depth.writtenScaleY, .0001f)
+        assertEquals(25.5f, depth.writtenX, .0001f)
+        assertEquals(19.8f, depth.writtenY, .0001f)
+        repeat(30) { depth.project(200f, 40f, 70f, .75f) }
+        assertEquals("Repeated depth writes must not accumulate scale", .675f, depth.writtenScaleX, .0001f)
+        depth.project(260f, 130f, 100f, 1f)
+        assertEquals(12f, depth.writtenX, 0f)
+        assertEquals(38f, depth.writtenY, 0f)
+        assertEquals(.9f, depth.writtenScaleX, 0f)
+        assertEquals(1.04f, depth.writtenScaleY, 0f)
+    }
+
+    @Test fun depthOwnershipUsesTheLastWrittenSnapshotAndTracksEachTakenProperty() {
+        val depth = ElasticDepthPose(ElasticTransform(8f, 9f, .9f, 1.1f))
+        depth.project(200f, 20f, 60f, .8f)
+        val x = depth.writtenX
+        val y = depth.writtenY
+        val sx = depth.writtenScaleX
+        val sy = depth.writtenScaleY
+        // A pending geometry/raw update cannot rewrite ownership history before the View write.
+        depth.record(10f, 20f, .95f, 1.05f)
+        assertEquals(ElasticDepthPose.ALL, depth.ownedProperties(x, y, sx, sy))
+        assertEquals(ElasticDepthPose.ALL xor ElasticDepthPose.X, depth.ownedProperties(x + 1f, y, sx, sy))
+        assertEquals(ElasticDepthPose.ALL xor ElasticDepthPose.Y, depth.ownedProperties(x, y + 1f, sx, sy))
+        assertEquals(ElasticDepthPose.ALL xor ElasticDepthPose.SCALE_X,
+            depth.ownedProperties(x, y, depth.rawScaleX, sy))
+        assertEquals(ElasticDepthPose.ALL xor ElasticDepthPose.SCALE_Y,
+            depth.ownedProperties(x, y, sx, depth.rawScaleY))
+        depth.project(320f, 90f, 150f)
+        assertEquals(0, depth.ownedProperties(x, y, sx, sy))
+        assertEquals(ElasticDepthPose.ALL, depth.ownedProperties(
+            depth.writtenX, depth.writtenY, depth.writtenScaleX, depth.writtenScaleY))
+    }
+
+    @Test fun invalidDepthCannotExpandInvertOrPoisonTheView() {
+        val depth = ElasticDepthPose(ElasticTransform(3f, 4f, .9f, 1.1f))
+        for (factor in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, 2f)) {
+            depth.project(200f, 40f, 70f, factor)
+            assertEquals(1f, depth.factor, 0f)
+            assertEquals(depth.rawX, depth.writtenX, 0f)
+            assertEquals(depth.rawY, depth.writtenY, 0f)
+            assertEquals(depth.rawScaleX, depth.writtenScaleX, 0f)
+            assertEquals(depth.rawScaleY, depth.writtenScaleY, 0f)
+        }
+    }
+
+    @Test fun depthWiringPreservesRawHandoffsAndYieldsWithoutCallbacksOrStrongViewKeys() {
+        val source = MotionSource.code(MotionSource.file("ElasticReturnRecoil"))
+        val transforms = source.after("internal object ElasticViewTransforms").before("internal class ElasticViewTransformLeases")
+        val leases = source.after("internal class ElasticViewTransformLeases").before("internal class ElasticDepthPose")
+        val layer = source.after("internal class ElasticDepthLayer").before("internal class ElasticReturnRecoil")
+        val driver = source.after("internal class ElasticReturnRecoil private constructor")
+        assertTrue(transforms.contains("WeakHashMap<View, ElasticDepthLayer>()"))
+        assertFalse(layer.contains("val view: View"))
+        for (forbidden in listOf("postFrameCallback", "OnPreDrawListener", "ValueAnimator", "Matrix(", "FloatArray(", "IntArray(")) {
+            assertFalse(forbidden, transforms.contains(forbidden) || layer.contains(forbidden))
+        }
+        assertTrue(driver.contains("leases.acquire(view, owner, ElasticViewTransforms.capture(view))"))
+        val acquire = MotionSource.functions(leases, "acquire").single()
+        assertTrue(acquire.contains("raw.translationX - it.layeredX, raw.translationY - it.layeredY"))
+        val takeover = acquire.after("if (owner.returnRecoil) observed else {").before("return entries.acquire")
+        assertTrue(takeover.indexOf("yieldDepth(view)") < takeover.indexOf("capture(view)"))
+        assertTrue(takeover.contains("yieldDepth(view)") && takeover.contains("capture(view)"))
+        val setFactor = MotionSource.functions(layer, "setFactor").single()
+        assertTrue(setFactor.contains("ownsDepth(view, this)") && setFactor.contains("prepare(view) !== this"))
+        val withdraw = MotionSource.functions(layer, "withdraw").single()
+        assertTrue(withdraw.contains("if (!active) return") && withdraw.contains("active = false"))
+        assertFalse(layer.after("fun setFactor").contains("active = true"))
+        assertTrue(withdraw.contains("owner.depthTakenProperties or (owned xor ElasticDepthPose.ALL)"))
+        assertTrue(withdraw.contains("ElasticViewTransforms.noteDepthTakeover(view, owned xor ElasticDepthPose.ALL)"))
+        for (writer in listOf("TextPresser", "Follower")) {
+            val body = driver.after("private inner class $writer(").before(if (writer == "TextPresser") "private inner class Follower(" else "companion object")
+            assertTrue(body.contains("ElasticViewTransforms.trackDepthOwnership(view)"))
+            assertTrue(body.contains("ElasticViewTransforms.untrackDepthOwnership(view, ownership)"))
+            assertTrue(body.contains(", ownership)"))
+        }
+        assertFalse("Auxiliary writers must not hold the View strongly", transforms.contains("WeakReference(view)"))
+        for ((property, bit) in listOf("translationX" to "X", "translationY" to "Y", "scaleX" to "SCALE_X", "scaleY" to "SCALE_Y")) {
+            assertTrue(withdraw.contains("if (owned and ElasticDepthPose.$bit != 0) view.$property = pose.raw"))
+        }
+        val restore = MotionSource.functions(transforms, "restore").single()
+        assertTrue(restore.contains("leases.owner(view)?.depthTakenProperties"))
+        for (property in listOf("X", "Y", "ScaleX", "ScaleY")) assertTrue(restore.contains("if (owns$property)"))
+        val releaseDepth = MotionSource.functions(transforms, "releaseDepth").single()
+        assertTrue(releaseDepth.contains("if (!ownsDepth(view, layer)) return"))
+        assertTrue(releaseDepth.contains("layer.withdraw(view)") && releaseDepth.contains("depths.remove(view)"))
+        assertFalse("Depth release removes projection only, not recoil", releaseDepth.contains("cancel"))
+        val stop = MotionSource.functions(driver, "stop").single()
+        assertTrue(stop.contains("ElasticViewTransforms.restore(view, lease.writtenX + lease.layeredX"))
+        assertTrue(stop.contains("lease.original.translationX + lease.layeredX, lease.original.translationY + lease.layeredY"))
+        assertFalse(stop.contains("yieldDepth") || stop.contains("releaseDepth"))
+        assertTrue(stop.indexOf("leases.release(view, lease)") < stop.indexOf("onPositionChanged(view)"))
+        val start = MotionSource.functions(driver, "start").single { it.startsWith("fun start()") }
+        assertTrue(start.contains("!alive(view) || !translationHolds(view)"))
+        assertTrue(start.indexOf("!alive(view)") < start.indexOf("rebase(view)"))
+    }
+
     @Test fun recoilTuningIsGovernedByOneConfigAtEveryEntry() {
         val driver = MotionSource.file("ElasticReturnRecoil")
         val config = MotionSource.file("LumenRecoilConfig")
@@ -466,12 +596,12 @@ class ReturnRecoilPolicyTest {
         assertTrue("位移只叠加登记过的分层通道，姿态叠在它上面",
             driver.contains("val externalX = lease.layeredX") &&
                 driver.contains("val externalY = lease.layeredY") &&
-                driver.contains("view.translationY = pose.translationY + externalY") &&
-                MotionSource.file("SectionExpansionController").contains("lease.recordLayeredY(view.translationY)"))
+                driver.contains("ElasticViewTransforms.write(view, pose.translationX + externalX, pose.translationY + externalY,") &&
+                MotionSource.file("SectionExpansionController").contains("lease.recordLayeredY("))
         assertTrue("绝对平移动画一写进来就让位，只归还仍持有的缩放",
             driver.contains("private fun translationHolds") &&
                 driver.contains("if (!translationHolds(view))") &&
-                driver.contains("if (translationHolds(view))") &&
+                driver.contains("ElasticViewTransforms.restore(view, lease.writtenX + lease.layeredX, lease.writtenY + lease.layeredY,") &&
                 MotionSource.file("ElasticMotionPolicy").contains("internal fun recordLayeredY("))
         assertTrue("重排不算退出理由：几何变了先把姿态换算到新几何再续跑（并行、可打断）",
             driver.contains("if (!geometryHolds(view)) rebase(view)") &&
@@ -486,11 +616,11 @@ class ReturnRecoilPolicyTest {
     }
 
     @Test fun sourceSqueezeStartsBeforeWindowTeardownAndLeavesIndependentAnimatorsAlone() {
-        val driver = MotionSource.file("ElasticReturnRecoil")
+        val driver = MotionSource.file("ElasticReturnRecoil").after("internal class ElasticReturnRecoil private constructor")
         for (forbidden in listOf("view.animate()", "view.alpha =", "setOnTouchListener", "setOnClickListener")) {
             assertFalse(forbidden, driver.contains(forbidden))
         }
-        assertTrue(driver.contains("view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY"))
+        assertTrue(driver.contains("ElasticViewTransforms.scalesMatch(view, lease.writtenScaleX, lease.writtenScaleY)"))
         assertTrue(driver.contains("ReturnRecoilPolicy.plan(landing, width, height, density, room, spring, driftSpring,") &&
             driver.contains("LumenRecoilConfig.strength"))
         assertTrue(driver.contains("ReturnRecoilPolicy.withinBudget(planned,"))

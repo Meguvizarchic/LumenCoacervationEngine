@@ -160,3 +160,39 @@ public object ExpansionMotionPolicy {
         stackPeekPx: Float
     ): Float = rowTopPx * spatial + index * stackPeekPx * (1f - spatial)
 }
+
+internal object AccordionStackPolicy {
+    const val SETTLE_DP = 12f
+    const val LIFT_DP = 6f
+
+    fun cardTop(naturalTop: Float, height: Float, revealed: Float, settle: Float): Float {
+        val remaining = naturalTop + height - revealed
+        val window = minOf(settle, height * .25f)
+        if (remaining <= 0f) return naturalTop
+        if (window <= 0f || remaining >= window) return naturalTop - remaining
+        val t = remaining / window
+        return naturalTop - window * t * t * (2f - t)
+    }
+
+    fun scale(naturalTop: Float, height: Float, revealed: Float, index: Int, count: Int): Float {
+        if (height <= 0f) return 1f
+        val p = ((revealed - naturalTop) / height).coerceIn(0f, 1f)
+        val rank = index.toFloat() / (count - 1).coerceAtLeast(1)
+        val settled = p * p * (3f - 2f * p)
+        return 1f - (.035f + .085f * rank) * (1f - settled)
+    }
+
+    fun opacity(naturalTop: Float, height: Float, revealed: Float, index: Int, count: Int): Float {
+        if (height <= 0f) return 1f
+        val p = ((revealed - naturalTop) / height).coerceIn(0f, 1f)
+        val rank = index.toFloat() / (count - 1).coerceAtLeast(1)
+        val settled = p * p * (3f - 2f * p)
+        return 1f - (.06f + .14f * rank) * (1f - settled)
+    }
+
+    fun lift(progress: Float, index: Int, count: Int, maximum: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        val rank = index.toFloat() / (count - 1).coerceAtLeast(1)
+        return maximum * (1f - .65f * rank) * 4f * p * (1f - p)
+    }
+}

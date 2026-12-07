@@ -21,6 +21,30 @@ class SectionExpansionWiringTest {
         MotionSource.file(relative.substringAfterLast('/').removeSuffix(".kt"))
 
 
+    @Test fun deckDepthProjectsRecoilAndPreservesHostProperties() {
+        val controller = source("SectionExpansionController.kt")
+        val offsets = controller.after("private class MotionOffsets").before("private class ScrollFollow")
+        assertTrue(offsets.contains("view.translationZ = writtenZ"))
+        assertTrue(offsets.contains("view.clipBounds = clip"))
+        assertTrue(offsets.contains("view.getClipBounds(observedClip)"))
+        assertTrue(offsets.contains("if (!clipTaken && !ownsClip(view)) clipTaken = true"))
+        assertTrue(offsets.contains("view.translationZ == writtenZ"))
+        assertTrue(!offsets.contains("view.scaleX =") && !offsets.contains("view.scaleY ="))
+        assertTrue(offsets.contains("ElasticViewTransforms.write(view,"))
+        assertTrue(offsets.contains("depth?.setFactor(view, factor)"))
+        assertTrue(offsets.contains("depth?.release(view)"))
+        assertTrue(offsets.contains("originalAlpha * opacity") && offsets.contains("alphaTaken = true"))
+        assertTrue(controller.contains("offsets.depth(row, factor)"))
+        assertTrue(controller.contains("ElasticViewTransforms.depthScale(row)"))
+        assertTrue(!controller.contains("card.clipBounds = null"))
+        assertTrue(controller.contains("frame?.visibleHeight(row)"))
+        assertTrue(controller.contains("height -= controller.shrinkThrough(controller.ownShrink, levels)"))
+        assertTrue(controller.contains("controller.rowLevels.count { it.chainIndex <= index }"))
+        assertTrue(controller.contains("AnimatorDurationScale.current(card.context)"))
+        assertTrue(offsets.contains("recordLayered(view, y)"))
+        assertTrue(offsets.contains("state.deck?.restore(view)"))
+    }
+
     @Test fun controllerNotifiesTheRendererOnEveryFrame() {
         val controller = source("ui/activity/SectionExpansionController.kt")
         val frameBody = controller.after("override fun onPreDraw(): Boolean")
@@ -56,11 +80,13 @@ class SectionExpansionWiringTest {
         assertTrue("卡片下边缘必须由逐帧圆角 outline 驱动（矩形 clipBounds 会切成直边截断）",
             controller.contains("clipToOutline") && controller.contains("invalidateOutline"))
         assertTrue("兄弟控件必须走 translationY 滑行（而非逐帧 relayout）",
-            controller.contains("offsets.follow(sibling.view, -controller.shrinkThrough(controller.ownShrink, sibling.rowLevels))") && controller.contains("view.translationY = state.originalY"))
-        assertTrue("文字行必须由揭示沿级联显影",
-            controller.contains("ExpansionMotionPolicy.rowReveal"))
-        assertTrue("文字行必须随进度折叠位移（原地淡出不算跟动）",
-            controller.contains("NestedExpansionPolicy.rowTop"))
+            controller.contains("offsets.follow(sibling.view, -controller.shrinkThrough(controller.ownShrink, sibling.rowLevels))") && controller.contains("val y = state.originalY"))
+        assertTrue("整张子牌必须从父级下方抽出，不能只以压扁或淡入替代位移",
+            controller.contains("AccordionStackPolicy.cardTop") &&
+                !controller.contains("offsets.fade(") && !controller.contains("offsets.add(content,"))
+        assertTrue("透明牌面也必须遮住后牌，不能让后层文字透出",
+            controller.contains("offsets.deck(row, (frontBottom - visualTop) / scale") &&
+                controller.contains("frontBottom = maxOf(frontBottom, visualTop + height * scale)"))
         assertTrue("箭头转角必须由同一进度驱动",
             controller.contains("chevron.rotation"))
     }

@@ -61,6 +61,8 @@ class ElasticCaptureGateTest {
         val capture = "recoilHandoff = previousOwner?.returnRecoil == true"
         assertTrue(begin.contains(capture))
         assertTrue(begin.indexOf(capture) < begin.indexOf("previousOwner?.relinquish?.invoke()"))
+        assertTrue(begin.indexOf("ElasticViewTransforms.yieldDepth(group)") < begin.indexOf("val observed = ElasticViewTransforms.capture(group)"))
+        assertTrue(begin.contains("val observed = ElasticViewTransforms.capture(group)"))
         val handoff = begin.after("if (recoilHandoff) {").before("} else {")
         assertTrue(handoff.contains("pressAxis.reset()"))
         assertTrue(handoff.contains("recoilPose = observed"))

@@ -16,6 +16,7 @@ import com.lumen.coacervation.engine.motion.ReturnRecoilPlan
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import com.lumen.coacervation.engine.motion.ReturnRecoilPose
 import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 
 internal class ReturnRecoilState {
     val left = ElasticSpringAxis()
@@ -85,10 +86,266 @@ internal class ElasticViewTransformOwner(
 ) {
     /** Survives a restart so a second landing continues the same pose and velocity. */
     val state = ReturnRecoilState()
+    /** Per-owner takeover history survives depth.release, but never transfers to the next owner. */
+    var depthTakenProperties = 0
 }
 
+internal class ElasticDepthOwnership {
+    var taken = 0
+}
+
+/** Lease coordinates are always raw; depth is applied only at the final View write. */
 internal object ElasticViewTransforms {
-    val leases = ElasticTransformLeases<View, ElasticViewTransformOwner>()
+    val leases = ElasticViewTransformLeases()
+    // Neither the layer nor its pose retains the weak key (including through callbacks).
+    private val depths = WeakHashMap<View, ElasticDepthLayer>()
+    private val depthObservers = WeakHashMap<View, MutableList<WeakReference<ElasticDepthOwnership>>>()
+
+    fun trackDepthOwnership(view: View): ElasticDepthOwnership = ElasticDepthOwnership().also {
+        depthObservers.getOrPut(view) { ArrayList() }.add(WeakReference(it))
+    }
+
+    fun untrackDepthOwnership(view: View, ownership: ElasticDepthOwnership) {
+        val observers = depthObservers[view] ?: return
+        observers.removeAll { it.get() == null || it.get() === ownership }
+        if (observers.isEmpty()) depthObservers.remove(view)
+    }
+
+    fun noteDepthTakeover(view: View, taken: Int) {
+        if (taken == 0) return
+        val observers = depthObservers[view] ?: return
+        for (index in observers.lastIndex downTo 0) {
+            val observer = observers[index].get()
+            if (observer == null) observers.removeAt(index)
+            else observer.taken = observer.taken or taken
+        }
+        if (observers.isEmpty()) depthObservers.remove(view)
+    }
+
+    fun acquireDepth(view: View): ElasticDepthLayer = depths[view]
+        ?: ElasticDepthLayer(capture(view)).also { depths[view] = it }
+
+    internal fun ownsDepth(view: View, layer: ElasticDepthLayer): Boolean = depths[view] === layer
+
+    internal fun releaseDepth(view: View, layer: ElasticDepthLayer) {
+        if (!ownsDepth(view, layer)) return
+        layer.withdraw(view)
+        depths.remove(view)
+    }
+
+    internal fun yieldDepth(view: View) {
+        depths[view]?.withdraw(view)
+    }
+
+    /** A yielded layer stays registered as a tombstone until release; it never revives. */
+    internal fun prepare(view: View): ElasticDepthLayer? {
+        val layer = depths[view] ?: return null
+        if (!layer.active) return null
+        if (leases.owner(view)?.returnRecoil == false || !layer.matches(view)) {
+            layer.withdraw(view)
+            return null
+        }
+        return layer
+    }
+
+    fun baseX(view: View): Float = prepare(view)?.pose?.rawX ?: view.translationX
+    fun baseY(view: View): Float = prepare(view)?.pose?.rawY ?: view.translationY
+    fun baseScaleX(view: View): Float = prepare(view)?.pose?.rawScaleX ?: view.scaleX
+    fun baseScaleY(view: View): Float = prepare(view)?.pose?.rawScaleY ?: view.scaleY
+    fun depthScale(view: View): Float = prepare(view)?.pose?.factor ?: 1f
+
+    /** Only startup/handoffs allocate a snapshot. Frame writes keep scalar state instead. */
+    fun capture(view: View): ElasticTransform {
+        val pose = prepare(view)?.pose
+        return ElasticTransform(pose?.rawX ?: view.translationX, pose?.rawY ?: view.translationY,
+            pose?.rawScaleX ?: view.scaleX, pose?.rawScaleY ?: view.scaleY)
+    }
+
+    fun write(view: View, x: Float, y: Float, scaleX: Float, scaleY: Float) {
+        val layer = prepare(view)
+        if (layer != null) {
+            layer.pose.record(x, y, scaleX, scaleY)
+            layer.project(view)
+        } else {
+            view.translationX = x
+            view.translationY = y
+            view.scaleX = scaleX
+            view.scaleY = scaleY
+        }
+    }
+
+    internal fun scalesMatch(view: View, scaleX: Float, scaleY: Float, ownership: ElasticDepthOwnership? = null): Boolean {
+        val pose = prepare(view)?.pose
+        val taken = (leases.owner(view)?.depthTakenProperties ?: 0) or (ownership?.taken ?: 0)
+        return taken and (ElasticDepthPose.SCALE_X or ElasticDepthPose.SCALE_Y) == 0 &&
+            (pose?.rawScaleX ?: view.scaleX) == scaleX && (pose?.rawScaleY ?: view.scaleY) == scaleY
+    }
+
+    internal fun translationsMatch(view: View, x: Float, y: Float, ownership: ElasticDepthOwnership? = null): Boolean {
+        val pose = prepare(view)?.pose
+        val taken = (leases.owner(view)?.depthTakenProperties ?: 0) or (ownership?.taken ?: 0)
+        return taken and (ElasticDepthPose.X or ElasticDepthPose.Y) == 0 &&
+            translationMatches(pose?.rawX ?: view.translationX, x) &&
+            translationMatches(pose?.rawY ?: view.translationY, y)
+    }
+
+    /** Restore each raw property independently; another writer may have taken just one axis. */
+    internal fun restore(view: View, writtenX: Float, writtenY: Float,
+                         writtenScaleX: Float, writtenScaleY: Float,
+                         x: Float, y: Float, scaleX: Float, scaleY: Float, ownership: ElasticDepthOwnership? = null) {
+        val layer = prepare(view)
+        val pose = layer?.pose
+        val rawX = pose?.rawX ?: view.translationX
+        val rawY = pose?.rawY ?: view.translationY
+        val rawScaleX = pose?.rawScaleX ?: view.scaleX
+        val rawScaleY = pose?.rawScaleY ?: view.scaleY
+        val taken = (leases.owner(view)?.depthTakenProperties ?: 0) or (ownership?.taken ?: 0)
+        val ownsX = taken and ElasticDepthPose.X == 0 && translationMatches(rawX, writtenX)
+        val ownsY = taken and ElasticDepthPose.Y == 0 && translationMatches(rawY, writtenY)
+        val ownsScaleX = taken and ElasticDepthPose.SCALE_X == 0 && rawScaleX == writtenScaleX
+        val ownsScaleY = taken and ElasticDepthPose.SCALE_Y == 0 && rawScaleY == writtenScaleY
+        if (layer != null) {
+            // All projected properties still belong to depth, even when their raw owner changed.
+            write(view, if (ownsX) x else rawX, if (ownsY) y else rawY,
+                if (ownsScaleX) scaleX else rawScaleX, if (ownsScaleY) scaleY else rawScaleY)
+        } else {
+            if (ownsX) view.translationX = x
+            if (ownsY) view.translationY = y
+            if (ownsScaleX) view.scaleX = scaleX
+            if (ownsScaleY) view.scaleY = scaleY
+        }
+    }
+
+    private fun translationMatches(actual: Float, expected: Float): Boolean =
+        kotlin.math.abs(actual - expected) <= .01f
+}
+
+/** Keeps legacy, non-recoil writers from acquiring a permanently shrunken baseline. */
+internal class ElasticViewTransformLeases {
+    private val entries = ElasticTransformLeases<View, ElasticViewTransformOwner>()
+
+    fun owner(view: View): ElasticViewTransformOwner? = entries.owner(view)
+    fun current(view: View): ElasticTransformLeases.Lease<ElasticViewTransformOwner>? = entries.current(view)
+    fun owns(view: View, lease: ElasticTransformLeases.Lease<ElasticViewTransformOwner>): Boolean =
+        entries.owns(view, lease)
+    fun release(view: View, lease: ElasticTransformLeases.Lease<ElasticViewTransformOwner>): Boolean =
+        entries.release(view, lease)
+
+    fun acquire(view: View, owner: ElasticViewTransformOwner, observed: ElasticTransform):
+        ElasticTransformLeases.Lease<ElasticViewTransformOwner> {
+        val raw = if (owner.returnRecoil) observed else {
+            // This entry precedes the long-press writer's first record/write, even without recoil.
+            ElasticViewTransforms.yieldDepth(view)
+            ElasticViewTransforms.capture(view)
+        }
+        return entries.acquire(view, owner, raw).also {
+            if (owner.returnRecoil) {
+                // capture includes layered translation; acquire already copied that same layer.
+                it.record(raw.translationX - it.layeredX, raw.translationY - it.layeredY,
+                    raw.scaleX, raw.scaleY)
+            } else {
+                it.layeredX = 0f
+                it.layeredY = 0f
+            }
+        }
+    }
+}
+
+/** Allocation-free projection state, independently testable without an Android View. */
+internal class ElasticDepthPose(original: ElasticTransform) {
+    var rawX = original.translationX
+        private set
+    var rawY = original.translationY
+        private set
+    var rawScaleX = original.scaleX
+        private set
+    var rawScaleY = original.scaleY
+        private set
+    var writtenX = rawX
+        private set
+    var writtenY = rawY
+        private set
+    var writtenScaleX = rawScaleX
+        private set
+    var writtenScaleY = rawScaleY
+        private set
+    var factor = 1f
+        private set
+
+    fun record(x: Float, y: Float, scaleX: Float, scaleY: Float) {
+        rawX = x
+        rawY = y
+        rawScaleX = scaleX
+        rawScaleY = scaleY
+    }
+
+    fun project(width: Float, pivotX: Float, pivotY: Float, factor: Float = this.factor) {
+        this.factor = if (factor.isFinite() && factor > 0f) factor.coerceAtMost(1f) else 1f
+        writtenScaleX = rawScaleX * this.factor
+        writtenScaleY = rawScaleY * this.factor
+        writtenX = rawX + rawScaleX * (1f - this.factor) * (width / 2f - pivotX)
+        writtenY = rawY - rawScaleY * (1f - this.factor) * pivotY
+    }
+
+    // Never reproject against new geometry to decide who wrote the *previous* frame.
+    fun ownedProperties(x: Float, y: Float, scaleX: Float, scaleY: Float): Int =
+        (if (x == writtenX) X else 0) or (if (y == writtenY) Y else 0) or
+            (if (scaleX == writtenScaleX) SCALE_X else 0) or (if (scaleY == writtenScaleY) SCALE_Y else 0)
+
+    companion object {
+        const val X = 1
+        const val Y = 2
+        const val SCALE_X = 4
+        const val SCALE_Y = 8
+        const val ALL = X or Y or SCALE_X or SCALE_Y
+    }
+}
+
+/** No frame callback, listener, View reference, or independent animation clock. */
+internal class ElasticDepthLayer(original: ElasticTransform) {
+    internal val pose = ElasticDepthPose(original)
+    internal var active = true
+        private set
+
+    fun setFactor(view: View, factor: Float) {
+        if (!ElasticViewTransforms.ownsDepth(view, this) || ElasticViewTransforms.prepare(view) !== this) return
+        pose.project(view.width.toFloat(), view.pivotX, view.pivotY, factor)
+        writeProjected(view)
+    }
+
+    fun release(view: View) = ElasticViewTransforms.releaseDepth(view, this)
+
+    internal fun matches(view: View): Boolean =
+        pose.ownedProperties(view.translationX, view.translationY, view.scaleX, view.scaleY) == ElasticDepthPose.ALL
+
+    internal fun project(view: View) {
+        pose.project(view.width.toFloat(), view.pivotX, view.pivotY)
+        writeProjected(view)
+    }
+
+    private fun writeProjected(view: View) {
+        view.translationX = pose.writtenX
+        view.translationY = pose.writtenY
+        view.scaleX = pose.writtenScaleX
+        view.scaleY = pose.writtenScaleY
+    }
+
+    internal fun withdraw(view: View) {
+        if (!active) return
+        active = false
+        val owned = pose.ownedProperties(view.translationX, view.translationY, view.scaleX, view.scaleY)
+        ElasticViewTransforms.noteDepthTakeover(view, owned xor ElasticDepthPose.ALL)
+        val owner = ElasticViewTransforms.leases.owner(view)
+        if (owner?.returnRecoil == true) {
+            owner.depthTakenProperties = owner.depthTakenProperties or (owned xor ElasticDepthPose.ALL)
+        }
+        // Remove only our projection, not the current recoil or externally replaced properties.
+        // Remember taken axes even if an external value happens to equal the former raw value.
+        if (owned and ElasticDepthPose.X != 0) view.translationX = pose.rawX
+        if (owned and ElasticDepthPose.Y != 0) view.translationY = pose.rawY
+        if (owned and ElasticDepthPose.SCALE_X != 0) view.scaleX = pose.rawScaleX
+        if (owned and ElasticDepthPose.SCALE_Y != 0) view.scaleY = pose.rawScaleY
+    }
 }
 
 internal class ElasticReturnRecoil private constructor(
@@ -103,8 +360,7 @@ internal class ElasticReturnRecoil private constructor(
     private val choreographer = Choreographer.getInstance()
     private val owner = ElasticViewTransformOwner(
         relinquish = { stop(restore = false, release = false) }, cancel = { stop() }, returnRecoil = true)
-    private val lease = ElasticViewTransforms.leases.acquire(view, owner,
-        ElasticTransform(view.translationX, view.translationY, view.scaleX, view.scaleY))
+    private val lease = ElasticViewTransforms.leases.acquire(view, owner, ElasticViewTransforms.capture(view))
     private val state = owner.state.also { if (previous != null) it.copyFrom(previous) }
     /** 接手时已经带着的姿态（上一段落地的余势、预拉的残余）。 */
     private val base = ReturnRecoilState().also { it.copyFrom(state) }
@@ -294,6 +550,7 @@ internal class ElasticReturnRecoil private constructor(
         stop()
     }
 
+    // Portable recoil state stays in raw local geometry; depth is not elastic energy.
     override fun pose(): RecoilPose = RecoilPose(
         squeezeLeft = state.left.value / width,
         squeezeTop = state.top.value / height,
@@ -317,7 +574,7 @@ internal class ElasticReturnRecoil private constructor(
         fun add(view: View, depth: Int) {
             if (textPressers.size >= 4) return
             if (view is TextView && view !== reference.get() && view.isAttachedToWindow &&
-                view.width > 0 && view.height > 0 && view.scaleX == 1f && view.scaleY == 1f) {
+                view.width > 0 && view.height > 0 && ElasticViewTransforms.scalesMatch(view, 1f, 1f)) {
                 textPressers.add(TextPresser(view))
                 return
             }
@@ -388,13 +645,13 @@ internal class ElasticReturnRecoil private constructor(
         view.isAttachedToWindow && view.isShown &&
             view.parent === parent.get() &&
             ElasticViewTransforms.leases.owns(view, lease) &&
-            view.scaleX == lease.writtenScaleX && view.scaleY == lease.writtenScaleY &&
+            ElasticViewTransforms.scalesMatch(view, lease.writtenScaleX, lease.writtenScaleY) &&
             ValueAnimator.areAnimatorsEnabled() && AnimatorDurationScale.current(view.context) > 0f
 
     /** 平移是否仍是"我们的姿态 + 登记过的分层位移"；绝对平移动画会让它不成立。 */
     private fun translationHolds(view: View): Boolean =
-        kotlin.math.abs(view.translationX - (lease.writtenX + lease.layeredX)) <= TRANSLATION_EPSILON &&
-            kotlin.math.abs(view.translationY - (lease.writtenY + lease.layeredY)) <= TRANSLATION_EPSILON
+        ElasticViewTransforms.translationsMatch(view,
+            lease.writtenX + lease.layeredX, lease.writtenY + lease.layeredY)
 
     /** 身份之外的几何是否还是驱动创建时那一份。 */
     private fun geometryHolds(view: View): Boolean =
@@ -480,10 +737,12 @@ internal class ElasticReturnRecoil private constructor(
 
     private fun start() {
         val view = reference.get() ?: return
-        if (!translationHolds(view)) {
+        if (!alive(view) || !translationHolds(view)) {
             stop()
             return
         }
+        if (!geometryHolds(view)) rebase(view)
+        if (stopped) return
         val frame = 1f / (view.display?.refreshRate?.takeIf { it > 30f } ?: 60f) /
             (AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale).coerceAtLeast(.01f)
         if (!step(frame)) {
@@ -541,10 +800,8 @@ internal class ElasticReturnRecoil private constructor(
         val externalX = lease.layeredX
         val externalY = lease.layeredY
         lease.record(pose.translationX, pose.translationY, pose.scaleX, pose.scaleY)
-        view.translationX = pose.translationX + externalX
-        view.translationY = pose.translationY + externalY
-        view.scaleX = pose.scaleX
-        view.scaleY = pose.scaleY
+        ElasticViewTransforms.write(view, pose.translationX + externalX, pose.translationY + externalY,
+            pose.scaleX, pose.scaleY)
         onPositionChanged(view)
         var index = 0
         while (index < followers.size) {
@@ -571,16 +828,15 @@ internal class ElasticReturnRecoil private constructor(
         view.removeOnAttachStateChangeListener(this)
         if (!ElasticViewTransforms.leases.owns(view, lease)) return
         if (restore) {
-            // 只撤掉仍由我们写着的姿态；被外部动画接走的平移原样保留，交接处不跳。
-            if (translationHolds(view)) {
-                view.translationX -= lease.writtenX - lease.original.translationX
-                view.translationY -= lease.writtenY - lease.original.translationY
-            }
-            if (view.scaleX == lease.writtenScaleX) view.scaleX = lease.original.scaleX
-            if (view.scaleY == lease.writtenScaleY) view.scaleY = lease.original.scaleY
-            onPositionChanged(view)
+            // 只撤回弹的原始姿态，保留分层位移和景深；外部拿走的单个属性也不能覆盖。
+            ElasticViewTransforms.restore(view, lease.writtenX + lease.layeredX, lease.writtenY + lease.layeredY,
+                lease.writtenScaleX, lease.writtenScaleY,
+                lease.original.translationX + lease.layeredX, lease.original.translationY + lease.layeredY,
+                lease.original.scaleX, lease.original.scaleY)
         }
         if (release) ElasticViewTransforms.leases.release(view, lease)
+        // A synchronous position observer must not reapply the now-removed recoil pose.
+        if (restore) onPositionChanged(view)
     }
 
     override fun onViewAttachedToWindow(view: View) = Unit
@@ -588,34 +844,38 @@ internal class ElasticReturnRecoil private constructor(
 
     private inner class TextPresser(view: View) {
         private val reference = WeakReference(view)
+        private val ownership = ElasticViewTransforms.trackDepthOwnership(view)
         private val pivotX = view.pivotX
         private val pivotY = view.pivotY
-        private var writtenScaleX = view.scaleX
-        private var writtenScaleY = view.scaleY
+        private var writtenScaleX = ElasticViewTransforms.baseScaleX(view)
+        private var writtenScaleY = ElasticViewTransforms.baseScaleY(view)
 
         fun apply(depth: Float): Boolean {
             val view = reference.get() ?: return false
-            if (!view.isAttachedToWindow || view.scaleX != writtenScaleX || view.scaleY != writtenScaleY ||
+            if (!view.isAttachedToWindow || !ElasticViewTransforms.scalesMatch(view, writtenScaleX, writtenScaleY, ownership) ||
                 view.pivotX != pivotX || view.pivotY != pivotY) return false
             writtenScaleX = 1f - depth
             writtenScaleY = 1f - depth
-            view.scaleX = writtenScaleX
-            view.scaleY = writtenScaleY
+            ElasticViewTransforms.write(view, ElasticViewTransforms.baseX(view), ElasticViewTransforms.baseY(view),
+                writtenScaleX, writtenScaleY)
             view.invalidate()
             return true
         }
 
         fun restore() {
             val view = reference.get() ?: return
-            if (view.scaleX == writtenScaleX) view.scaleX = 1f
-            if (view.scaleY == writtenScaleY) view.scaleY = 1f
+            val x = ElasticViewTransforms.baseX(view)
+            val y = ElasticViewTransforms.baseY(view)
+            ElasticViewTransforms.restore(view, x, y, writtenScaleX, writtenScaleY, x, y, 1f, 1f, ownership)
+            ElasticViewTransforms.untrackDepthOwnership(view, ownership)
             view.invalidate()
         }
     }
 
     private inner class Follower(view: View, private val anchorLeft: Float, private val anchorTop: Float) {
         private val reference = WeakReference(view)
-        private val original = ElasticTransform(view.translationX, view.translationY, view.scaleX, view.scaleY)
+        private val ownership = ElasticViewTransforms.trackDepthOwnership(view)
+        private val original = ElasticViewTransforms.capture(view)
         private val pivotX = view.pivotX
         private val pivotY = view.pivotY
         private val written = ReturnRecoilPose().apply {
@@ -627,9 +887,10 @@ internal class ElasticReturnRecoil private constructor(
 
         fun apply(): Boolean {
             val view = reference.get() ?: return false
-            if (!view.isAttachedToWindow || view.translationX != written.translationX ||
-                view.translationY != written.translationY || view.scaleX != written.scaleX ||
-                view.scaleY != written.scaleY || view.pivotX != pivotX || view.pivotY != pivotY) return false
+            if (!view.isAttachedToWindow ||
+                !ElasticViewTransforms.translationsMatch(view, written.translationX, written.translationY, ownership) ||
+                !ElasticViewTransforms.scalesMatch(view, written.scaleX, written.scaleY, ownership) ||
+                view.pivotX != pivotX || view.pivotY != pivotY) return false
             val compressionX = (insets.left + insets.right) / width
             val compressionY = (insets.top + insets.bottom) / height
             written.scaleX = original.scaleX * (1f - compressionX)
@@ -638,20 +899,16 @@ internal class ElasticReturnRecoil private constructor(
                 lease.original.scaleX * insets.left + driftX
             written.translationY = original.translationY + original.scaleY * (anchorTop - pivotY) * compressionY +
                 lease.original.scaleY * insets.top + driftY
-            view.translationX = written.translationX
-            view.translationY = written.translationY
-            view.scaleX = written.scaleX
-            view.scaleY = written.scaleY
+            ElasticViewTransforms.write(view, written.translationX, written.translationY, written.scaleX, written.scaleY)
             view.invalidate()
             return true
         }
 
         fun restore() {
             val view = reference.get() ?: return
-            if (view.translationX == written.translationX) view.translationX = original.translationX
-            if (view.translationY == written.translationY) view.translationY = original.translationY
-            if (view.scaleX == written.scaleX) view.scaleX = original.scaleX
-            if (view.scaleY == written.scaleY) view.scaleY = original.scaleY
+            ElasticViewTransforms.restore(view, written.translationX, written.translationY, written.scaleX, written.scaleY,
+                original.translationX, original.translationY, original.scaleX, original.scaleY, ownership)
+            ElasticViewTransforms.untrackDepthOwnership(view, ownership)
             view.invalidate()
         }
     }
@@ -667,8 +924,6 @@ internal class ElasticReturnRecoil private constructor(
         private const val PRESS_RATE_LIMIT = 60f
         /** 一次按压最多推进的进度：慢帧把整个窗口一步跨完时，姿态也至少分两帧长出来。 */
         private const val PRESS_STEP_LIMIT = .5f
-        /** 平移归属判断的容差（px）：分层写入者的浮点重组可能差最后一位。 */
-        private const val TRANSLATION_EPSILON = .01f
 
         fun start(view: View, landing: ReturnRecoilLanding,
                   spring: LumenSpringSpec = ReturnRecoilPolicy.LANDING_SPRING,
@@ -684,9 +939,11 @@ internal class ElasticReturnRecoil private constructor(
             val previous = ElasticViewTransforms.leases.owner(view)
             if (previous != null && !previous.returnRecoil) return null
             val current = ElasticViewTransforms.leases.current(view)
-            // 位移被别的层写过不算被顶掉（它是可叠加的）；缩放被改过才是真被别人接管了。
+            // 登记过的分层位移和景深是合法合成，直接接管任意原始属性才让位。
             if (previous != null && current != null &&
-                (view.scaleX != current.writtenScaleX || view.scaleY != current.writtenScaleY)) {
+                (!ElasticViewTransforms.scalesMatch(view, current.writtenScaleX, current.writtenScaleY) ||
+                    !ElasticViewTransforms.translationsMatch(view,
+                        current.writtenX + current.layeredX, current.writtenY + current.layeredY))) {
                 previous.cancel()
                 return null
             }

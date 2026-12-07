@@ -2,13 +2,16 @@ package com.lumen.coacervation.engine.motion.expansion
 
 import android.animation.ValueAnimator
 import android.graphics.Outline
+import android.graphics.Rect
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
+import com.lumen.coacervation.engine.interaction.ElasticDepthLayer
 import com.lumen.coacervation.engine.interaction.ElasticViewTransforms
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenRecoil
 import com.lumen.coacervation.engine.motion.RecoilSession
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
@@ -44,9 +47,8 @@ public class SectionExpansionController(
     private val recoil: Boolean = false
 ) {
     private val spring = ExpansionMotionPolicy.Spring()
-    private val featherPx = ExpansionMotionPolicy.FEATHER_DP * density
-    private val risePx = ExpansionMotionPolicy.CONTENT_RISE_DP * density
-    private val stackPeekPx = ExpansionMotionPolicy.ROW_STACK_PEEK_DP * density
+    private val settlePx = AccordionStackPolicy.SETTLE_DP * density
+    private val liftPx = AccordionStackPolicy.LIFT_DP * density
     private val cornerRadiusPx = cornerRadiusDp * density
 
     /**
@@ -208,12 +210,13 @@ public class SectionExpansionController(
             if (!ticking) return
             val last = lastFrameNanos
             lastFrameNanos = frameTimeNanos
-            val dt = if (last == 0L) 1f / 60f else (frameTimeNanos - last) / 1e9f
-            if (!card.isAttachedToWindow || !content.isAttachedToWindow) {
+            val durationScale = AnimatorDurationScale.current(card.context)
+            if (!card.isAttachedToWindow || !content.isAttachedToWindow || durationScale <= 0f) {
                 ticking = false
                 settleNow(spring.target >= 0.5f)
                 return
             }
+            val dt = (if (last == 0L) 1f / 60f else (frameTimeNanos - last) / 1e9f) / durationScale
             val atRest = spring.step(dt)
             card.invalidate()
             if (atRest) finish(spring.target >= 0.5f)
@@ -426,17 +429,26 @@ public class SectionExpansionController(
     private fun apply(offsets: MotionOffsets) {
         val spatial = ExpansionMotionPolicy.spatial(spring.p).coerceAtLeast(0f)
         applyClip()
-        offsets.add(content, -risePx * (1f - spatial))
         val clipY = revealedHeight
+        offsets.deck(content, 0f, clipY, 0f)
+        var frontBottom = 0f
         for (i in rows.indices) {
             val row = rows[i]
             if (row.visibility == View.GONE) continue
             val precedingOffset = offsets.preceding(row)
-            val drawnTop = NestedExpansionPolicy.rowTop(
-                i, row.top.toFloat(), precedingOffset, spatial, stackPeekPx
-            )
+            val height = frame?.visibleHeight(row) ?: row.height.toFloat()
+            val naturalTop = row.top + precedingOffset
+            val factor = AccordionStackPolicy.scale(naturalTop, height, clipY, i, rows.size)
+            offsets.depth(row, factor)
+            val drawnTop = AccordionStackPolicy.cardTop(naturalTop, height * factor, clipY, settlePx)
             offsets.add(row, drawnTop - row.top - precedingOffset)
-            offsets.fade(row, ExpansionMotionPolicy.rowReveal(clipY, drawnTop, featherPx))
+            // Occlusion follows the same composed recoil pose that commit will draw.
+            val visualTop = offsets.visualTop(row)
+            val scale = (ElasticViewTransforms.baseScaleY(row) * ElasticViewTransforms.depthScale(row)).coerceAtLeast(.0001f)
+            offsets.deck(row, (frontBottom - visualTop) / scale, minOf(height, (clipY - visualTop) / scale),
+                AccordionStackPolicy.lift(spatial, i, rows.size, liftPx),
+                AccordionStackPolicy.opacity(naturalTop, height, clipY, i, rows.size))
+            frontBottom = maxOf(frontBottom, visualTop + height * scale)
         }
         chevron.rotation = ExpansionMotionPolicy.CHEVRON_DEGREES * spatial
     }
@@ -486,7 +498,6 @@ public class SectionExpansionController(
             }
             clipOwned.clear()
         }
-        card.clipBounds = null
     }
 
     /**
@@ -727,6 +738,19 @@ public class SectionExpansionController(
             return true
         }
 
+        fun visibleHeight(view: View): Float {
+            var height = view.height.toFloat()
+            for (controller in controllers) {
+                if (view !== controller.card && view.layoutParams?.height != ViewGroup.LayoutParams.WRAP_CONTENT) continue
+                val index = controller.ancestors.indexOf(view)
+                if (index >= 0) {
+                    val levels = controller.rowLevels.count { it.chainIndex <= index }
+                    height -= controller.shrinkThrough(controller.ownShrink, levels)
+                }
+            }
+            return height.coerceAtLeast(0f)
+        }
+
         /** 同一个滚动容器只有一个写入者；用户滚动后整组让位。 */
         private fun applyScrollFollow() {
             for (state in scrolls.values) state.used = false
@@ -785,12 +809,98 @@ public class SectionExpansionController(
         private class State(view: View) {
             // 基线要取"回弹接管之前"的值：回弹的姿态是可叠加的，写回时单独叠上去。
             val originalY = ElasticViewTransforms.leases.current(view)?.original?.translationY
-                ?: view.translationY
-            val originalAlpha = view.alpha
+                ?: ElasticViewTransforms.baseY(view)
             var preceding = 0f
             var translation = 0f
-            var alpha = 1f
             var used = false
+            var deckUsed = false
+            var depthUsed = false
+            var deck: DeckState? = null
+        }
+
+        private class DeckState(view: View) {
+            private val originalClip = view.clipBounds
+            private val originalZ = view.translationZ
+            private val originalAlpha = view.alpha
+            private val clip = Rect()
+            private val writtenClip = Rect()
+            private val observedClip = Rect()
+            private var clipBorrowed = false
+            private var clipTaken = false
+            private var clipping = false
+            private var writtenZ = originalZ
+            private var zTaken = false
+            private var writtenAlpha = originalAlpha
+            private var alphaTaken = false
+            private var lift = 0f
+            private var opacity = 1f
+            private var depth: ElasticDepthLayer? = null
+
+            fun scale(view: View, factor: Float) {
+                if (depth == null && factor != 1f) depth = ElasticViewTransforms.acquireDepth(view)
+                depth?.setFactor(view, factor)
+            }
+
+            fun releaseDepth(view: View) {
+                depth?.release(view)
+                depth = null
+            }
+
+            fun request(view: View, top: Float, bottom: Float, elevation: Float, alpha: Float, firstOwner: Boolean) {
+                val first = kotlin.math.ceil(top).toInt().coerceIn(0, view.height)
+                val last = kotlin.math.ceil(bottom).toInt().coerceIn(first, view.height)
+                if (firstOwner) {
+                    clipping = first > 0 || last < view.height
+                    clip.set(0, first, view.width, last)
+                    if (originalClip != null && !clip.intersect(originalClip)) clip.setEmpty()
+                    lift = elevation
+                    opacity = alpha
+                } else {
+                    clipping = clipping || first > 0 || last < view.height
+                    if (!clip.intersect(0, first, view.width, last)) clip.setEmpty()
+                    lift = maxOf(lift, elevation)
+                    opacity = minOf(opacity, alpha)
+                }
+            }
+
+            private fun ownsClip(view: View): Boolean {
+                val hasClip = view.getClipBounds(observedClip)
+                val expected = if (clipBorrowed) writtenClip else originalClip
+                return if (expected == null) !hasClip else hasClip && observedClip == expected
+            }
+
+            fun apply(view: View) {
+                if (!clipTaken && !ownsClip(view)) clipTaken = true
+                if (!clipTaken) {
+                    if (clipping) {
+                        if (!clipBorrowed || clip != writtenClip) {
+                            view.clipBounds = clip
+                            writtenClip.set(clip)
+                            clipBorrowed = true
+                        }
+                    } else if (clipBorrowed) {
+                        view.clipBounds = originalClip
+                        clipBorrowed = false
+                    }
+                }
+                if (view.translationZ != writtenZ) zTaken = true
+                if (!zTaken) {
+                    writtenZ = originalZ + lift
+                    view.translationZ = writtenZ
+                }
+                if (view.alpha != writtenAlpha) alphaTaken = true
+                if (!alphaTaken) {
+                    writtenAlpha = originalAlpha * opacity
+                    view.alpha = writtenAlpha
+                }
+            }
+
+            fun restore(view: View) {
+                releaseDepth(view)
+                if (!clipTaken && clipBorrowed && ownsClip(view)) view.clipBounds = originalClip
+                if (!zTaken && view.translationZ == writtenZ) view.translationZ = originalZ
+                if (!alphaTaken && view.alpha == writtenAlpha) view.alpha = originalAlpha
+            }
         }
 
         private val states = LinkedHashMap<View, State>()
@@ -799,7 +909,8 @@ public class SectionExpansionController(
             for (state in states.values) {
                 state.preceding = 0f
                 state.translation = 0f
-                state.alpha = 1f
+                state.deckUsed = false
+                state.depthUsed = false
                 state.used = false
             }
         }
@@ -816,33 +927,58 @@ public class SectionExpansionController(
 
         fun add(view: View, offset: Float) { state(view).translation += offset }
 
-        fun fade(view: View, alpha: Float) { state(view).alpha *= alpha }
+        fun depth(view: View, factor: Float) {
+            val state = state(view)
+            val deck = state.deck ?: DeckState(view).also { state.deck = it }
+            state.depthUsed = true
+            deck.scale(view, factor)
+        }
+
+        fun visualTop(view: View): Float {
+            val state = state(view)
+            return view.top + state.originalY + recoilY(view) + state.translation +
+                view.pivotY * (1f - ElasticViewTransforms.baseScaleY(view))
+        }
+
+        fun deck(view: View, top: Float, bottom: Float, lift: Float, alpha: Float = 1f) {
+            val state = state(view)
+            val deck = state.deck ?: DeckState(view).also { state.deck = it }
+            deck.request(view, top, bottom, lift, alpha, firstOwner = !state.deckUsed)
+            state.deckUsed = true
+        }
 
         fun commit() {
             val iterator = states.iterator()
             while (iterator.hasNext()) {
                 val (view, state) = iterator.next()
-                view.translationY = state.originalY + recoilY(view) +
-                    if (state.used) state.translation else 0f
-                recordLayered(view)
-                view.alpha = state.originalAlpha * if (state.used) state.alpha else 1f
+                if (!state.deckUsed) {
+                    state.deck?.restore(view)
+                    state.deck = null
+                } else if (!state.depthUsed) state.deck?.releaseDepth(view)
+                val y = state.originalY + recoilY(view) + if (state.used) state.translation else 0f
+                ElasticViewTransforms.write(view, ElasticViewTransforms.baseX(view), y,
+                    ElasticViewTransforms.baseScaleX(view), ElasticViewTransforms.baseScaleY(view))
+                recordLayered(view, y)
+                if (state.deckUsed) state.deck?.apply(view)
                 if (!state.used) iterator.remove()
             }
         }
 
         fun restoreAll() {
             for ((view, state) in states) {
-                view.translationY = state.originalY + recoilY(view)
-                recordLayered(view)
-                view.alpha = state.originalAlpha
+                state.deck?.restore(view)
+                val y = state.originalY + recoilY(view)
+                ElasticViewTransforms.write(view, ElasticViewTransforms.baseX(view), y,
+                    ElasticViewTransforms.baseScaleX(view), ElasticViewTransforms.baseScaleY(view))
+                recordLayered(view, y)
             }
             states.clear()
         }
 
         /** 本层写完 translationY 后登记成回弹可叠加的那一层；直接写绝对位移的外部动画不会走这里。 */
-        private fun recordLayered(view: View) {
+        private fun recordLayered(view: View, y: Float) {
             val lease = ElasticViewTransforms.leases.current(view) ?: return
-            if (lease.owner.get()?.returnRecoil == true) lease.recordLayeredY(view.translationY)
+            if (lease.owner.get()?.returnRecoil == true) lease.recordLayeredY(y)
         }
 
         /** 回弹叠在这一层上的位移（姿态相对接管前原值的增量）。 */

@@ -374,7 +374,8 @@ public class ElasticInteractionController(
             val previousOwner = leases.owner(group)
             recoilHandoff = previousOwner?.returnRecoil == true
             previousOwner?.relinquish?.invoke()
-            val observed = ElasticTransform(group.translationX, group.translationY, group.scaleX, group.scaleY)
+            ElasticViewTransforms.yieldDepth(group)
+            val observed = ElasticViewTransforms.capture(group)
             val owned = leases.acquire(group, transformOwner, observed)
             lease = owned
             target = group

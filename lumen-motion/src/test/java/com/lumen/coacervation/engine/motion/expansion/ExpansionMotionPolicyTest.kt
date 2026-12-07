@@ -13,6 +13,80 @@ import org.junit.Test
  */
 class ExpansionMotionPolicyTest {
 
+    @Test fun wholeCardsEmergeInOrderWithoutCompressingTheirHeight() {
+        val tops = floatArrayOf(12f, 104f, 280f)
+        val heights = floatArrayOf(80f, 164f, 96f)
+        for (i in tops.indices) {
+            assertTrue(AccordionStackPolicy.cardTop(tops[i], heights[i], 0f, 12f) + heights[i] <= .001f)
+            assertEquals(tops[i], AccordionStackPolicy.cardTop(tops[i], heights[i], 400f, 12f), 0f)
+        }
+        assertEquals(12f, AccordionStackPolicy.cardTop(tops[0], heights[0], 104f, 12f), 0f)
+        assertTrue(AccordionStackPolicy.cardTop(tops[1], heights[1], 104f, 12f) < tops[1])
+        for (i in tops.indices) {
+            var previous = -heights[i]
+            for (visible in 0..400) {
+                val y = AccordionStackPolicy.cardTop(tops[i], heights[i], visible.toFloat(), 12f)
+                assertTrue(y >= previous - .001f && y <= tops[i])
+                assertTrue(y + heights[i] <= visible + 12f * 4f / 27f + .001f)
+                previous = y
+            }
+        }
+    }
+
+    @Test fun cardLandingHasNoVelocityStepAndReversalUsesTheSameGeometry() {
+        val top = 100f
+        val height = 80f
+        val edge = top + height
+        fun position(revealed: Float) = AccordionStackPolicy.cardTop(top, height, revealed, 12f)
+        val epsilon = .01f
+        assertEquals(1f, (position(edge - 12f + epsilon) - position(edge - 12f - epsilon)) / (2f * epsilon), .002f)
+        assertEquals(0f, (position(edge + epsilon) - position(edge - epsilon)) / (2f * epsilon), .002f)
+        val positions = (0..200).map { position(it.toFloat()) }
+        for (i in 200 downTo 0) assertEquals(positions[i], position(i.toFloat()), 0f)
+    }
+
+    @Test fun nestedHeightCommitKeepsTheSameCardTop() {
+        for (visible in 0..300) {
+            val before = AccordionStackPolicy.cardTop(1000f - 800f, 900f - 700f, visible.toFloat(), 12f)
+            val after = AccordionStackPolicy.cardTop(200f, 200f, visible.toFloat(), 12f)
+            assertEquals(before, after, 0f)
+        }
+    }
+
+    @Test fun rearCardsAreSmallerAndMoreTransparentUntilTheyAreExtracted() {
+        for (count in listOf(1, 4, 30)) for (step in 0..100) {
+            var frontScale = 1f
+            var frontAlpha = 1f
+            for (index in 0 until count) {
+                val scale = AccordionStackPolicy.scale(20f, 100f, 20f + step, index, count)
+                val alpha = AccordionStackPolicy.opacity(20f, 100f, 20f + step, index, count)
+                assertTrue(scale in .8799f..1f && alpha in .7999f..1f)
+                assertTrue(scale <= frontScale && alpha <= frontAlpha)
+                frontScale = scale
+                frontAlpha = alpha
+                if (step == 100) {
+                    assertEquals(1f, scale, 0f)
+                    assertEquals(1f, alpha, 0f)
+                }
+            }
+        }
+        assertEquals(1f, AccordionStackPolicy.scale(0f, 0f, 0f, 0, 1), 0f)
+        assertEquals(1f, AccordionStackPolicy.opacity(0f, 0f, 0f, 0, 1), 0f)
+    }
+
+    @Test fun deckDepthIsBoundedOrderedAndReturnsToTheOriginalPlane() {
+        for (count in listOf(1, 4, 30)) for (index in 0 until count) {
+            assertEquals(0f, AccordionStackPolicy.lift(0f, index, count, 6f), 0f)
+            assertEquals(0f, AccordionStackPolicy.lift(1f, index, count, 6f), 0f)
+            assertEquals(0f, AccordionStackPolicy.lift(1.04f, index, count, 6f), 0f)
+            for (step in 0..100) {
+                val z = AccordionStackPolicy.lift(step / 100f, index, count, 6f)
+                assertTrue(z in 0f..6f)
+                if (index > 0) assertTrue(z <= AccordionStackPolicy.lift(step / 100f, index - 1, count, 6f))
+            }
+        }
+    }
+
     private fun stepUntilRest(spring: ExpansionMotionPolicy.Spring, maxFrames: Int = 600): Int {
         var frames = 0
         while (frames < maxFrames) {
