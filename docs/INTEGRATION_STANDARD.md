@@ -538,8 +538,8 @@ root（bindRoot）
   - 底栏背景的可选软阴影画在胶囊**之外**，因此承载 `LumenNavigationBar` 的父容器也必须 `clipChildren=false`；栏自身的 `clipToOutline` 已关闭，只给触点光晕单独按胶囊轮廓裁剪。
   - 选中框**可以**用 `setPrismSelection(LumenPrismSelectionOptions())` 换成液态选中胶囊（§13.13）；`null` 恢复经典选中框，逐帧不变。
 - **`LumenSegmentScrubBar`**（分段档位条）：与底栏共用手势判定、高光和弹簧；用 `configure(labels, colors, thumbBackground, trackBackground, selectedIndex, onSelect)` 配置，1～8 段（§15.1）。
-  - 按住已选滑块横向拖动时，`onScrubStart` 触发一次、`onScrub`（原始类型接口）逐帧报连续档位、`onScrubEnd(index, velocity)` 在松手时先于 `onSelect` 触发；跟随者据此连续跟手（内联分页见 §13.6.1）。`setSelectedIndex(index, animate)` 供程序同步选中项，不回调 `onSelect`。
-  - 换档落位时滑块按行进方向冲过头再弹回（横向压扁、纵向鼓起），方向与幅度随跨越的段数变化。
+  - 按住已选滑块横向拖动时，`onScrubStart` 触发一次、`onScrub`（原始类型接口）逐帧报连续档位、`onScrubEnd(index, velocity)` 在松手时先于 `onSelect` 触发；跟随者据此连续跟手（内联分页见 §13.6.1）。`setSelectedIndex(index, animate)` 供程序同步选中项，不回调 `onSelect`；触摸进行中（轻点或拖动松手）它只同步语义，滑块由控件自己的松手路径从当前位置连续滑过去。
+  - 换档落位时滑块按行进方向冲过头再弹回（横向压扁、纵向鼓起），方向取行进方向、幅度封顶在一段以内；拖动被取消、尺寸变化或脱离窗口时，跟随者会先回到选中段再收到 `onScrubEnd`。
 - 两者默认都**必须**满足 §12.1 的 `EXCLUDED_TAG` 和 §12.3 的宿主裁剪；要让外层卡片一起形变时，把 `EXCLUDED_TAG` 换成 `COOPERATIVE_TAG`（§12.1）。
 - **`LumenSlider`**（通用滑块，自 1.5.5）：连续值或离散刻度；胶囊（亮度条式，填充即数值）与细轨两种形态；外观 `Skin`（柔光 / Liquid，槽体为 `SELECTED_ITEM` 表面）、`Fluent`、`Mica`、`Prism`、`Plain`。
   - 引擎的长按弹性与 `LumenPagePager` **自动**排除本控件（与 `SeekBar` 同等），宿主不需要打 `EXCLUDED_TAG`；打了也无副作用。
@@ -689,8 +689,7 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
 - 点击分段或键盘/无障碍导航时，文字从内联视口顶部向下分层；横向拖动时仍按手指所在高度扩散。API 27–28 保留页面平移，不启用需要 API 29 的文字绘制矩阵；系统关闭动画时直接落位。
 - `onPositionChanged` 仍留给宿主通知材质采样、悬浮栏和连续进度，不会覆盖内部文字动画。嵌套时外层文字链跳过内联分页器子树，避免两套矩阵互相覆盖；内联区域横滑由内层持有，区域外仍可切外层页。
 - 每页保持独立 View 与滚动位置；给视口明确高度或剩余空间（纵向布局 `height = 0, weight = 1`），长内容各自使用 `LumenPageScrollView`。`wrap_content` 按最高子页测量，不自动插值页高。
-- 页面落位时按行进方向做一次落地挤压回弹（`LumenRecoil`）：序号变大时前缘是左边（RTL 镜像），幅度按视口面积加权；长按弹性正占用本页或系统关闭动画时不触发。
-- 外部控件可以连续驱动分页：`beginScrub()` 接手并停下进行中的动画，`scrubTo(position)` 逐帧给页坐标，`endScrub(velocity)` 按位置与速度（页/秒）落到最近一页，走与手指松手相同的曲线。分页器自己的横向拖动、键盘与无障碍不受影响。
+- 外部控件可以连续驱动分页：`beginScrub()` 接手并停下进行中的动画，`scrubTo(position)` 逐帧给页坐标，`endScrub(velocity)` 按位置**就近**落到一页（与滑块同一落点规则，速度只用来衔接时长）。分页器自己的横向拖动、键盘与无障碍不受影响；`selectPage` 会先收掉进行中的外部拖动。页面自身不叠加落位弹动；方向弹动只属于滑块。
 
 ```kotlin
 val inlinePager = LumenInlinePager(context)
@@ -707,7 +706,13 @@ inlinePager.onPositionChanged = {
 var settledByScrub = false
 slider.onScrubStart = { inlinePager.beginScrub() }
 slider.onScrub = LumenSegmentScrubBar.OnScrubListener { inlinePager.scrubTo(it) }
-slider.onScrubEnd = { _, velocity -> settledByScrub = true; inlinePager.endScrub(velocity) }
+slider.onScrubEnd = { _, velocity ->
+    settledByScrub = true
+    inlinePager.endScrub(velocity)
+    // 这次松手的提交回调（若有）在同一个调用栈里紧随其后；整段手势处理完再复位，
+    // 拖回原段（没有提交回调）时也不会把下一次点按吞掉。
+    slider.post { settledByScrub = false }
+}
 slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex = 0) { index ->
     // 拖动结束的提交由 onScrubEnd 收尾；轻点仍走导航切页。
     if (settledByScrub) settledByScrub = false else inlinePager.selectPage(index)

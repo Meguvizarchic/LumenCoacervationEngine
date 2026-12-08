@@ -25,13 +25,10 @@ import android.widget.SeekBar
 import android.widget.Switch
 import com.lumen.coacervation.engine.motion.InterruptibleMotionSession
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
-import com.lumen.coacervation.engine.motion.LumenRecoil
-import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
-import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
-import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import com.lumen.coacervation.engine.widget.LumenSlider
 import java.util.IdentityHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 横向分页器：页数不限（来源工程固定 4 页，已去掉上限，适配标准 §15.1）；只有与视口相交的页参与渲染，
@@ -128,6 +125,9 @@ public open class LumenPagePager @JvmOverloads constructor(
     }
 
     fun selectPage(index: Int, animate: Boolean = true) {
+        // 外部拖动进行中改用导航切页：先把手势与拖动态收掉，否则落位会与拖动状态互相卡住。
+        scrubbing = false
+        motionLifecycle.finishUserGesture()
         gestureBlocked = true
         motionAnchorY = navigationAnchorY
         settle(
@@ -143,6 +143,7 @@ public open class LumenPagePager @JvmOverloads constructor(
     fun beginScrub() {
         if (childCount < 2 || pageWidth <= 0) return
         stopMotion()
+        clearGesture()
         gestureBlocked = true
         scrubbing = true
         motionAnchorY = navigationAnchorY
@@ -165,19 +166,18 @@ public open class LumenPagePager @JvmOverloads constructor(
         applyPosition()
     }
 
-    /** 拖动结束：按当前位置与速度（页/秒）落到最近的一页，走与手指松手相同的曲线。 */
+    /** 拖动结束：按位置就近落到一页（与滑块同一落点规则）；速度（页/秒）只用来衔接时长。 */
     @JvmOverloads
     fun endScrub(velocity: Float = 0f) {
         if (!scrubbing) return
         scrubbing = false
         motionLifecycle.finishUserGesture()
         val speed = if (velocity.isFinite()) velocity else 0f
-        settle(PageMotionPolicy.releasePage(selectedPage, position, speed, childCount), speed)
+        settle(PageMotionPolicy.selected(position.roundToInt(), childCount), speed)
     }
 
     private fun settle(index: Int, velocity: Float = 0f, animate: Boolean = true, navigation: Boolean = false) {
         stopMotion()
-        val from = position
         val target = PageMotionPolicy.selected(index, childCount)
         val changed = selectedPage != target
         if (changed) activePage?.clearFocus()
@@ -218,7 +218,6 @@ public open class LumenPagePager @JvmOverloads constructor(
                         applyPosition()
                         motion.reset(position, SystemClock.uptimeMillis())
                         updatePageAccessibility()
-                        landBounce(from, target.toFloat(), velocity)
                     }
                 })
             }
@@ -235,24 +234,6 @@ public open class LumenPagePager @JvmOverloads constructor(
         motion.invalidate()
         animator?.cancel()
         animator = null
-    }
-
-    /**
-     * 页面落位时按行进方向做一次落地挤压回弹（[LumenRecoil]）：前缘被顶住、整体顺着方向再弹一下。
-     * 幅度按视口面积加权；系统关闭动画、长按弹性正占用本页或几何无效时不触发。
-     */
-    private fun landBounce(from: Float, to: Float, velocity: Float) {
-        val distance = to - from
-        if (!distance.isFinite() || abs(distance) < .0001f || width <= 0 || height <= 0 || pageWidth <= 0) return
-        val travel = pageWidth * abs(distance).coerceAtMost(1f) * PAGE_BOUNCE_TRAVEL
-        val speed = (abs(velocity) * pageWidth).coerceAtMost(pageWidth * 8f)
-        // 序号变大时页面在屏幕上往左走（LTR），前缘是左边；RTL 镜像。
-        val leadingLeft = (distance > 0f) != rtl
-        val travelEdges = if (leadingLeft) ReturnRecoilEdges(left = travel) else ReturnRecoilEdges(right = travel)
-        val velocityEdges = if (leadingLeft) ReturnRecoilEdges(left = speed) else ReturnRecoilEdges(right = speed)
-        LumenRecoil.start(this, ReturnRecoilLanding(travelEdges, velocityEdges,
-            gain = ReturnRecoilPolicy.amplitudeGain(width.toFloat(), height.toFloat(), resources.displayMetrics.density)),
-            { onPositionChanged() })?.release()
     }
 
     private fun applyPosition() {
@@ -549,9 +530,6 @@ public open class LumenPagePager @JvmOverloads constructor(
     }
 
     public companion object {
-        /** 落位弹动的行程系数：行程取页面宽度的这个比例，再交给回弹策略限幅。 */
-        private const val PAGE_BOUNCE_TRAVEL = .3f
-
         /** 框架 [Switch] 的（轨道, 滑块）；其他控件返回 null。[switchParts] 的默认值。 */
         @JvmStatic
         public fun frameworkSwitchParts(view: View): Pair<Drawable?, Drawable?>? =

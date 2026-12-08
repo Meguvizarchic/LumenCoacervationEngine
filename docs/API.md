@@ -288,7 +288,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 
 | 声明 | 说明 | 标准 |
 |---|---|---|
-| `LumenPagePager(context)` | 页数不限；`selectPage(index, animate = true)`、`selectedPage`、`pagePosition`、`isSettled`、`motionAnchorY`、`switchParts`；外部连续拖动 `beginScrub()` / `scrubTo(position)` / `endScrub(velocity = 0f)`；回调 `onPageSelected` / `onMotionStarted` / `onUserInteraction` / `onPositionChanged`；`LumenPagePager.frameworkSwitchParts(view)`；页面落位按行进方向做落地回弹；子类扩展点 `protected navigationAnchorY`（默认 NaN）、`protected onPagePositionChanged()`（位姿更新后、宿主回调前） | §13.6 |
+| `LumenPagePager(context)` | 页数不限；`selectPage(index, animate = true)`、`selectedPage`、`pagePosition`、`isSettled`、`motionAnchorY`、`switchParts`；外部连续拖动 `beginScrub()` / `scrubTo(position)` / `endScrub(velocity = 0f)`（按位置就近落位，速度只衔接时长）；回调 `onPageSelected` / `onMotionStarted` / `onUserInteraction` / `onPositionChanged`；`LumenPagePager.frameworkSwitchParts(view)`；子类扩展点 `protected navigationAnchorY`（默认 NaN）、`protected onPagePositionChanged()`（位姿更新后、宿主回调前） | §13.6 |
 | `LumenInlinePager(context, attrs = null)` | 页面内联横向分页；继承 `LumenPagePager` 的切页、手势、连续进度及全部回调；`headings: List<View>` 指定分层标题，自动托管文字链与 attach/detach 生命周期，导航文字波从顶部展开 | §13.6.1 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()`；不遍历嵌套分页器，避免重复写入文字矩阵 | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |

@@ -42,19 +42,23 @@ class SettingsPageInterruptionContractTest {
         assertTrue(rtl.after("finally {").contains("resettingRtl = false"))
     }
 
-    /** 外部连续拖动（分段滑块）走与手指松手相同的落位曲线，落位时按行进方向做一次落地回弹。 */
-    @Test fun externalScrubUsesTheReleaseCurveAndLandsWithADirectionalRecoil() {
+    /** 外部连续拖动（分段滑块）：与滑块同一落点规则（就近），页面自身不再叠加落位弹动。 */
+    @Test fun externalScrubLandsLikeTheSliderAndThePageItselfNeverBounces() {
         val begin = MotionSource.functions(pager, "beginScrub").single()
         assertTrue(begin.contains("stopMotion()") && begin.contains("scrubbing = true"))
+        // 接手前先收掉自己的触摸状态，否则两套手势状态会互相卡住。
+        assertTrue(begin.indexOf("stopMotion()") < begin.indexOf("clearGesture()"))
         val scrub = MotionSource.functions(pager, "scrubTo").single()
         assertTrue(scrub.contains("motion.sample(next, SystemClock.uptimeMillis())") && scrub.contains("applyPosition()"))
         val end = MotionSource.functions(pager, "endScrub").single()
-        assertTrue(end.contains("PageMotionPolicy.releasePage(selectedPage, position, speed, childCount)"))
-        val land = MotionSource.functions(pager, "landBounce").single()
-        assertTrue(land.contains("val leadingLeft = (distance > 0f) != rtl"))
-        assertTrue(land.contains("LumenRecoil.start(this, ReturnRecoilLanding(travelEdges, velocityEdges,"))
-        assertTrue(land.contains("?.release()"))
-        assertTrue(pager.contains("landBounce(from, target.toFloat(), velocity)"))
+        assertTrue(end.contains("settle(PageMotionPolicy.selected(position.roundToInt(), childCount), speed)"))
+        // 外部拖动进行中改用导航切页：必须先把拖动态收掉。
+        val select = MotionSource.functions(pager, "selectPage").single()
+        assertTrue(select.indexOf("scrubbing = false") < select.indexOf("settle("))
+        assertTrue(select.contains("motionLifecycle.finishUserGesture()"))
+        val code = MotionSource.code(pager)
+        assertFalse(code.contains("LumenRecoil"))
+        assertFalse(code.contains("landBounce"))
     }
 
     @Test fun downDoesNotFreezeTheRunningAnimation() {
