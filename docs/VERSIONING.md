@@ -51,6 +51,8 @@
 - `internal` 声明、未列入 `API.md` 的公开辅助成员、源码契约测试，都不在承诺范围内。
 - 视觉调参（颜色、模糊半径、光学强度）属于修订：同一宿主在修订版本之间的画面允许有细微差异，但不得出现结构性变化，例如表面缺失、层级错乱。
 
+1.6.5 新增公开 API：`LumenReorderCallback` 的可选 `onVisualMovement`、`ReorderDepthMotion` 的 `onVisualMovement`，以及 `LumenActivityDelegate.notifySurfaceTransformChanged(changedView)`（`GlowEngine` 同名方法默认转发到 `notifyPositionChanged(changedView)`）；并修复协作模式几何印章把"控件仍可用"写反、导致长按拖拽捕获整体失效的回归。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.5，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine` 其余方法、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
+
 1.6.4 为修订版本：提前施压改为每帧最多推进一半进度，没走完的部分由帧回调补齐、放手先等补帧完成再交棒，慢帧把收起动画一步送到底时入口不再一帧到位；没有新增或改变公开 API，契约版本仍为 1，`SkinId` 与持久化协议、minSdk 27 保持兼容。
 
 1.6.3 新增落地回弹的统一后端公开入口（`LumenRecoil` / `RecoilSession` / `RecoilPose`，`ReturnRecoilLanding` 增加 `gain`）、全局调参（`LumenRecoilConfig` 的开关、强度与时长）与手风琴分节的可选回弹接入（`SectionExpansionController` 的 `recoil` 参数），并修复回弹终止条件、重排后续跑、嵌套位移叠加、按压交接、裁剪占用归还与外扩/浮移叠加越界，优化逐帧重复的裁剪定界与位移通知。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.3，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
