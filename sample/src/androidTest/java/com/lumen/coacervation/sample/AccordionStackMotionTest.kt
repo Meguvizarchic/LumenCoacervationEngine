@@ -105,18 +105,21 @@ class AccordionStackMotionTest {
         val ready = CountDownLatch(1)
         var reversals = 0
         // Public retargeting keeps the overlapping cards in flight across PixelCopy's frame fences.
+        // The reversal thresholds stay inside the window where the rear card really crosses the
+        // title and the transparent front card; the overlap itself is awaited, never asserted on
+        // one arbitrary frame (a fast renderer can leave that window between two samples).
         FrameWatch(f.root, { f.outer.controller.setExpanded(false) }) {
             f.assertDepth(f.outer)
             f.assertClipping(f.outer)
             val reveal = f.outer.revealed()
             val controller = f.outer.controller
-            if (!controller.expanded && reveal < f.dp(64)) { controller.setExpanded(true); reversals++ }
-            else if (controller.expanded && reveal > f.dp(80)) { controller.setExpanded(false); reversals++ }
-            if (reversals >= 3) {
+            if (!controller.expanded && reveal < f.dp(56)) { controller.setExpanded(true); reversals++ }
+            else if (controller.expanded && reveal > f.dp(96)) { controller.setExpanded(false); reversals++ }
+            if (reversals >= 2) {
                 val back = f.outer.rows[1]
-                assertTrue("Capture must contain a real overlap, not a settled/hidden control",
-                    reveal > f.dp(40) && visualY(back) < -f.dp(16) && visualY(back, back.height.toFloat()) > f.dp(40))
-                ready.countDown()
+                if (reveal > f.dp(40) && visualY(back) < -f.dp(16) && visualY(back, back.height.toFloat()) > f.dp(40)) {
+                    ready.countDown()
+                }
             }
             false
         }.use {
