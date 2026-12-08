@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.motion.expansion
 
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -44,6 +45,30 @@ public object ExpansionMotionPolicy {
     /** 阈值下界，防止超长行程把弹簧拖成无限爬行。 */
     const val MIN_REST_P = 0.0002f
     const val MIN_REST_V = 0.004f
+
+    /** 内容长度（dp）不超过它时保持原节奏；更长的内容才放慢。 */
+    const val REFERENCE_TRAVEL_DP = 480f
+
+    /** 时长随长度按 d^0.4 增长：远长于参考值的内容不会被线性拖慢。 */
+    const val DURATION_EXPONENT = .4f
+
+    /** 时长倍率上限：最长的内容也只比短分节慢一倍。 */
+    const val MAX_DURATION_SCALE = 2f
+
+    /**
+     * 内容越长，整段动画的像素速度越快、牌面越多就越"一闪而过"。时长倍率按内容长度
+     * （dp，而不是 px：同一条内容在高分屏上不该更慢）亚线性增长并封顶；阻尼比不变，
+     * 所以只是整体放慢，起步与收尾的形状与短分节一致。
+     */
+    fun durationScale(travelDp: Float): Float =
+        if (!travelDp.isFinite() || travelDp <= REFERENCE_TRAVEL_DP) 1f
+        else (travelDp / REFERENCE_TRAVEL_DP).pow(DURATION_EXPONENT).coerceAtMost(MAX_DURATION_SCALE)
+
+    /** 时长与 ω 成反比，所以刚度按倍率平方反比放软。 */
+    fun stiffnessFor(travelDp: Float): Float {
+        val scale = durationScale(travelDp)
+        return STIFFNESS / (scale * scale)
+    }
 
     /**
      * 归一化阈值必须按**这次真实行程**换算（2026-09-22 真机实测）。
@@ -100,11 +125,15 @@ public object ExpansionMotionPolicy {
         /** 本轮的静止阈值，由 [restThresholds] 按真实像素行程换算；默认即原常量。 */
         var restP: Float = REST_P
         var restV: Float = REST_V
+        /** 本轮刚度：内容越长越软（[stiffnessFor]），阻尼比不变；未接管行程时即 [STIFFNESS]。 */
+        var stiffness: Float = STIFFNESS
+            private set
 
-        fun adoptTravel(travelPx: Float) {
+        fun adoptTravel(travelPx: Float, density: Float = 1f) {
             val (p, v) = restThresholds(travelPx)
             restP = p
             restV = v
+            stiffness = stiffnessFor(if (density.isFinite() && density > 0f) travelPx / density else travelPx)
         }
 
         fun step(dtSeconds: Float): Boolean {
@@ -114,9 +143,10 @@ public object ExpansionMotionPolicy {
             // dt ≤ 1/60 时恰好一步，与修正前逐位一致。
             val steps = ceil(dt / MAX_SUBSTEP_SECONDS - SUBSTEP_EPSILON).toInt().coerceAtLeast(1)
             val h = dt / steps
-            val damping = 2f * DAMPING_RATIO * sqrt(STIFFNESS)
+            val stiffness = stiffness
+            val damping = 2f * DAMPING_RATIO * sqrt(stiffness)
             repeat(steps) {
-                v += (-STIFFNESS * (p - target) - damping * v) * h
+                v += (-stiffness * (p - target) - damping * v) * h
                 p += v * h
                 if (abs(p - target) < restP && abs(v) < restV) {
                     p = target

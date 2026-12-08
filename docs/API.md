@@ -293,7 +293,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()`；不遍历嵌套分页器，避免重复写入文字矩阵 | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
 | `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil` | §12.5、§14.5 |
-| `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；整张子牌逐层抽出/叠回，近层靠上且更大、远层更小更透；遮挡、缩放、透明度与海拔阴影共用进度并恢复原属性；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选），景深与回弹姿态合成后统一写入 | §13.7 |
+| `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；整张子牌逐层抽出/叠回，近层靠上且更大、远层更小更透；遮挡、缩放、透明度与海拔阴影共用进度并恢复原属性；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选），景深与回弹姿态合成后统一写入；内容越长整段越慢（按 dp 计，最多慢一倍） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
 ### 11.6 控件（`com.lumen.coacervation.engine.widget`）

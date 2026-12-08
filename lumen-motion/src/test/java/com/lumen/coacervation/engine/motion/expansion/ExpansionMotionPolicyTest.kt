@@ -226,14 +226,50 @@ class ExpansionMotionPolicyTest {
         assertEquals(ExpansionMotionPolicy.REST_V, zeroV, 1e-6f)
     }
 
-    /** 收紧阈值只延长尾段，不能把整段动画拖长到另一个量级。 */
+    /** 内容越长整段越慢，但短分节逐字不变，最长的内容也不会拖到另一个量级。 */
     @Test
-    fun tighterThresholdsOnlyExtendTheTail() {
-        val loose = ExpansionMotionPolicy.Spring(p = 0f, target = 1f)
-        val tight = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(1700f) }
-        val looseFrames = stepUntilRest(loose)
-        val tightFrames = stepUntilRest(tight)
-        assertTrue("收紧后仍必须收敛", tightFrames in (looseFrames + 1)..(looseFrames * 2 + 12))
+    fun longerContentSettlesLaterButStaysBounded() {
+        val short = ExpansionMotionPolicy.Spring(p = 0f, target = 1f)
+        val shortAdopted = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(200f, 1f) }
+        val medium = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(1700f, 2.75f) }
+        val tall = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(6000f, 2.75f) }
+        val shortFrames = stepUntilRest(short)
+        assertEquals("短分节接管行程后刚度与节奏不变", ExpansionMotionPolicy.STIFFNESS, shortAdopted.stiffness, 0f)
+        assertEquals(shortFrames, stepUntilRest(shortAdopted))
+        val mediumFrames = stepUntilRest(medium)
+        val tallFrames = stepUntilRest(tall)
+        assertTrue("更长内容必须更慢：$shortFrames/$mediumFrames/$tallFrames", mediumFrames > shortFrames && tallFrames > mediumFrames)
+        assertTrue("最长的内容也必须在约一秒内收敛：$tallFrames", tallFrames <= 72)
+    }
+
+    @Test
+    fun durationGrowsSublinearlyWithContentLengthAndStaysCapped() {
+        assertEquals(1f, ExpansionMotionPolicy.durationScale(0f), 0f)
+        assertEquals(1f, ExpansionMotionPolicy.durationScale(ExpansionMotionPolicy.REFERENCE_TRAVEL_DP), 0f)
+        assertEquals(1f, ExpansionMotionPolicy.durationScale(Float.NaN), 0f)
+        assertEquals(ExpansionMotionPolicy.STIFFNESS, ExpansionMotionPolicy.stiffnessFor(100f), 0f)
+        var previous = 1f
+        for (dp in listOf(600f, 1000f, 2000f, 4000f, 10_000f, 100_000f)) {
+            val scale = ExpansionMotionPolicy.durationScale(dp)
+            assertTrue("时长倍率必须单调且有上限：$dp -> $scale", scale >= previous && scale <= ExpansionMotionPolicy.MAX_DURATION_SCALE)
+            assertEquals(ExpansionMotionPolicy.STIFFNESS / (scale * scale), ExpansionMotionPolicy.stiffnessFor(dp), 1e-3f)
+            previous = scale
+        }
+        assertEquals(ExpansionMotionPolicy.MAX_DURATION_SCALE, ExpansionMotionPolicy.durationScale(100_000f), 0f)
+        assertTrue("长度翻四倍，时长不到翻倍",
+            ExpansionMotionPolicy.durationScale(1920f) < 2f * ExpansionMotionPolicy.durationScale(480f))
+    }
+
+    /** 放慢只改刚度：阻尼比不变，所以过冲与形状和短分节一致；长度按 dp 判读。 */
+    @Test
+    fun aLongSectionKeepsItsShapeAndReadsLengthInDp() {
+        val tall = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(6000f, 3f) }
+        val samePixelsLowDensity = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(6000f, 1f) }
+        assertTrue("同样像素在低密度屏上更长、必须更慢", tall.stiffness > samePixelsLowDensity.stiffness)
+        var peak = 0f
+        while (!tall.step(1f / 60f)) peak = maxOf(peak, tall.p)
+        assertTrue("放慢后过冲仍然克制：$peak", peak < 1.08f)
+        assertEquals(1f, tall.p, 0f)
     }
 
     /**
@@ -252,6 +288,15 @@ class ExpansionMotionPolicyTest {
             assertTrue("dt=$dt never settled", frames < 2000)
             assertEquals(1f, spring.p, 0f)
         }
+        // 放软后的长内容弹簧在同样卡顿下也必须收敛。
+        val tall = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(8000f, 2.75f) }
+        var frames = 0
+        while (!tall.step(if (frames == 0) 0f else 0.05f) && frames < 4000) {
+            assertTrue("tall diverged at frame $frames: p=${tall.p}", tall.p.isFinite() && abs(tall.p) < 2f)
+            frames++
+        }
+        assertTrue("tall never settled", frames < 4000)
+        assertEquals(1f, tall.p, 0f)
     }
 
     /** dt ≤ 1/60 时恰好一步：与修正前的单步积分逐位一致，正常帧率下的观感不变。 */

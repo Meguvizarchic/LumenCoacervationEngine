@@ -45,6 +45,17 @@ class SectionExpansionWiringTest {
         assertTrue(offsets.contains("state.deck?.restore(view)"))
     }
 
+    @Test fun sectionLengthScalesTheSpringThroughDensity() {
+        val controller = source("SectionExpansionController.kt")
+        assertTrue("采集几何时必须把密度交给弹簧，长度按 dp 判读",
+            controller.contains("spring.adoptTravel(contentHeightPx.toFloat(), density)"))
+        assertTrue("内容高度变化时同样要带上密度",
+            controller.contains("controller.spring.adoptTravel(measuredHeight.toFloat(), controller.density)"))
+        assertTrue("时长倍率由策略层给出，控制器不自己算",
+            MotionSource.file("ExpansionMotionPolicy").contains("fun stiffnessFor(travelDp: Float)") &&
+                !controller.contains("STIFFNESS"))
+    }
+
     @Test fun controllerNotifiesTheRendererOnEveryFrame() {
         val controller = source("ui/activity/SectionExpansionController.kt")
         val frameBody = controller.after("override fun onPreDraw(): Boolean")

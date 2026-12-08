@@ -378,7 +378,7 @@ public class SectionExpansionController(
         clipLayers = layers
         clipActive = layers.isNotEmpty()
         rows = (0 until content.childCount).map(content::getChildAt)
-        spring.adoptTravel(contentHeightPx.toFloat())
+        spring.adoptTravel(contentHeightPx.toFloat(), density)
         if (frame == null) {
             val root = card.rootView
             frame = frames.getOrPut(root) { MotionFrame(root) }.also { it.add(this) }
@@ -703,7 +703,7 @@ public class SectionExpansionController(
                 val measuredHeight = controller.content.height
                 if (controller.contentHeightPx != measuredHeight) {
                     controller.contentHeightPx = measuredHeight
-                    controller.spring.adoptTravel(measuredHeight.toFloat())
+                    controller.spring.adoptTravel(measuredHeight.toFloat(), controller.density)
                 }
                 var nested = 0f
                 var targetNested = 0f
