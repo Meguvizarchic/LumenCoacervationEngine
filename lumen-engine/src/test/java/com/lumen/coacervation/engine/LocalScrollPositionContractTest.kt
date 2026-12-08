@@ -84,6 +84,79 @@ class LocalScrollPositionContractTest {
         assertFalse(animation.contains("scrollGeometry"))
     }
 
+    /**
+     * 窗口级布局/滚动监听只做作用域标记：无关子树的布局/滚动不再让整组置脏重录，但内容真的变了
+     * （源或它的子树被弄脏、源自身滚动偏移变化）时必须仍走原来那套整组失效，否则玻璃会停在旧内容上。
+     * 滚动通知路径的 [invalidateScrollContent] 必须保持无条件置脏（滚动/翻页不能丢）。
+     *
+     * 源被祖先带着移动（祖先 scrollTo / translation 动画 / 祖先重新布局）时平台只弄脏祖先，源自身既不变脏
+     * 也不改 scrollX/Y：必须靠跨帧的源全局矩阵快照补回采样器重采，否则软件采样停在旧的相对矩阵上。
+     */
+    @Test fun windowListenersOnlyInvalidateWhenTheSourceItselfChanged() {
+        val session = SourceContract.read("host/LumenSurfaceSession.kt")
+        assertTrue("窗口级滚动监听改为作用域标记", session.contains("override fun onScrollChanged() { markSourceContent() }"))
+        assertTrue("窗口级布局监听改为作用域标记", session.contains("override fun onGlobalLayout() { markSourceContent() }"))
+        assertTrue("监听仍必须注册，否则标记不会发生",
+            session.contains("current.addOnScrollChangedListener(this)") && session.contains("current.addOnGlobalLayoutListener(this)"))
+        assertTrue("监听仍必须有移除路径",
+            session.contains("it.removeOnScrollChangedListener(this)") && session.contains("it.removeOnGlobalLayoutListener(this)"))
+        val mark = session.after("private fun markSourceContent() {").before("fun selfFeedback(): Boolean {")
+        assertTrue("必须读到源视图自己", mark.contains("val content = source.coordinateView"))
+        assertTrue("源自身滚动偏移变化要能捕获（平台只弄脏它的父级）",
+            mark.contains("content.scrollX != lastScrollX || content.scrollY != lastScrollY"))
+        assertTrue("内容真的变了仍走原来的整组失效",
+            mark.contains("dirty = true; timeline.contentChanged(); sampler.invalidate()"))
+        assertTrue("偏移快照必须更新，否则每帧都判成变化", mark.contains("lastScrollX = content.scrollX; lastScrollY = content.scrollY"))
+        assertFalse("标记不得直接重录内容", mark.contains("recordSource("))
+        assertFalse("标记不得直接重录内容", mark.contains(".record(recorder"))
+        assertFalse("标记不得直接重录内容", mark.contains("drawContent("))
+        // 窗口级监听被收窄后，pre-draw 的 content.isDirty 判定必须原样保留，否则内容变化会漏重录。
+        assertTrue(session.contains("if (!dirty && (!observesViewInvalidations || !content.isDirty)) return true"))
+
+        // —— 源被祖先带着移动的兜底 ——
+        assertTrue("必须只算一次源全局矩阵并与快照比较",
+            mark.contains("matrices.localToScreen(content, sourcePositionValues)"))
+        assertTrue("快照必须跨帧保留并参与比较",
+            mark.contains("sourcePosition.needsRefresh(sourcePositionValues)"))
+        assertTrue("快照必须登记，否则每帧都判成变化",
+            mark.contains("sourcePosition.record(sourcePositionValues)"))
+        assertTrue("求值失败（未挂窗/非有限矩阵）时必须保守重采",
+            mark.contains("val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)"))
+        assertTrue("内容没变且源没被移动时必须整体拦下，不回到每帧置脏",
+            mark.contains("if (changed) {") && mark.contains("if (!moved) return"))
+        assertTrue("内容真的变了时必须先走整组失效并直接返回",
+            mark.indexOf("if (changed) {") < mark.indexOf("if (!moved) return"))
+        assertTrue("纯位移只重采采样器，不得重录内容",
+            mark.substring(mark.indexOf("if (!moved) return")).contains("sampler.invalidate()"))
+        assertFalse("纯位移不得置脏重录内容",
+            mark.substring(mark.indexOf("if (!moved) return")).contains("dirty = true"))
+        assertFalse("纯位移不得推进 contentVersion",
+            mark.substring(mark.indexOf("if (!moved) return")).contains("timeline.contentChanged()"))
+        // 快照必须独立于按帧缓存：不得读写 geometryEpoch，否则会把上一帧的缓存带进比较。
+        // 只看"读写"而不看字面出现：切片里还带着下一个函数的 KDoc，它按名字引用了按帧缓存。
+        assertFalse("源位置快照不得读写按帧缓存",
+            mark.contains("geometryEpoch++") || mark.contains("geometryEpoch =") || mark.contains("geometryEpoch)"))
+        assertTrue("快照必须是跨帧状态", session.contains("private val sourcePosition = ScrollSamplingGeometry()") &&
+            session.contains("private val sourcePositionValues = FloatArray(9)"))
+        // 窗口监听只调一次：多算一次 localToScreen 的代价受这个单点约束。
+        assertTrue("窗口监听仍各自只调一次标记",
+            session.contains("override fun onScrollChanged() { markSourceContent() }") &&
+                session.contains("override fun onGlobalLayout() { markSourceContent() }"))
+    }
+
+    /** 每帧缓存的失效点：pre-draw、滚动通知与条目增删改，缺一条就会把过期判定带进下一帧。 */
+    @Test fun perFrameGeometryCachesAreInvalidatedOnEveryNewFrameAndStructuralChange() {
+        val session = SourceContract.read("host/LumenSurfaceSession.kt")
+        val preDraw = session.after("override fun onPreDraw(): Boolean {").before("val content = source.coordinateView")
+        assertTrue("新的一帧必须作废缓存", preDraw.contains("geometryEpoch++"))
+        val scroll = session.after("recordingScrolls.defer(scrollHost)").before("val windowRoot = scrollHost.rootView")
+        assertTrue("滚动通知可能发生在上一帧 pre-draw 之后", scroll.contains("geometryEpoch++"))
+        assertTrue("条目移除后祖先关系可能变化",
+            session.contains("entries.remove(entry); geometryEpoch++"))
+        assertTrue("配置变化可能改变 enabled 判定", session.after("private fun updateEntry(entry: Entry, value: LumenSurfaceOptions) {")
+            .before("if (tintOnly) {").contains("geometryEpoch++"))
+    }
+
     @Test fun successfulCaptureGeometryChangesRefreshOnlyExistingGpuProxies() {
         val session = SourceContract.read("host/LumenSurfaceSession.kt")
         val capture = session.after("if (current.record(recorder, options, available))").before("else { budgetRejected = true")

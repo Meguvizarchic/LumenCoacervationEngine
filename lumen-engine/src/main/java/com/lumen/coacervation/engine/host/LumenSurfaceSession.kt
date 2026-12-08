@@ -67,6 +67,11 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     private var options = options
     private val entries = ArrayList<Entry>()
     private val groups = ArrayList<Group>()
+    /**
+     * 祖先关系与源全局矩阵的帧标记：每次 pre-draw、滚动通知与条目增删改时递增。
+     * 同一帧内布局与滚动都已结束，祖先链与源的位置不再变化，缓存可以安全复用。
+     */
+    private var geometryEpoch = 0L
     private val matrices = ViewSamplingMatrix()
     private val scrollSampleMatrix = Matrix()
     private val scrollMatrixValues = FloatArray(9)
@@ -136,6 +141,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entry.graphics.enabled=enhancements.debug.countersEnabled
         entry.graphics.timingEnabled=enhancements.debug.timingEnabled
         entries.add(entry)
+        geometryEpoch++
         group?.refreshCounterOptions()
         entry.rebuild()
         registerTrim()
@@ -199,6 +205,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entry.graphics.enabled = enhancements.debug.countersEnabled
         entry.graphics.timingEnabled = enhancements.debug.timingEnabled
         entries.add(entry)
+        geometryEpoch++
         group?.refreshCounterOptions()
         entry.rebuild()
         registerTrim()
@@ -229,6 +236,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             this.prism = prism
         }
         entries.add(entry)
+        geometryEpoch++
         group.refreshCounterOptions()
         entry.rebuild()
         registerTrim()
@@ -247,7 +255,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         val surfaceChanged = surface != null && entry.config != surface
         if (!surfaceChanged && entry.prism == prism) return
         entry.prism = prism
-        if (surface != null && surfaceChanged) entry.config = surface
+        if (surface != null && surfaceChanged) { entry.config = surface; geometryEpoch++ }
         entry.rebuild()
     }
 
@@ -288,10 +296,28 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     /** True while a source is being recorded; composite drawables must not draw their binding then. */
     internal val isRecordingContent: Boolean get() = recordingDepth > 0
 
+    /**
+     * 条目 id 只增不减、列表只按对象移除，恒为升序：二分直接定位，未命中再线性兜底，
+     * 与按 id 线性查找等价且不分配（Long 装箱的 Map 查找会分配，故不用）。
+     */
+    private fun entryOf(id: Long): Entry? {
+        var low = 0
+        var high = entries.size - 1
+        while (low <= high) {
+            val middle = (low + high) ushr 1
+            val current = entries[middle].id
+            if (current < id) low = middle + 1
+            else if (current > id) high = middle - 1
+            else return entries[middle]
+        }
+        for (i in 0 until entries.size) if (entries[i].id == id) return entries[i]
+        return null
+    }
+
     internal fun draw(id: Long, canvas: Canvas, alpha: Float = 1f) {
         if (closed) return
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return
+        val entry = entryOf(id) ?: return
         if (entry.installsBackground) return
         if (entry.drawable.bounds.width() != entry.target.width || entry.drawable.bounds.height() != entry.target.height)
             entry.drawable.setBounds(0, 0, entry.target.width, entry.target.height)
@@ -407,6 +433,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             recordingScrolls.defer(scrollHost)
             return
         }
+        // 滚动可能发生在上一次 pre-draw 之后：本轮要重新判定祖先关系与源全局矩阵，不复用上一帧的缓存。
+        geometryEpoch++
         val windowRoot = scrollHost.rootView
         for (group in groups) {
             val content = group.source.coordinateView
@@ -640,6 +668,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         val tintOnly = entry.appearance.copy(tintOpacity = next.tintOpacity,
             fallbackTintOpacity = next.fallbackTintOpacity) == next
         entry.config = value
+        geometryEpoch++
         if (tintOnly) {
             // Legibility changes only the tint; retain the sampled frame and its backend.
             entry.appearance = next
@@ -671,7 +700,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         main.removeCallbacks(entry.materialSettle)
         main.removeCallbacks(entry.warmStep)
         retiredGraphics.absorb(entry.graphics)
-        entry.releaseGpu(); entry.lenses = null; entries.remove(entry)
+        entry.releaseGpu(); entry.lenses = null; entries.remove(entry); geometryEpoch++
         if (entries.isEmpty()) unregisterTrim()
         entry.group?.let { group ->
             if (entries.none { it.group === group }) {
@@ -794,6 +823,22 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         private var observer: ViewTreeObserver? = null
         private var lastRecording = 0L
         private var autoSuspended = false
+        /** 源自身的滚动偏移快照：源自己滚动时平台只弄脏它的父级，靠它把「内容真的变了」补回来。 */
+        private var lastScrollX = source.coordinateView.scrollX
+        private var lastScrollY = source.coordinateView.scrollY
+        /**
+         * 源全局变换的**跨帧**快照（与 [geometryEpoch] 无关，不参与按帧缓存）：
+         * 源被祖先带着移动时（祖先 `scrollTo`、祖先 translation 动画、ItemTouchHelper 改 translation、祖先重新布局），
+         * 平台只把脏位传给祖先，源自身的 `isDirty` 与 `scrollX/Y` 都不变，收窄后的窗口监听就再也看不到这次位移，
+         * 软件采样会停在旧的相对矩阵上。窗口监听触发时只算一次 `localToScreen` 并与快照比较，变了才重采。
+         */
+        private val sourcePosition = ScrollSamplingGeometry()
+        private val sourcePositionValues = FloatArray(9)
+        private var feedbackStamp = -1L
+        private var feedback = false
+        private val sourceGlobalValues = FloatArray(9)
+        private var sourceGlobalStamp = -1L
+        private var sourceGlobalOk = false
         init { source.coordinateView.addOnAttachStateChangeListener(this); observe() }
         private fun makeSampler() = LiveBackdropSampler(density, matrices, recordContent = { recordSource(source, it) }, sharedBudget = budget, counters = graphics,events=sampleEvents,
             observeSourceDirty = observesViewInvalidations).apply { bindSource(source.coordinateView) }
@@ -815,7 +860,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             observer = null
         }
         override fun onWindowFocusChanged(hasFocus: Boolean) { dirty = true; entries.forEach { if (it.group === this) it.invalidateFrame() } }
-        override fun onScrollChanged() { dirty = true; timeline.contentChanged(); sampler.invalidate() }
+        override fun onScrollChanged() { markSourceContent() }
         fun invalidateScrollContent() {
             if (!dirty) {
                 dirty = true
@@ -824,7 +869,64 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             timeline.contentChanged()
             sampler.invalidate()
         }
-        override fun onGlobalLayout() { dirty = true; timeline.contentChanged(); sampler.invalidate() }
+        override fun onGlobalLayout() { markSourceContent() }
+        /**
+         * 窗口级布局/滚动只做作用域标记：只有源视图自己或它的子树真的被弄脏（`View.invalidate` 会把脏位一路
+         * 传到祖先，源自身滚动则由偏移快照捕获）时，才走原来那套整组失效（重录 + 时间线 + 采样器）。
+         * 无关子树的布局/滚动不再让整组重录。
+         *
+         * 源被祖先带着移动时平台只弄脏祖先，源自身既不变脏也不改 `scrollX/Y`，上面两条都拦不住它：
+         * 内容像素没变（不必重录、不推进 `contentVersion`），但源→目标的相对矩阵变了，软件采样必须重采。
+         * 这里只算一次源全局矩阵并与跨帧快照比较，变了才让采样器重采；宿主若自己调了
+         * [notifyScrollPositionChanged]，那条作用域路径已经处理过，本方法只是不再漏掉它。
+         */
+        private fun markSourceContent() {
+            val content = source.coordinateView
+            val scrolled = content.scrollX != lastScrollX || content.scrollY != lastScrollY
+            val changed = scrolled || content.isDirty
+            val resolved = matrices.localToScreen(content, sourcePositionValues)
+            val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)
+            if (resolved) sourcePosition.record(sourcePositionValues)
+            if (changed) {
+                lastScrollX = content.scrollX; lastScrollY = content.scrollY
+                dirty = true; timeline.contentChanged(); sampler.invalidate()
+                return
+            }
+            if (!moved) return
+            sampler.invalidate()
+        }
+        /**
+         * 自反馈判定（是否有已启用条目的宿主落在本源视图内）只取决于条目集合与视图层级，一帧内不变：
+         * 按 [geometryEpoch] 缓存，避免每次 draw 都重扫 n 个条目的整条祖先链（n 个表面即 n²·d）。
+         */
+        fun selfFeedback(): Boolean {
+            if (feedbackStamp != geometryEpoch) {
+                val view = source.coordinateView
+                var inside = false
+                if (!source.excludesSurfaces) {
+                    for (i in 0 until entries.size) {
+                        val candidate = entries[i]
+                        if (!candidate.config.enabled) continue
+                        var parent: View? = candidate.host.get()
+                        while (parent != null) {
+                            if (parent === view) { inside = true; break }
+                            parent = parent.parent as? View
+                        }
+                        if (inside) break
+                    }
+                }
+                feedback = inside; feedbackStamp = geometryEpoch
+            }
+            return feedback
+        }
+        /** 源的全局矩阵按帧只算一次：同一帧内多个表面的相对矩阵共用它，每个表面省掉一条祖先链。 */
+        fun sourceGlobal(): FloatArray? {
+            if (sourceGlobalStamp != geometryEpoch) {
+                sourceGlobalOk = matrices.localToScreen(source.coordinateView, sourceGlobalValues)
+                sourceGlobalStamp = geometryEpoch
+            }
+            return if (sourceGlobalOk) sourceGlobalValues else null
+        }
         override fun onViewAttachedToWindow(v: View) { observe(); dirty = true; sampler.resume() }
         override fun onViewDetachedFromWindow(v: View) {
             // A source Window disappearing invalidates all its targets, including Story dialog overlays.
@@ -832,6 +934,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         }
         override fun onPreDraw(): Boolean {
             if (closed) return true
+            // 新的一帧：祖先关系与源全局矩阵的缓存全部作废（本回调在 layout 与滚动分发之后、draw 之前）。
+            geometryEpoch++
             val content = source.coordinateView
             val versioned=source as? LumenVersionedContentSource
             var rootVersion=LumenSourceObservation.NO_VERSION
@@ -976,17 +1080,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         if (!entry.target.isAttachedToWindow || !view.isAttachedToWindow) return LumenSurfaceFailure.DETACHED
         if (options.autoPauseWhenHidden && (!entry.target.isShown || !view.isShown)) return LumenSurfaceFailure.HIDDEN
         if (host.windowToken == null || host.windowToken != view.windowToken) return LumenSurfaceFailure.DIFFERENT_WINDOW
-        if (!source.excludesSurfaces) {
-            for (i in 0 until entries.size) {
-                val candidate = entries[i]
-                if (!candidate.config.enabled) continue
-                var parent: View? = candidate.host.get()
-                while (parent != null) {
-                    if (parent === view) return LumenSurfaceFailure.SELF_FEEDBACK
-                    parent = parent.parent as? View
-                }
-            }
-        }
+        // 祖先关系一帧内不变：按组缓存判定，判定口径与逐条扫描完全一致（逐条扫描见 Group.selfFeedback）。
+        if (!source.excludesSurfaces && group.selfFeedback()) return LumenSurfaceFailure.SELF_FEEDBACK
         if (entry.target.width <= 0 || entry.target.height <= 0 || view.width <= 0 || view.height <= 0) return LumenSurfaceFailure.INVALID_GEOMETRY
         return LumenSurfaceFailure.NONE
     }
@@ -1006,6 +1101,18 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             if (installsBackground) return host.get()?.let { matrices.sourceToTarget(source, it, out) } == true
             if (!matrices.localToScreen(source, sourceGlobal) || !target.localToScreen(targetGlobal) ||
                 !SamplingMatrixMath.bitmapToTarget(sourceGlobal, targetGlobal, 1f, 1f, relative, inverse)) return false
+            out.setValues(relative)
+            return true
+        }
+        /**
+         * 与 [sourceToTarget] 逐位相同的公式，但源的全局矩阵取自 [Group.sourceGlobal]（按组、按帧只算一次）：
+         * 同一帧里每个表面只再走自己那条目标祖先链，省掉一条全链与根的 `getLocationOnScreen`。
+         */
+        fun sourceToTargetFromGroup(group: Group, out: Matrix): Boolean {
+            val frameSourceGlobal = group.sourceGlobal() ?: return false
+            if (installsBackground) return host.get()?.let { matrices.sourceToTarget(frameSourceGlobal, it, out) } == true
+            if (!target.localToScreen(targetGlobal) ||
+                !SamplingMatrixMath.bitmapToTarget(frameSourceGlobal, targetGlobal, 1f, 1f, relative, inverse)) return false
             out.setValues(relative)
             return true
         }
@@ -1554,8 +1661,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             entry.report(backend, reason, (canvas.isHardwareAccelerated || !host.isHardwareAccelerated) && visibleEffect && entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f)
             if (canvas.isHardwareAccelerated && backend != LumenSurfaceBackend.STATIC && visibleEffect &&
                 entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f) {
-                val content = entry.group?.source?.coordinateView
-                if (content != null && (sampleGeometryReady || entry.sourceToTarget(content, sampleMatrix))) {
+                val group = entry.group
+                if (group != null && (sampleGeometryReady || entry.sourceToTargetFromGroup(group, sampleMatrix))) {
                     if (!sampleGeometryReady) sampleMatrix.getValues(scrollGeometryValues)
                     entry.scrollGeometry.record(scrollGeometryValues)
                 }
