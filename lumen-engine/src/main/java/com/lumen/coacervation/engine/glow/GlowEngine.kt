@@ -54,6 +54,13 @@ public interface GlowEngine : AutoCloseable {
     /** Optional window hint. Existing implementations keep their unscoped notification semantics. */
     fun notifyPositionChanged(changedView: View) = notifyPositionChanged()
 
+    /**
+     * 只是这个表面自己被变换（长按拖动排序的行、抬起时的缩放），它下面的内容并没有滑动。
+     * 引擎照常按新原点重录，但**不得**因此把整窗切到稳定底图并降级着色——那会让顶/底栏的玻璃
+     * 在一次行拖动里整组换源，正是"排序时背景闪一下"的来源。默认与 [notifyPositionChanged] 相同。
+     */
+    fun notifySurfaceTransformChanged(changedView: View) = notifyPositionChanged(changedView)
+
     /** Actual scroll offset already changed: refresh stale descendant sampling origins synchronously. */
     fun notifyScrollPositionChanged(scrollHost: View) = Unit
 

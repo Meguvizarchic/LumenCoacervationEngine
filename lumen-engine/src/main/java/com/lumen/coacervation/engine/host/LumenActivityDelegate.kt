@@ -170,6 +170,15 @@ public class LumenActivityDelegate @JvmOverloads constructor(
     }
 
     /**
+     * 只是这个表面自己被变换（长按拖动排序的行、抬起时的缩放），它下面的内容并没有滑动。
+     * 引擎照常按新原点重录，但**不**因此把整窗切到稳定底图并降级着色——排序时顶/底栏的玻璃因此
+     * 不会整组换源闪一下。内容真的在表面下方滑动时仍然用 [notifyPositionChanged] / [notifyScrollPositionChanged]。
+     */
+    public fun notifySurfaceTransformChanged(changedView: View) {
+        if (!lifecycleEnded) session?.notifySurfaceTransformChanged(changedView)
+    }
+
+    /**
      * 在滚动容器实际更新 scrollX/Y 后调用，包含拖动、惯性和程序滚动。
      * 只同步刷新该容器后代中采样原点已过期的可见表面；零位移时不调用。
      * ViewTreeObserver 的窗口滚动监听仍作保底，调用方负责解绑自己的滚动回调。

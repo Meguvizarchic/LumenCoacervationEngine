@@ -456,6 +456,12 @@ internal class LiquidActivityRenderer(
      * 加载"（2026-09-24 用户报告）。真实滚动一旦发生即清零，恢复原来的 lite 降级。
      */
     private var suppressionFromMorphOnly = false
+    /**
+     * 表面自己被变换（长按拖动排序的行）的活跃窗口：期间窗口滚动不再把整窗切到稳定底图。
+     * 由 [notifySurfaceTransformChanged] 每次通知续期，行拖动期间每帧都会续上。
+     */
+    private var surfaceTransformUntilNanos = 0L
+    private fun surfaceTransformActive(): Boolean = System.nanoTime() < surfaceTransformUntilNanos
     private var scrollSettlePending = false
     private val scrollSettleCheck = Runnable { onScrollSettleCheck() }
     private val stretchOpticalIntensity: Float
@@ -1505,6 +1511,26 @@ internal class LiquidActivityRenderer(
         queueSurfaceRefresh(contentChanged = false, windowRoot = windowRoot)
     }
 
+    /**
+     * 只是这个表面自己被变换（长按拖动排序的行、抬起时的缩放），它下面的内容并没有滑动：
+     * 照常按新原点重录，但**不**因此把整窗切到稳定底图——那会让顶/底栏的玻璃在一次行拖动里
+     * 整组换源并降级着色，正是"排序时背景闪一下"的来源。
+     */
+    @MainThread
+    override fun notifySurfaceTransformChanged(changedView: View) {
+        if (closed) return
+        surfaceTransformUntilNanos = System.nanoTime() + SURFACE_TRANSFORM_WINDOW_MS * NANOS_PER_MILLISECOND
+        val windowRoot = if (changedView.isAttachedToWindow) changedView.rootView else null
+        // 窗口未知或行已脱离窗口时也只按表面变换处理：回落到无参位移通知会整窗抑制，反而闪一下。
+        if (windowRoot == null || !windowRoot.isAttachedToWindow || !refreshWindows.containsKey(windowRoot)) {
+            positionNotifications++
+            queueSurfaceRefresh(contentChanged = false, transformOnly = true)
+            return
+        }
+        positionNotifications++
+        queueSurfaceRefresh(contentChanged = false, windowRoot = windowRoot, transformOnly = true)
+    }
+
     /** Scroll offsets may advance in computeScroll, after the window's pre-draw already ran. */
     @MainThread
     override fun notifyScrollPositionChanged(scrollHost: View) {
@@ -1512,7 +1538,7 @@ internal class LiquidActivityRenderer(
         if (closed || !activityVisible || !scrollHost.isAttachedToWindow || !scrollHost.isShown || surfaceViews.isEmpty()) return
         val windowRoot = scrollHost.rootView
         if (!refreshWindows.containsKey(windowRoot)) return
-        if (windowRoot === root.rootView) {
+        if (windowRoot === root.rootView && !surfaceTransformActive()) {
             lastContentShiftNanos = System.nanoTime()
             suppressionFromMorphOnly = false
             suppressRealtimeSamplingWhileScrolling()
@@ -1545,6 +1571,12 @@ internal class LiquidActivityRenderer(
      * 重录，也不会重跑折射 shader。
      */
     private fun invalidateMovedSurfaces() {
+        if (surfaceTransformActive()) {
+            // 行拖动期间 RecyclerView 的自动滚动：内容确实在动，但整窗换源会让顶/底栏闪一下，
+            // 按表面变换处理（仍然逐表面按原点重录）。
+            queueSurfaceRefresh(contentChanged = false, transformOnly = true)
+            return
+        }
         lastContentShiftNanos = System.nanoTime()
         // OnScrollChangedListener 只在真实滚动位移时触发：内容已经在某个表面下方
         // 滑动（哪怕表面自身没动，滞后截屏也会把旧位置像素折射进去），立即抑制。
@@ -1681,7 +1713,7 @@ internal class LiquidActivityRenderer(
         val scroll = ViewTreeObserver.OnScrollChangedListener {
             rootRef.get()?.let { root ->
                 val state = refreshWindows[root] ?: return@let
-                state.batch.mark(contentChanged = false)
+                state.batch.mark(contentChanged = false, transformOnly = surfaceTransformActive())
                 // A later pre-draw listener may scroll after ours: repair before this frame records.
                 if (state.batch.isAfterPreDraw) flushSurfaceRefresh(root)
             }
@@ -1710,14 +1742,15 @@ internal class LiquidActivityRenderer(
         }
     }
 
-    private fun queueSurfaceRefresh(contentChanged: Boolean, captureOnly: Boolean = false, windowRoot: View? = null) {
+    private fun queueSurfaceRefresh(contentChanged: Boolean, captureOnly: Boolean = false, windowRoot: View? = null,
+                                    transformOnly: Boolean = false) {
         if (closed) return
         if (windowRoot != null) {
             val state = refreshWindows[windowRoot] ?: return
             if (!windowRoot.isAttachedToWindow) {
                 removeRefreshWindow(state)
                 refreshWindows.remove(windowRoot)
-            } else markWindowRefresh(windowRoot, state, contentChanged, captureOnly)
+            } else markWindowRefresh(windowRoot, state, contentChanged, captureOnly, transformOnly)
             return
         }
         val iterator = refreshWindows.entries.iterator()
@@ -1727,14 +1760,15 @@ internal class LiquidActivityRenderer(
                 removeRefreshWindow(state)
                 iterator.remove()
             } else {
-                markWindowRefresh(root, state, contentChanged, captureOnly)
+                markWindowRefresh(root, state, contentChanged, captureOnly, transformOnly)
             }
         }
     }
 
-    private fun markWindowRefresh(root: View, state: LiquidWindowRefresh, contentChanged: Boolean, captureOnly: Boolean) {
+    private fun markWindowRefresh(root: View, state: LiquidWindowRefresh, contentChanged: Boolean, captureOnly: Boolean,
+                                  transformOnly: Boolean = false) {
         windowsQueued++
-        if (state.batch.mark(contentChanged, captureOnly) && contentChanged && root.isShown) {
+        if (state.batch.mark(contentChanged, captureOnly, transformOnly) && contentChanged && root.isShown) {
             // New source pixels need a draw. Position owners already schedule their own frame.
             triggerSurfaceFrame(root, captureOnly)
         }
@@ -1776,6 +1810,8 @@ internal class LiquidActivityRenderer(
         if (changes == 0) return
         refreshPasses++
         val contentChanged = LiquidRefreshBatch.anyContent(changes)
+        // 只由"表面自己被变换"触发的批次（长按拖动排序的行）不切底图：整窗换源会让顶/底栏闪一下。
+        val transformOnly = LiquidRefreshBatch.transformOnly(changes)
         // 位移门控：只有某个表面真的改了屏幕原点才算"内容位移"。点击、按键或
         // 零位移的滚动回调同样会走这条链路，若在此刻切底图，所有玻璃会在一次
         // 无事发生的回调里 real→stable 闪一下。
@@ -1813,7 +1849,7 @@ internal class LiquidActivityRenderer(
         } finally { refreshWindowRoot = null }
         // 抑制在 preDraw 内、draw 前生效：本帧被失效的位移表面重录时已经读到
         // motionLite + 稳定底图，不会产生"先按旧底图录一帧再切"的中间态。
-        if (surfaceMoved && !contentChanged) suppressRealtimeSamplingWhileScrolling()
+        if (surfaceMoved && !contentChanged && !transformOnly) suppressRealtimeSamplingWhileScrolling()
     }
 
     /**
@@ -2451,6 +2487,12 @@ private const val OPTICAL_EDGE_BAND_ALPHA = 0.35f
  * 取 600ms —— 比一次正常的甩动手势长、比"按住发呆"短。
  */
 private const val GESTURE_RELEASE_HOLD_MS = 600L
+
+/**
+ * "表面自己被变换"的活跃窗口：行拖动期间每帧都会续期，窗口内窗口滚动不再把整窗切到稳定底图。
+ * 取 300ms —— 覆盖行拖动的逐帧通知间隔，又不会让一次真正的滚动被长期豁免。
+ */
+private const val SURFACE_TRANSFORM_WINDOW_MS = 300L
 
 /**
  * 浮动条常驻的折射强度下限（驱动会钳到 1..1.85）：stretchDirY==0 时 shader 把

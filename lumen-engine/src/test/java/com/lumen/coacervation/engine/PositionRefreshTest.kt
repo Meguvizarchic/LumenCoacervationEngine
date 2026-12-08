@@ -64,15 +64,15 @@ class PositionRefreshTest {
 
     @Test fun contentRefreshTriggersTraversalThroughOneVisibleSurfaceNotTheWholeWindow() {
         val renderer = source("liquid/LiquidActivityRenderer")
-        val queue = function(renderer, "private fun queueSurfaceRefresh(contentChanged: Boolean, captureOnly: Boolean = false, windowRoot: View? = null)")
-        val mark = function(renderer, "private fun markWindowRefresh(root: View, state: LiquidWindowRefresh, contentChanged: Boolean, captureOnly: Boolean)")
+        val queue = function(renderer, "private fun queueSurfaceRefresh(contentChanged: Boolean, captureOnly: Boolean = false, windowRoot: View? = null")
+        val mark = function(renderer, "private fun markWindowRefresh(root: View, state: LiquidWindowRefresh, contentChanged: Boolean, captureOnly: Boolean")
         // 整窗 root.invalidate() 会把每个 View 的 display list 标脏重录；
         // 滚动期 PixelCopy 完成与回弹期强度步进每秒数十次走到这里。
         assertFalse(queue.contains("root.invalidate()"))
-        assertTrue(queue.contains("markWindowRefresh(windowRoot, state, contentChanged, captureOnly)"))
-        assertTrue(queue.contains("markWindowRefresh(root, state, contentChanged, captureOnly)"))
+        assertTrue(queue.contains("markWindowRefresh(windowRoot, state, contentChanged, captureOnly, transformOnly)"))
+        assertTrue(queue.contains("markWindowRefresh(root, state, contentChanged, captureOnly, transformOnly)"))
         assertFalse(mark.contains("root.invalidate()"))
-        assertTrue(mark.contains("state.batch.mark(contentChanged, captureOnly) && contentChanged && root.isShown"))
+        assertTrue(mark.contains("state.batch.mark(contentChanged, captureOnly, transformOnly) && contentChanged && root.isShown"))
         assertTrue(mark.contains("triggerSurfaceFrame(root, captureOnly)"))
         val trigger = function(renderer, "private fun triggerSurfaceFrame(windowRoot: View, captureOnly: Boolean)")
         assertTrue(trigger.contains("view.isShown"))
@@ -111,5 +111,34 @@ class PositionRefreshTest {
         }
         assertTrue(hiddenPage.shouldRefresh(visible = true, originChanged = false, contentChanged = false))
         assertFalse(hiddenPage.shouldRefresh(visible = true, originChanged = false, contentChanged = false))
+    }
+
+    /**
+     * 表面自己被变换（长按拖动排序的行）不得把整窗切到稳定底图——包括窗口滚动与 RecyclerView
+     * 自动滚动这两条旁路：它们原本无条件走整窗抑制，顶/底栏因此整组换源闪一下。
+     */
+    @Test fun surfaceTransformChangesRefreshOriginsWithoutFlippingTheWindowSource() {
+        val renderer = source("liquid/LiquidActivityRenderer")
+        val transform = function(renderer, "override fun notifySurfaceTransformChanged(changedView: View)")
+        assertTrue("每次通知都要续期变换窗口",
+            transform.contains("surfaceTransformUntilNanos = System.nanoTime() + SURFACE_TRANSFORM_WINDOW_MS"))
+        assertTrue("窗口未知时也只按表面变换处理",
+            transform.contains("queueSurfaceRefresh(contentChanged = false, transformOnly = true)"))
+        assertFalse("不得回落到会整窗抑制的无参位移通知", transform.contains("notifyPositionChanged()"))
+        val moved = function(renderer, "private fun invalidateMovedSurfaces()")
+        assertTrue("行拖动期间的自动滚动不得整窗抑制",
+            moved.contains("if (surfaceTransformActive()) {") &&
+                moved.contains("queueSurfaceRefresh(contentChanged = false, transformOnly = true)"))
+        val scroll = function(renderer, "override fun notifyScrollPositionChanged(scrollHost: View)")
+        assertTrue(scroll.contains("if (windowRoot === root.rootView && !surfaceTransformActive())"))
+        val window = function(renderer, "private fun registerRefreshWindow(windowRoot: View)")
+        assertTrue("窗口滚动监听在变换窗口内按表面变换标记",
+            window.contains("state.batch.mark(contentChanged = false, transformOnly = surfaceTransformActive())"))
+        assertTrue(source("glow/GlowEngine")
+            .contains("fun notifySurfaceTransformChanged(changedView: View) = notifyPositionChanged(changedView)"))
+        assertTrue(function(source("host/LumenActivityDelegate"), "fun notifySurfaceTransformChanged(changedView: View)")
+            .contains("if (!lifecycleEnded) session?.notifySurfaceTransformChanged(changedView)"))
+        assertTrue(function(source("runtime/ActivitySkinSession"), "fun notifySurfaceTransformChanged(changedView: View)")
+            .contains("if (!isClosed) activeEngine.notifySurfaceTransformChanged(changedView)"))
     }
 }

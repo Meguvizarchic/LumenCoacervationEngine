@@ -115,6 +115,25 @@ class LiquidRefreshBatchTest {
         assertFalse(LiquidRefreshBatch.surfaceContentChanged(position, captureIndependent = false))
     }
 
+    /** 表面自己被变换（长按拖动排序的行）不是内容位移：单独成批时不得触发整窗抑制。 */
+    @Test fun surfaceTransformOnlyBatchesNeverFlipTheWindowIntoScrollSuppression() {
+        val batch = LiquidRefreshBatch()
+        assertTrue(batch.mark(contentChanged = false, transformOnly = true))
+        assertFalse("同一批次重复标记不再调度", batch.mark(contentChanged = false, transformOnly = true))
+        val transform = batch.take()
+        assertEquals(LiquidRefreshBatch.TRANSFORM, transform)
+        assertFalse(LiquidRefreshBatch.anyContent(transform))
+        assertTrue(LiquidRefreshBatch.transformOnly(transform))
+
+        // 一旦有真实滚动或内容变化参与进来，就必须照常抑制。
+        batch.mark(contentChanged = false, transformOnly = true); batch.mark(contentChanged = false)
+        assertFalse(LiquidRefreshBatch.transformOnly(batch.take()))
+        batch.mark(contentChanged = false, transformOnly = true); batch.mark(contentChanged = true)
+        assertFalse(LiquidRefreshBatch.transformOnly(batch.take()))
+        batch.mark(contentChanged = false, transformOnly = true); batch.mark(contentChanged = true, captureOnly = true)
+        assertFalse(LiquidRefreshBatch.transformOnly(batch.take()))
+    }
+
     @Test fun onlyTheCaptureCommitIsCaptureOnlyAndNodeUseIsTrackedPerDraw() {
         val path = "src/main/java/com/lumen/coacervation/engine/liquid/LiquidActivityRenderer.kt"
         val renderer = SourceContract.read(path)
@@ -134,7 +153,9 @@ class LiquidRefreshBatchTest {
         assertTrue(flush.contains("captureIndependent = isCaptureIndependent(view)"))
         // 截图换代仍算内容变化：不能因此误判为纯位移而进入滚动抑制。
         assertTrue(flush.contains("val contentChanged = LiquidRefreshBatch.anyContent(changes)"))
-        assertTrue(flush.contains("if (surfaceMoved && !contentChanged) suppressRealtimeSamplingWhileScrolling()"))
+        // 只有"表面自己被变换"的批次不切底图：整窗换源会让顶/底栏在一次行拖动里闪一下。
+        assertTrue(flush.contains("val transformOnly = LiquidRefreshBatch.transformOnly(changes)"))
+        assertTrue(flush.contains("if (surfaceMoved && !contentChanged && !transformOnly) suppressRealtimeSamplingWhileScrolling()"))
         val trigger = renderer.after("private fun triggerSurfaceFrame(").before("private fun flushSurfaceRefresh(")
         assertTrue(trigger.contains("if (captureOnly && isCaptureIndependent(view)) continue"))
     }

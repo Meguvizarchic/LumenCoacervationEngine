@@ -183,6 +183,12 @@ internal class ActivitySkinSession private constructor(
         if (!isClosed) activeEngine.notifyPositionChanged(changedView)
     }
 
+    /** 只是该表面自己被变换（长按拖动排序的行）：刷新采样原点，但不因此把整窗切到稳定底图。 */
+    @MainThread
+    fun notifySurfaceTransformChanged(changedView: View) {
+        if (!isClosed) activeEngine.notifySurfaceTransformChanged(changedView)
+    }
+
     @MainThread
     fun notifyScrollPositionChanged(scrollHost: View) {
         if (!isClosed) activeEngine.notifyScrollPositionChanged(scrollHost)

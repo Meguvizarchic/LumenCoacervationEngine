@@ -34,9 +34,11 @@ internal class LiquidRefreshBatch {
     /**
      * [captureOnly]：这次内容变化只是实时截图换了一张（2026-09-23）。不读截图的表面
      * （内容节点玻璃栏）不必为它重录；其余内容变化（底图、后端、回弹强度）照常算 [CONTENT]。
+     * [transformOnly]：位移只来自表面自己被变换（长按拖动排序、抬起缩放），下面的内容没滑动。
      */
-    fun mark(contentChanged: Boolean, captureOnly: Boolean = false): Boolean {
+    fun mark(contentChanged: Boolean, captureOnly: Boolean = false, transformOnly: Boolean = false): Boolean {
         val flag = when {
+            !contentChanged && transformOnly -> TRANSFORM
             !contentChanged -> POSITION
             captureOnly -> CAPTURE
             else -> CONTENT
@@ -50,9 +52,16 @@ internal class LiquidRefreshBatch {
         const val POSITION = 1
         const val CONTENT = 2
         const val CAPTURE = 4
+        const val TRANSFORM = 8
 
         /** 批次里是否有任何内容变化（截图换代也算）。 */
         fun anyContent(flags: Int): Boolean = flags and (CONTENT or CAPTURE) != 0
+
+        /**
+         * 批次里只有"表面自己被变换"的位移通知。真实滚动一旦参与，就必须照常抑制。
+         */
+        fun transformOnly(flags: Int): Boolean =
+            flags and TRANSFORM != 0 && flags and (POSITION or CONTENT or CAPTURE) == 0
 
         /** 某个表面是否要因内容变化重录：不读实时截图的表面只认 [CONTENT]。 */
         fun surfaceContentChanged(flags: Int, captureIndependent: Boolean): Boolean =
