@@ -20,7 +20,7 @@ class ChromeEdgeContractTest {
     }
 
     @Test fun barsSharingAnEdgeDissolveAsOneUnion() {
-        val geometry = chrome.after("private fun updateGeometry()").before("private fun updateCoverage()")
+        val geometry = chrome.after("private fun updateGeometry(): Boolean").before("private fun updateCoverage()")
         assertTrue(geometry.contains("for ((edge, view) in edgeViews) {"))
         assertTrue(geometry.contains("minOf(top, surface.region.top)"))
         assertTrue(geometry.contains("maxOf(bottom, surface.region.bottom)"))

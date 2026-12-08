@@ -71,8 +71,11 @@ public class GlowFloatingChrome(
     }
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener { onContentMoved() }
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
-        updateGeometry()
-        onContentMoved()
+        // 内容里某棵子树重新布局（列表重排、落库改文案）不该让栏重算可读性：
+        // 只有栏相对内容的位置真的变了才探测，否则一次排序就会让底栏走一遍 240ms 的补偿过渡并重录。
+        // 溶解层覆盖度依赖内容高度，仍然无条件刷新。
+        updateCoverage()
+        if (updateGeometry()) requestProbe()
     }
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
         checkEngine()
@@ -88,7 +91,9 @@ public class GlowFloatingChrome(
         }
     }
     private val hostLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        if (!disposed) updateGeometry()
+        // 栏自身布局在 dispatchOnGlobalLayout 之前就派发：这里必须自己决定要不要探测，
+        // 否则等全局布局监听再算时 region 已经是最新的，栏的位置变化就永远探测不到了。
+        if (!disposed && updateGeometry()) onContentMoved()
     }
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) = observe()
@@ -188,16 +193,25 @@ public class GlowFloatingChrome(
         observer.removeOnPreDrawListener(preDrawListener)
     }
 
-    /** 栏的位置（含平移）换算到 [target] 局部坐标，同步给溶解层。 */
-    private fun updateGeometry() {
+    /** 栏的位置（含平移）换算到 [target] 局部坐标，同步给溶解层。返回栏相对内容的几何是否真的变了。 */
+    private fun updateGeometry(): Boolean {
+        var changed = false
         for (surface in surfaces) {
             val host = surface.host
             val valid = host.parent === target.parent && host.width > 0 && host.height > 0 && host.isShown
-            surface.regionValid = valid
-            if (!valid) continue
+            if (!valid) {
+                if (surface.regionValid) changed = true
+                surface.regionValid = false
+                continue
+            }
             val left = host.left + host.translationX - target.left - target.translationX
             val top = host.top + host.translationY - target.top - target.translationY
-            surface.region.set(left, top, left + host.width, top + host.height)
+            val right = left + host.width
+            val bottom = top + host.height
+            if (!surface.regionValid || surface.region.left != left || surface.region.top != top ||
+                surface.region.right != right || surface.region.bottom != bottom) changed = true
+            surface.regionValid = true
+            surface.region.set(left, top, right, bottom)
         }
         // 同一条边上叠着几条栏（顶栏 + 标签栏）时，溶解层按它们的并集算；来源工程每条边只有一条栏，
         // 逐条写会让最后一条覆盖前面的。
@@ -211,6 +225,7 @@ public class GlowFloatingChrome(
             }
             view.setCapsule(top, bottom)
         }
+        return changed
     }
 
     private fun updateCoverage() {
