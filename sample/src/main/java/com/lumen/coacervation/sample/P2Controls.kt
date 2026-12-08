@@ -22,7 +22,7 @@ internal class P2Controls(private val context:Context,private val parent:LinearL
                         val choices=if(key=="kind")LumenProceduralKind.entries.map{it.name}else LumenParticleShape.entries.map{it.name};val old=data.getString(key);val next=choices[(choices.indexOf(old)+1)%choices.size];data.put(key,next);text="$caption：${enumLabel(next)}";update(next)}})
                     is Number->{
                         if(key=="color"){parent.addView(Button(context).apply{text="$caption：切换预设";setOnClickListener{val colors=listOf(0xffefefff.toInt(),0xff89afff.toInt(),0xffffbaca.toInt(),0xffb5efcc.toInt());val next=colors[(colors.indexOf(read().let{if(group=="particles")it.particles.color else it.procedural.color})+1)%colors.size];update(next)}});continue}
-                        val range=range(group,key);val text=TextView(context).apply{setTextColor(Color.BLACK);this.text="$caption：$value"};parent.addView(text)
+                        val range=range(group,key);val text=TextView(context).apply{setTextColor(Color.BLACK);this.text="$caption：$value";lockReadoutHeight()};parent.addView(text)
                         parent.addView(SeekBar(context).apply{max=1000;progress=((value.toFloat()-range.first)/(range.second-range.first)*1000).toInt().coerceIn(0,1000)
                             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
                                 override fun onProgressChanged(bar:SeekBar,p:Int,user:Boolean){text.text="$caption：${range.first+(range.second-range.first)*p/1000f}"}

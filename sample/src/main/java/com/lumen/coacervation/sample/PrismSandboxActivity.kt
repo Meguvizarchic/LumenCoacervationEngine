@@ -179,7 +179,8 @@ class PrismSandboxActivity : Activity() {
         fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) =
             parent.addView(CheckBox(this).apply { text = label; isChecked = checked; setOnCheckedChangeListener { _, v -> change(v); refreshStatus() } })
         fun slider(label: String, min: Float, max: Float, value: Float, change: (Float) -> Unit) {
-            val title = TextView(this).apply { textSize = 12f }
+            // 单行读数（标签 + 两位小数）：锁定高度后拖动时每帧 setText 不再触发整树重排。
+            val title = TextView(this).apply { textSize = 12f; lockReadoutHeight() }
             fun show(v: Float) { title.text = "$label：${"%.2f".format(v)}" }
             show(value)
             parent.addView(title)

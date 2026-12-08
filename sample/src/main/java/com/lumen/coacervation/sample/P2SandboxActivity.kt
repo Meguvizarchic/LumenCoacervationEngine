@@ -57,7 +57,7 @@ class P2SandboxActivity:Activity(){
         sensor=LumenSensorLightController(target,LumenLightVectorListener{x,y,z->binding.setLightDirection(x,y,z)},sensorOptions)
         fun button(text:String,action:()->Unit){controls.addView(Button(this).apply{this.text=text;setOnClickListener{action()}})}
         fun toggle(text:String,checked:Boolean,action:(Boolean)->Unit){controls.addView(CheckBox(this).apply{this.text=text;isChecked=checked;setOnCheckedChangeListener{_,v->action(v)}})}
-        fun slider(text:String,min:Float,max:Float,value:Float,action:(Float)->Unit){val label=TextView(this).apply{setTextColor(Color.BLACK);this.text="$text：$value"};controls.addView(label)
+        fun slider(text:String,min:Float,max:Float,value:Float,action:(Float)->Unit){val label=TextView(this).apply{setTextColor(Color.BLACK);this.text="$text：$value";lockReadoutHeight()};controls.addView(label)
             controls.addView(SeekBar(this).apply{this.max=1000;progress=((value-min)/(max-min)*1000).toInt();setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
                 override fun onProgressChanged(v:SeekBar,p:Int,user:Boolean){label.text="$text：${min+(max-min)*p/1000f}"};override fun onStartTrackingTouch(v:SeekBar)=Unit
                 override fun onStopTrackingTouch(v:SeekBar){action(min+(max-min)*v.progress/1000f)}

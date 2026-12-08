@@ -141,7 +141,7 @@ class SurfaceSandboxActivity : Activity() {
         parent.addView(Button(this).apply{text="下一轮：传感器 / 程序化效果 / 粒子 / 动画资产";setOnClickListener{startActivity(android.content.Intent(this@SurfaceSandboxActivity,P2SandboxActivity::class.java))}})
         fun toggle(label:String,checked:Boolean,change:(Boolean)->Unit) { parent.addView(CheckBox(this).apply { text=label;isChecked=checked;setOnCheckedChangeListener { _,v->change(v) } }) }
         fun slider(label:String,start:Float,end:Float,current:Float,change:(Float)->Unit) {
-            val caption=TextView(this).apply { text="$label：$current";setTextColor(Color.BLACK) };parent.addView(caption)
+            val caption=TextView(this).apply { text="$label：$current";setTextColor(Color.BLACK);lockReadoutHeight() };parent.addView(caption)
             parent.addView(SeekBar(this).apply {
                 max=100;progress=((current-start)/(end-start)*100).roundToInt().coerceIn(0,100)
                 setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {

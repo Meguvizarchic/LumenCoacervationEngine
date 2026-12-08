@@ -307,13 +307,16 @@ class SampleActivity : AppCompatActivity() {
         },
         onSelect = { pager.selectPage(it) },
         onUserInteraction = { reveal.cancel() },
-        onVisualMovement = { lumen.notifyPositionChanged() }
+        // 底栏与选中框自己被拖动/放大，下方内容不动：只按新原点重录，不把整窗切到稳定底图（§4）。
+        // 回调里的 View 只用来定位窗口，引擎会刷新该窗口内所有原点过期的表面。
+        onVisualMovement = { navigation?.let { bar -> lumen.notifySurfaceTransformChanged(bar) } }
     ).also {
+        // 先登记再启用棱镜选中框，之后任何一次形变通知都能取到这一条。
+        navigation = it
         // 底栏自己处理按压/拖动/高光，不参与全局长按弹性（§12.1）。
         it.tag = ElasticInteractionController.EXCLUDED_TAG
         // 选中框效果可插拔：棱镜只换选中框的画法，栏背景仍是当前材质。
         if (settings.prismSelection) it.setPrismSelection(settings.prismSelectionOptions)
-        navigation = it
     }
 
     private fun buildTopBar(palette: LumenPalette) = LinearLayout(this).apply {

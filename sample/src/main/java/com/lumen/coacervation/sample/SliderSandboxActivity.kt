@@ -203,7 +203,8 @@ class SliderSandboxActivity : AppCompatActivity() {
         fluentText: Boolean = false
     ): View {
         val captionColor = if (fluentText) (if (dark) 0xC5FFFFFF.toInt() else 0x9E000000.toInt()) else palette.textSecondary
-        val readout = text(caption, 12f, captionColor)
+        // 单行读数（前缀固定、只有数值后缀在变）：锁定高度后拖动时每帧 setText 不再触发整树重排。
+        val readout = text(caption, 12f, captionColor).apply { lockReadoutHeight() }
         val view = LumenSlider(this).apply {
             contentDescription = caption
             configure(range, palette, appearance, options, value)

@@ -304,6 +304,8 @@ private fun SampleActivity.tuningSlider(
     val title = TextView(context).apply {
         textSize = 13f
         setTextColor(palette.textSecondary)
+        // 单行读数（标签 + 两位小数，宽度恒定）：锁定高度后拖动时每帧 setText 不再触发整树重排。
+        lockReadoutHeight()
     }
     // 固定 0.05 一档：每个范围的端点与默认值 1 都落在整档上。用 progress / 20 而不是 0.05 × progress，
     // 默认档精确等于 1f（0.05f 不能精确表示），拖回原位就是引擎原样。
@@ -532,6 +534,8 @@ internal fun SampleActivity.releaseSlider(
     val title = TextView(context).apply {
         textSize = 13f
         setTextColor(palette.textSecondary)
+        // 单行读数（标签 + 两位小数，宽度恒定）：锁定高度后拖动时每帧 setText 不再触发整树重排。
+        lockReadoutHeight()
     }
     val steps = ((to - from) / step).roundToInt()
     fun valueOf(progress: Int) = (from + progress * step).coerceIn(from, to)

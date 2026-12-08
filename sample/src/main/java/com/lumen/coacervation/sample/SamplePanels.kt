@@ -2,8 +2,11 @@ package com.lumen.coacervation.sample
 
 import android.app.Dialog
 import android.graphics.Typeface
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.View.MeasureSpec
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -63,6 +66,62 @@ private fun SampleActivity.panelAction(text: String, onClick: () -> Unit) = Text
 }
 
 private fun SampleActivity.actionParams() = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+
+/**
+ * 读数行高度锁定（拖动时每帧 `setText` 的单行读数专用）。
+ *
+ * `TextView.checkForRelayout()` 在宽或高为 `WRAP_CONTENT` 时必定 `requestLayout()`，沿父链冒到
+ * `ViewRootImpl` 触发整树 measure/layout 与窗口级 `OnGlobalLayout`（引擎的采样组随之整组置脏）。
+ * 首帧布局后把 `layoutParams.height` 写成实测高度（**只改字段、不 `requestLayout()`**，这一帧已经按
+ * 实测高度排完，写成确定值不改变任何可见结果），之后 `setText` 只重绘这一行。
+ *
+ * 只用于**明确单行**的读数（数值、短标题）：多行诊断串不要用。宽度变化（旋转、分屏、窗口内边距变化）时
+ * 先放回 `WRAP_CONTENT` 重排一次再按新宽度重新锁定；文案变长到超过锁定高度时同样放回重排一次，不会截断。
+ *
+ * 前提：父容器必须是竖向 `LinearLayout`（宽 `MATCH_PARENT`、高 `WRAP_CONTENT`）。只有宽高都不是
+ * `WRAP_CONTENT` 时 `checkForRelayout()` 才不再 `requestLayout()`；放进横向容器会让宽度变成 `WRAP_CONTENT`，
+ * 优化失效且每次改文案仍会多量一次。
+ */
+internal fun TextView.lockReadoutHeight() {
+    var lockedHeight = 0
+    addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+        override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+            val params = layoutParams ?: return
+            if (height <= 0) return
+            if (r - l != or - ol && params.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                // 宽度变了（旋转、分屏、窗口内边距）：放回 WRAP_CONTENT 按新宽度重新量一次再锁。
+                params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                lockedHeight = 0
+                requestLayout()
+                return
+            }
+            if (params.height != lockedHeight) {
+                params.height = height
+                lockedHeight = height
+            }
+        }
+    })
+    // 文案变长到需要更多行时放回 WRAP_CONTENT 重排一次：宁可多排一帧，也绝不截断读数。
+    addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: Editable?) {
+            val params = layoutParams ?: return
+            val locked = lockedHeight
+            if (locked <= 0 || params.height != locked || width <= 0) return
+            // 锁定后 setText 不再 requestLayout，measure 看到相同 spec 会直接跳过 onMeasure、沿用旧的
+            // measuredHeight，兜底从第二帧起就失效。先 forceLayout 强制重新量一次（只作用于本 View）。
+            forceLayout()
+            measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            if (measuredHeight > locked) {
+                params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                lockedHeight = 0
+                requestLayout()
+            }
+        }
+    })
+}
 
 /** §13.1 条目 → 卡片形变。关闭一律走 modals.dismiss（锚点弹窗自动走收起形变）。 */
 internal fun SampleActivity.showMorphPanel(anchor: View) {
@@ -233,6 +292,8 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
             trackBackground = lumen.surface(palette.surface, 20f, com.lumen.coacervation.engine.model.SurfaceRole.SELECTED_ITEM),
             selectedIndex = 2
         ) { index -> MicroMotion.swapText(scrubDescription, "当前档位：${labels[index]}") }
+        // 轨道上贴的是引擎表面：拖动、落位弹动每一帧位移都要通知，否则采样原点滞后、松手才跳变（§4）。
+        onVisualMovement = { lumen.notifySurfaceTransformChanged(it) }
     }
     content.addView(LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -273,6 +334,8 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
             // 拖回原段（没有提交回调）时也不会把下一次点按吞掉。
             post { settledByScrub = false }
         }
+        // 轨道上贴的是引擎表面：拖动、落位弹动每一帧位移都要通知（§4）。
+        onVisualMovement = { lumen.notifySurfaceTransformChanged(it) }
     }
     val rows = listOf(
         listOf("L0 · 被动声明" to "内容规则与主题", "L1 · 内容过滤" to "弹幕与评论", "L2 · 宿主适配" to "Hook 注册与运行状态"),
@@ -316,7 +379,8 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
     content.addView(inlinePager, LinearLayout.LayoutParams(-1, dp(300)))
 
     // 亮度条式滑块：跟随窗口材质（柔光 / Liquid）；引擎自动排除长按弹性，不需要 EXCLUDED_TAG。
-    val sliderDescription = panelText("亮度：60%")
+    // 单行读数：锁定高度后拖动时每帧 setText 不再触发整树重排。
+    val sliderDescription = panelText("亮度：60%").apply { lockReadoutHeight() }
     content.addView(LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(16), dp(18), dp(16))
@@ -469,6 +533,9 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         layoutManager = LinearLayoutManager(context)
         this.adapter = adapter
         isNestedScrollingEnabled = false
+        // 排序只换顺序、条目数与行高都不变：声明尺寸固定后 notifyItemMoved 不再 requestLayout，
+        // 整树重排与窗口级 OnGlobalLayout 都不会发生（它们会让悬浮栏白白重算一次可读性并重录）。
+        setHasFixedSize(true)
         // 列表行背景带控件软阴影：RecyclerView 默认在自身边界裁掉子 View 之外的绘制（§5.6）。
         // 放行两层裁剪并留出内边距，行阴影才能完整画出，而不是在第一/最后一行和左右边缘被切一刀。
         clipChildren = false
@@ -477,7 +544,8 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         // 行内状态自己渐变，不整行交叉淡化一下。
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
     }
-    val status = panelText("顺序：${items.joinToString("、")}")
+    // 落库改文案不再整树重排：高度锁定后 setText 只重绘这一行（文案变长到需要更多行时会自动放回重排）。
+    val status = panelText("顺序：${items.joinToString("、")}").apply { lockReadoutHeight() }
     val depth = ReorderDepthMotion().apply { onVisualMovement = { lumen.notifySurfaceTransformChanged(it) } }
     ItemTouchHelper(LumenReorderCallback(
         canDrag = { true },
@@ -523,6 +591,8 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         layoutManager = GridLayoutManager(context, 3)
         this.adapter = gridAdapter
         isNestedScrollingEnabled = false
+        // 同纵向列表：方块数量与尺寸固定，排序只换位置。
+        setHasFixedSize(true)
         // 同纵向列表：网格方块也有软阴影，父级不得在自身边界裁掉。
         clipChildren = false
         clipToPadding = false
@@ -576,11 +646,14 @@ private fun SampleActivity.buildSlidingChoiceCard(palette: LumenPalette) = Linea
     )
     val status = panelText("当前：标准")
     val titles = ArrayList<TextView>(levels.size)
+    var choiceRef: LumenSlidingSelection? = null
     val choice = LumenSlidingSelection(
         context = context,
         indicatorBackground = lumen.selectionBackground(palette.surface, 14f),
-        notifyPositionChanged = { lumen.notifyPositionChanged() }
+        // 选中框自己滑动、下方内容不动：只按新原点重录，不把整窗切到稳定底图（§4）。
+        notifyPositionChanged = { choiceRef?.let { lumen.notifySurfaceTransformChanged(it) } }
     )
+    choiceRef = choice
     levels.forEach { (title, summary) ->
         val titleView = TextView(context).apply {
             text = title

@@ -312,12 +312,15 @@ internal fun <T> SampleActivity.choiceRow(
     selected: T,
     onChoose: (T) -> Unit
 ): LumenSlidingSelection {
+    var choiceRef: LumenSlidingSelection? = null
     val choice = LumenSlidingSelection(
         context = this,
         indicatorBackground = lumen.surface(palette.surface, 12f, SurfaceRole.SELECTED_ITEM),
         orientation = LinearLayout.HORIZONTAL,
-        notifyPositionChanged = { lumen.notifyPositionChanged() }
+        // 选中框自己滑动、下方内容不动：只按新原点重录，不把整窗切到稳定底图（§4）。
+        notifyPositionChanged = { choiceRef?.let { lumen.notifySurfaceTransformChanged(it) } }
     )
+    choiceRef = choice
     choice.background = lumen.surface(palette.surface, 16f, SurfaceRole.CHIP)
     choice.setPadding(dp(4), dp(4), dp(4), dp(4))
     val titles = options.map { (text, _) ->

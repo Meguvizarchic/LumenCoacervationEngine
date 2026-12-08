@@ -172,7 +172,8 @@ class MaterialOpacitySandboxActivity : Activity() {
     }
 
     private fun buildOptions(parent: LinearLayout) {
-        val title = TextView(this).apply { textSize = 14f; setTextColor(palette.textPrimary) }
+        // 单行读数（标签 + 两位小数）：锁定高度后拖动时每帧 setText 不再触发整树重排。
+        val title = TextView(this).apply { textSize = 14f; setTextColor(palette.textPrimary); lockReadoutHeight() }
         fun show(value: Float) { title.text = "材质浓度 p：${"%.2f".format(value)}" }
         show(1f)
         parent.addView(title)

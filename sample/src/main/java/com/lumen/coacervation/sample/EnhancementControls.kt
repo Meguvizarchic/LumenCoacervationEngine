@@ -87,7 +87,7 @@ internal class EnhancementControls(
         button.setOnClickListener {selected=(selected+1)%values.size;button.text="$label: ${enumLabel(values[selected])}";change(values[selected])};container.addView(button)
     }
     private fun slider(label: String,value: Float,min: Float,max: Float,change:(Float)->Unit){
-        val text=TextView(context).apply {setTextColor(Color.BLACK);this.text="$label: $value"};container.addView(text)
+        val text=TextView(context).apply {setTextColor(Color.BLACK);this.text="$label: $value";lockReadoutHeight()};container.addView(text)
         container.addView(SeekBar(context).apply {
             this.max=1000;progress=((value-min)/(max-min)*1000).toInt().coerceIn(0,1000)
             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
