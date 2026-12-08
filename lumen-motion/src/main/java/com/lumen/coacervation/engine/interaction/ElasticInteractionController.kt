@@ -136,6 +136,8 @@ public class ElasticInteractionController(
     private var lastFrameNanos = 0L
     private var framePosted = false
     private var suppressRemainder = false
+    /** 本次按下命中了协作控件（[COOPERATIVE_TAG]）：卡片形变，控件自己的事件流原样放行。 */
+    private var cooperative = false
     private var interceptParent: ViewParent? = null
     private val clipReliefs = ArrayList<ClipRelief>()
     private var focusObserver: ViewTreeObserver? = null
@@ -209,6 +211,18 @@ public class ElasticInteractionController(
         }
 
         if (event.actionMasked == MotionEvent.ACTION_UP) {
+            if (cooperative && motion == Motion.DRAG) {
+                // 控件自己处理这次抬手（提交选中项）；卡片从当前姿态弹簧回位，事件照常放行。
+                if (event.eventTime - lastMoveTime > 80L) {
+                    xAxis.velocity = 0f
+                    yAxis.velocity = 0f
+                }
+                motion = Motion.RELEASE
+                motionStartedAt = SystemClock.uptimeMillis()
+                lastFrameNanos = 0L
+                scheduleFrame()
+                return original(event)
+            }
             if (suppressRemainder) {
                 suppressRemainder = false
                 releaseIntercept()
@@ -254,6 +268,18 @@ public class ElasticInteractionController(
                 return if (suppressRemainder) true else original(event)
             }
             if (decision == ElasticGestureDecision.CAPTURE || decision == ElasticGestureDecision.DRAG) {
+                if (cooperative) {
+                    // 协作控件保留完整事件流：不发 CANCEL、不吞后续事件，只把形变叠在它外面的卡片上。
+                    if (motion != Motion.DRAG) {
+                        interceptParent = target?.parent
+                        interceptParent?.requestDisallowInterceptTouchEvent(true)
+                        motion = Motion.DRAG
+                        relieveAncestorClipping()
+                        overflowPortal?.attach()
+                    }
+                    dragTo(event.rawX - downX, event.rawY - downY, event.eventTime)
+                    return original(event)
+                }
                 if (!suppressRemainder) {
                     // A parent may have intercepted DOWN despite a clickable descendant hit.
                     // The native pressed state confirms that this candidate received the stream;
@@ -349,7 +375,13 @@ public class ElasticInteractionController(
             clear()
             return
         }
-        val group = resolveMotionGroup(view, hitPath)
+        // 协作控件保留自己的手势；形变交给包着它的卡片（它自己有轨道表面也不当形变组）。
+        cooperative = false
+        val owner = hitPath.lastOrNull { it.tag == COOPERATIVE_TAG }
+        val group = if (owner == null) resolveMotionGroup(view, hitPath) else {
+            cooperative = true
+            resolveCooperativeGroup(owner)
+        }
         // highlightHost 必须在 removeVisual 之后赋值：removeVisual 会把它清空，
         // 而 continuing 分支之外每次新按压都会先清一次旧视觉。提前赋值会让本次
         // 命中的控件丢失，捕获门槛（看命中控件的 pressed 状态）随之失效——
@@ -393,7 +425,7 @@ public class ElasticInteractionController(
             view.addOnAttachStateChangeListener(targetAttachListener)
         }
         highlightHost = view
-        for (ancestor in hitPath) path.add(GeometryStamp(ancestor))
+        for (ancestor in hitPath) path.add(GeometryStamp(ancestor, relaxed = cooperative && ancestor === owner))
         downX = event.rawX
         downY = event.rawY
         downLocalX = hit.x
@@ -544,6 +576,18 @@ public class ElasticInteractionController(
             xAxis.value - grabbedX, yAxis.value - grabbedY)
         notifyPositionChanged(view)
         overflowPortal?.invalidateSelf()
+    }
+
+    /** 协作控件自己不做形变组：往上找第一层有表面的卡片；没有就退回它的父容器。 */
+    private fun resolveCooperativeGroup(owner: View): View {
+        var node = owner.parent as? View
+        while (node != null && node !== root) {
+            val surface = node.background?.alpha ?: 0 > 0
+            val fillsWindow = node.width >= windowContentWidth * .9f && node.height >= windowContentHeight * .9f
+            if (surface && !fillsWindow && node.tag != CONTAINER_TAG && !ElasticClipPolicy.isViewport(node)) return node
+            node = node.parent as? View
+        }
+        return owner.parent as? View ?: owner
     }
 
     /** The visual unit that must bounce: the hit view promoted to its surface owner. */
@@ -919,15 +963,19 @@ public class ElasticInteractionController(
     /** A blocked child blocks its clickable ancestor too; it cannot fall through as empty space. */
     private fun hitTarget(view: View, x: Float, y: Float, resultPath: MutableList<View>, depth: Int): Hit? {
         if (view.visibility != View.VISIBLE || x < 0f || y < 0f || x >= view.width || y >= view.height) return null
+        // 协作控件自管手势：它和它的后代整体命中，不再按"自管控件一律排除"处理。
+        val gestureOwner = view.tag == COOPERATIVE_TAG
         if (depth >= 64 || !view.isEnabled || isExcluded(view) || view.isLongClickable ||
-            view.isContextClickable || view is EditText || view is AbsSeekBar ||
-            // 引擎自带的滑块与 SeekBar 同等：自管按住拖动，不参与长按弹性，宿主无需打 EXCLUDED_TAG。
-            view is LumenSlider ||
-            // Switch rows keep their native press/toggle semantics; the whole row
-            // (track and text alike) opts out of the elastic hold-and-drag gesture.
-            // 来源工程判的是 SwitchCompat / Switch；引擎不依赖 AppCompat，改判"开关类 CompoundButton"
-            // （CheckBox、RadioButton 以外的，含 Switch、SwitchCompat、SwitchMaterial、ToggleButton）。
-            isSwitchLike(view) || !stableTransformAtDown(view) ||
+            view.isContextClickable || view is EditText ||
+            (!gestureOwner && (view is AbsSeekBar ||
+                // 引擎自带的滑块与 SeekBar 同等：自管按住拖动，不参与长按弹性，宿主无需打 EXCLUDED_TAG。
+                view is LumenSlider ||
+                // Switch rows keep their native press/toggle semantics; the whole row
+                // (track and text alike) opts out of the elastic hold-and-drag gesture.
+                // 来源工程判的是 SwitchCompat / Switch；引擎不依赖 AppCompat，改判"开关类 CompoundButton"
+                // （CheckBox、RadioButton 以外的，含 Switch、SwitchCompat、SwitchMaterial、ToggleButton）。
+                isSwitchLike(view))) ||
+            !stableTransformAtDown(view) ||
             (view is TextView && (view.isTextSelectable || view.movementMethod != null))
         ) return Hit(null)
         val role = ElasticEligibilityPolicy.nodeRole(
@@ -937,6 +985,7 @@ public class ElasticInteractionController(
         )
         if (role == ElasticNodeRole.BLOCKED) return Hit(null)
         resultPath.add(view)
+        if (gestureOwner) return Hit(view, x, y)
         if (view is ViewGroup) {
             val children = ArrayList<View>(view.childCount)
             for (index in 0 until view.childCount) children.add(view.getChildAt(index))
@@ -996,7 +1045,7 @@ public class ElasticInteractionController(
         } else view.scaleX == 1f && view.scaleY == 1f
     }
 
-    private class GeometryStamp(source: View) {
+    private class GeometryStamp(source: View, private val relaxed: Boolean = false) {
         val view = WeakReference(source)
         private val parent = WeakReference(source.parent)
         private val width = source.width
@@ -1022,8 +1071,8 @@ public class ElasticInteractionController(
                     v.animation?.hasEnded() == false) &&
                 v.rotation == 0f && v.rotationX == 0f && v.rotationY == 0f &&
                 v.pivotX == pivotX && v.pivotY == pivotY &&
-                v.translationX == (owned?.writtenX ?: x) && v.translationY == (owned?.writtenY ?: y) &&
-                v.scaleX == (owned?.writtenScaleX ?: scaleX) && v.scaleY == (owned?.writtenScaleY ?: scaleY)
+                (relaxed || (v.translationX == (owned?.writtenX ?: x) && v.translationY == (owned?.writtenY ?: y) &&
+                    v.scaleX == (owned?.writtenScaleX ?: scaleX) && v.scaleY == (owned?.writtenScaleY ?: scaleY)))
         }
     }
 
@@ -1164,6 +1213,12 @@ public class ElasticInteractionController(
     companion object {
         /** Set on a custom interaction owner such as LumenNavigationBar, or supply [isExcluded]. */
         const val EXCLUDED_TAG = "lumen.elastic.excluded"
+        /**
+         * Set on a control that owns its own gesture but still wants the card around it to deform:
+         * long-press + drag sinks, follows and stretches the card while the control keeps its whole
+         * event stream (no CANCEL, no swallowed remainder). Applies to any control, engine or host.
+         */
+        const val COOPERATIVE_TAG = "lumen.elastic.cooperative"
         /** A modal/container can host elastic controls but must not itself deform on blank-space taps. */
         const val CONTAINER_TAG = "lumen.elastic.container"
         /** 触点高光的基础 alpha；与改造前 `32 * progress` 的峰值逐字一致。 */

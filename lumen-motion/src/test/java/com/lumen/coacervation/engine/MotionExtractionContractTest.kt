@@ -18,7 +18,10 @@ class MotionExtractionContractTest {
     @Test fun elasticSwitchExclusionIsGeneralizedWithoutAppCompat() {
         val controller = MotionSource.file("ElasticInteractionController")
         assertTrue(controller.contains("view is CompoundButton && view !is CheckBox && view !is RadioButton"))
-        assertTrue(controller.contains("isSwitchLike(view) || !stableTransformAtDown(view)"))
+        // 开关类仍在命中拒绝里，且只对"没有声明协作"的控件生效：协作控件保留自己的手势。
+        assertTrue(controller.contains("!gestureOwner && (view is AbsSeekBar"))
+        assertTrue(controller.contains("isSwitchLike(view))) ||"))
+        assertTrue(controller.contains("!stableTransformAtDown(view)"))
         for ((name, text) in MotionSource.files()) {
             assertFalse(name, text.contains("androidx.appcompat"))
             assertFalse(name, text.contains("androidx.recyclerview"))

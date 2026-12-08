@@ -503,6 +503,7 @@ root（bindRoot）
   - 可选中文本；
   - 能通过触摸滚动的控件（滚动容器、带 `movementMethod` 的文本）。文字超出自身高度但不能滚动的普通 `TextView` 与按钮（大字号、高密度屏常见）仍参与弹性（自 1.4.4）。
 - **自己处理按压/拖动的控件必须打 `ElasticInteractionController.EXCLUDED_TAG`**，否则两套手势会互相抢。包括：`LumenNavigationBar`、`LumenSegmentScrubBar`、`ItemTouchHelper` 管理的列表行、宿主自己的拖动控件。`LumenSlider` 由引擎自动排除（§12.4）。
+- **自带手势的控件也可以让外层卡片一起形变**：给它打 `ElasticInteractionController.COOPERATIVE_TAG`（不要同时打 `EXCLUDED_TAG`，后者优先）。长按后拖动时，控件保留完整事件流（不发 CANCEL、不吞后续事件），形变由它外面最近一层有表面的卡片承担——卡片下沉、跟手、拉伸、回弹，控件自己的拖动、点击、选中照常进行。任何自管手势的控件都适用（引擎或宿主），包括 `LumenSegmentScrubBar`、`LumenSlider`、`SeekBar`；控件自己跟手位移或缩放不会让形变失效。快速拖动（按住不足 160ms 就移动）时全局弹性照常让位，只剩控件自己的手势。
 - 普通装饰角标**应当**保持不可点击、不消费触摸，让命中继续落到图标或可点击包装；**不应**给它设置 `EXCLUDED_TAG`，该标记会阻断覆盖区域及其可点击祖先的弹性命中。需要图标与角标一起形变时，用共同的可点击包装或表面归属组承载两者；任意兄弟布局不会自动组成一个形变组。有独立手势的角标仍遵守上一条的自管控件排除规则。
 - 弹窗的内容容器会被呈现器打上 `CONTAINER_TAG`：容器可以承载参与弹性的控件，但点空白处时容器自己不形变。
 
