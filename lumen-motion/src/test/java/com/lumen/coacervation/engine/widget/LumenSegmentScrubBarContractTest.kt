@@ -55,7 +55,10 @@ class LumenSegmentScrubBarContractTest {
         assertTrue(rebound.contains("landingVelocity = physical.coerceIn(-1f, 1f) * dp(LANDING_KICK_DP_PER_SECOND)"))
         assertTrue(rebound.contains("val bounce = LumenSpring(landing, 0f, landingVelocity,"))
         assertTrue(bar.contains("private const val LANDING_KICK_DP_PER_SECOND"))
-        assertTrue(bar.contains("thumb.translationX = lensX + landing"))
+        assertTrue(bar.contains("val thumbX = lensX + landing"))
+        assertTrue("形变真的变了才通知宿主刷新采样原点",
+            bar.contains("if (thumb.translationX != thumbX) { thumb.translationX = thumbX; moved = true }") &&
+                bar.contains("if (moved) onVisualMovement?.invoke(this)"))
         assertTrue(bar.contains("val squash = (abs(landing) / dp(LANDING_TRAVEL_DP))"))
         // 弹动中途被打断时，残留的冲过头偏移与压扁必须一起清掉。
         assertTrue(MotionSource.functions(bar, "stopRebound").single().contains("landing = 0f"))

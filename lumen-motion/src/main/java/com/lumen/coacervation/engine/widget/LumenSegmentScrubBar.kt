@@ -74,6 +74,12 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
     /** 拖动结束（松手或取消）：最终档位与松手速度（档/秒，静止超过 100ms 记 0）。先于 [onSelect] 触发。 */
     var onScrubEnd: ((Int, Float) -> Unit)? = null
 
+    /**
+     * 本控件与滑块子 View 的位移/缩放（拖动、落位弹动、按压）每一帧回调；宿主接引擎的 `notifySurfaceTransformChanged`，
+     * 否则贴在轨道上的引擎表面采样原点停在旧位置、松手才跳变（适配标准 §4）。不接则不产生任何回调。
+     */
+    var onVisualMovement: ((View) -> Unit)? = null
+
     fun interface OnScrubListener {
         fun onScrub(position: Float)
     }
@@ -530,15 +536,21 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
 
     private fun applyVisuals() {
         if (count == 0) return
+        var moved = false
         val travel = NavigationBarMotion.travelClampScale(offsetX, offsetY, maximumTravel)
-        translationX = offsetX * travel
-        translationY = offsetY * travel
+        val x = offsetX * travel
+        val y = offsetY * travel
+        if (translationX != x) { translationX = x; moved = true }
+        if (translationY != y) { translationY = y; moved = true }
         val lensX = NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth
         // 落位弹动：沿行进方向冲过头再弹回，同时横向压扁、纵向鼓起。
         val squash = (abs(landing) / dp(LANDING_TRAVEL_DP)).coerceIn(0f, 1.5f)
-        thumb.translationX = lensX + landing
-        thumb.scaleX = NavigationBarMotion.lensScaleX(press) * (1f - squash * LANDING_SQUASH_X)
-        thumb.scaleY = NavigationBarMotion.lensScaleY(press) * (1f + squash * LANDING_SQUASH_Y)
+        val thumbX = lensX + landing
+        val thumbScaleX = NavigationBarMotion.lensScaleX(press) * (1f - squash * LANDING_SQUASH_X)
+        val thumbScaleY = NavigationBarMotion.lensScaleY(press) * (1f + squash * LANDING_SQUASH_Y)
+        if (thumb.translationX != thumbX) { thumb.translationX = thumbX; moved = true }
+        if (thumb.scaleX != thumbScaleX) { thumb.scaleX = thumbScaleX; moved = true }
+        if (thumb.scaleY != thumbScaleY) { thumb.scaleY = thumbScaleY; moved = true }
         val nearest = displayedPosition.roundToInt().coerceIn(0, count - 1)
         for (i in 0 until count) {
             val step = ((1f - abs(displayedPosition - i)).coerceIn(0f, 1f) * 32f).roundToInt()
@@ -564,6 +576,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
             viewShiftX = translationX - initialOffsetX,
             viewShiftY = translationY - initialOffsetY
         )
+        if (moved) onVisualMovement?.invoke(this)
     }
 
     private fun resetInteraction() {

@@ -23,7 +23,8 @@ import kotlin.math.roundToInt
  * - 选中框用 [View.layout] 直接摆放，**逐帧不 requestLayout**（来源每帧改 `layoutParams.height`，整棵树逐帧重新布局）；
  * - 中途改目标保留速度（来源从零速度重新起步），见 [SlidingSelectionMotion]；
  * - 选中框按整块矩形滑动：竖向列表、横向分段、换行都适用（来源只做竖向）；
- * - 每帧调用 [notifyPositionChanged]，高级材质的玻璃采样跟着选中框走（适配标准 §4）；
+ * - 每帧调用 [notifyPositionChanged]，高级材质的玻璃采样跟着选中框走（适配标准 §4）。选中框滑动时下方内容
+ *   并没有滑动，宿主应当传 `notifySurfaceTransformChanged(选中框)`：只按新原点重录，不把整窗切到稳定底图；
  * - 选中的行被长按拖动形变时，选中框同步跟随行的位移与缩放，不会留在原地；
  * - 标题高亮按"选中框盖住这一行多少"连续计算（[setOnHighlightListener]）：来源只渐变新旧两行，连点三个选项时
  *   第一行会停在半高亮，中途改向时旧行颜色也会跳一下；按覆盖比例算天然连续，长距离滑动时途经的行也会被扫亮。
@@ -31,7 +32,7 @@ import kotlin.math.roundToInt
  * 用法：
  * ```
  * val choice = LumenSlidingSelection(context, lumen.selectionBackground(radiusDp = 14f),
- *     notifyPositionChanged = lumen::notifyPositionChanged)
+ *     notifyPositionChanged = { lumen.notifySurfaceTransformChanged(choice) })
  * labels.forEach { choice.addOption(createRow(it)) }
  * choice.onSelect = { index -> save(index) }
  * choice.setOnHighlightListener { index, weight -> titleOf(index).setTextColor(blend(normal, accent, weight)) }

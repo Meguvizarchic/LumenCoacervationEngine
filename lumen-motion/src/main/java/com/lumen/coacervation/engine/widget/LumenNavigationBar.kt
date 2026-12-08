@@ -573,12 +573,14 @@ public class LumenNavigationBar(
         return moved
     }
 
-    /** Prism frame source tick: advances only the pill. No glow update and no host movement callback. */
+    /** Prism frame source tick: advances only the pill. No glow update and no full visual pass; the host is
+     *  notified only when the selection actually moved, so a surface bound to the pill keeps its sampling origin. */
     private fun prismFrame() {
         val renderer = prism ?: run { stopPrismFrames(); return }
         // The press and rebound animators already drive applyVisuals this frame.
         if (pressAnimator?.isRunning == true || reboundAnimator?.isRunning == true) return
-        applyPrism(renderer, NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth)
+        // 棱镜帧直接改选中框的 translation/scale：宿主把引擎表面接到选中框上时同样要逐帧通知。
+        if (applyPrism(renderer, NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth)) onVisualMovement()
         if (!renderer.needsFrames()) stopPrismFrames()
     }
 

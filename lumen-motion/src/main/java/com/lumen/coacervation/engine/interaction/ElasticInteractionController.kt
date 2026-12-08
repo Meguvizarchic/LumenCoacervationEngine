@@ -581,6 +581,9 @@ public class ElasticInteractionController(
             sx = 1f + (sx - 1f) * fraction
             sy = 1f + (sy - 1f) * fraction
         }
+        // 只有形变真的变了才通知宿主：按住不动时不该续期"表面变换"窗口，否则窗口内的真实滚动
+        // 会被当成表面变换而失去整窗抑制。
+        val moved = view.translationX != tx || view.translationY != ty || view.scaleX != sx || view.scaleY != sy
         owned.record(tx, ty, sx, sy)
         view.translationX = tx
         view.translationY = ty
@@ -588,7 +591,7 @@ public class ElasticInteractionController(
         view.scaleY = sy
         highlight?.update(pressAxis.value, xAxis.value, yAxis.value, xAxis.velocity, yAxis.velocity,
             xAxis.value - grabbedX, yAxis.value - grabbedY)
-        notifyPositionChanged(view)
+        if (moved) notifyPositionChanged(view)
         overflowPortal?.invalidateSelf()
     }
 

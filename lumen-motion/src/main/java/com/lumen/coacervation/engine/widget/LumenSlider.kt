@@ -687,7 +687,7 @@ public class LumenSlider @JvmOverloads constructor(
         val moved = sx != appliedScaleX || sy != appliedScaleY || thumbX != appliedThumbX ||
             thumbSx != appliedThumbScaleX || thumbSy != appliedThumbScaleY
         // 槽体（窗口材质表面）只随轨道层变换移动。镜片自绘轨道内容，不采样背景，无需通知。
-        if (sx != appliedScaleX || sy != appliedScaleY) skin?.notifyPositionChanged(this)
+        if (sx != appliedScaleX || sy != appliedScaleY) skin?.notifySurfaceTransformChanged(this)
         if (moved && kind == SliderKind.PRISM) thumb.invalidate()
         appliedScaleX = sx; appliedScaleY = sy; appliedThumbX = thumbX
         appliedThumbScaleX = thumbSx; appliedThumbScaleY = thumbSy

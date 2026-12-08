@@ -84,12 +84,13 @@ class NavigationBarPrismTest {
         assertTrue(bar.contains("if (renderer == null || !renderer.ready || child !is NavigationItem) return super.drawChild(canvas, child, drawingTime)"))
     }
 
-    @Test fun prismFrameTickTouchesNeitherGlowNorHost() {
+    @Test fun prismFrameTickLeavesGlowAndTheFullVisualPassAloneButNotifiesMovedSelection() {
         val bar = MotionSource.file("LumenNavigationBar")
         val tick = bar.after("private fun prismFrame() {").before("/** Keeps the jelly springs")
         assertFalse(tick.contains("glow."))
-        assertFalse(tick.contains("onVisualMovement"))
         assertFalse(tick.contains("applyVisuals("))
+        // 选中框真的动了才通知宿主：宿主把引擎表面接到选中框上时，采样原点必须跟着走（适配标准 §4）。
+        assertTrue(tick.contains("if (applyPrism(renderer, NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth)) onVisualMovement()"))
         assertTrue(tick.contains("if (pressAnimator?.isRunning == true || reboundAnimator?.isRunning == true) return"))
         // Pager swipes do not squash the pill; only the user's scrub or its rebound do.
         assertTrue(bar.contains("trackVelocity = (touchActive && gesture.intent == NavigationBarIntent.SCRUB) || indicatorSettling,"))
