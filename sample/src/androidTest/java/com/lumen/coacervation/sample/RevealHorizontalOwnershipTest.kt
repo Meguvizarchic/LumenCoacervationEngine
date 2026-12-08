@@ -266,18 +266,56 @@ class RevealHorizontalOwnershipTest {
 
     @Test fun detachingTheTargetStopsTheOwnedHorizontalPlan() {
         withFixture { scenario, fixture ->
-            scenario.onActivity { assumeTrue(ValueAnimator.areAnimatorsEnabled()); fixture.start() }
-            await(scenario) { fixture.horizontal.scrollX > 0 && fixture.completions == 0 }
+            // 声明在 try 之外：finally 还要摘掉这个监听。
             var stoppedAt = -1
-            scenario.onActivity {
-                (fixture.target.parent as ViewGroup).removeView(fixture.target)
-                stoppedAt = fixture.horizontal.scrollX
-            }
-            await(scenario) { !fixture.reveal.isActive }
-            SystemClock.sleep(300)
-            scenario.onActivity {
-                assertEquals(stoppedAt, fixture.horizontal.scrollX)
-                assertEquals(0, fixture.completions)
+            var detacher: ViewTreeObserver.OnPreDrawListener? = null
+            try {
+                // Start from settled geometry: withFixture only guarantees the outer/目标 laid out, and a
+                // still-pending first layout can hold the main thread long enough for the whole 250 ms plan
+                // to land in a single frame.
+                await(scenario) {
+                    !fixture.outer.isLayoutRequested && !fixture.target.isLayoutRequested &&
+                        fixture.horizontal.isLaidOut && fixture.horizontal.width > 0
+                }
+                // The detach has to be taken from a real in-between frame. Polling it from the test thread
+                // races the 250 ms plan: every `onActivity` round-trip waits on the main thread, so a slow
+                // device can straddle the entire scroll and only ever observe the completed reveal, after
+                // which `completions == 0` is unreachable forever and the wait degrades into the 5 s timeout.
+                // Latching it from a pre-draw listener observes every frame the plan actually writes, and
+                // still requires an owned, rendered, not-yet-completed reveal before detaching.
+                scenario.onActivity {
+                    assumeTrue(ValueAnimator.areAnimatorsEnabled())
+                    val observer = fixture.outer.viewTreeObserver
+                    val listener = object : ViewTreeObserver.OnPreDrawListener {
+                        override fun onPreDraw(): Boolean {
+                            if (stoppedAt < 0 && fixture.reveal.isActive && fixture.horizontal.scrollX > 0 &&
+                                fixture.completions == 0) {
+                                (fixture.target.parent as ViewGroup).removeView(fixture.target)
+                                stoppedAt = fixture.horizontal.scrollX
+                                if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                            }
+                            return true
+                        }
+                    }
+                    detacher = listener
+                    // Installed before start(), so this frame precedes reveal's own listener and its
+                    // detach is observed by the same pre-draw dispatch.
+                    observer.addOnPreDrawListener(listener)
+                    fixture.start()
+                }
+                await(scenario) { stoppedAt > 0 }
+                await(scenario) { !fixture.reveal.isActive }
+                SystemClock.sleep(300)
+                scenario.onActivity {
+                    assertEquals(stoppedAt, fixture.horizontal.scrollX)
+                    assertEquals(0, fixture.completions)
+                }
+            } finally {
+                scenario.onActivity {
+                    detacher?.let { listener ->
+                        fixture.outer.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+                    }
+                }
             }
         }
     }
