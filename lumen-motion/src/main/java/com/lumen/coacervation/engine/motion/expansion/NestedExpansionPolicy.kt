@@ -6,6 +6,7 @@ public object NestedExpansionPolicy {
         (height - descendantShrink).coerceAtLeast(0f) * (1f - progress.coerceAtLeast(0f))
 
     /** 子级引起的前序行收缩必须先进入自然行顶，再做父级的牌堆折叠。 */
+    @Deprecated("保留仅为公开 API 兼容；控制器已改用 AccordionStackPolicy 的整牌抽出")
     fun rowTop(index: Int, layoutTop: Float, precedingOffset: Float, progress: Float, peek: Float): Float =
         ExpansionMotionPolicy.rowFoldedTop(index, layoutTop + precedingOffset, progress, peek)
 

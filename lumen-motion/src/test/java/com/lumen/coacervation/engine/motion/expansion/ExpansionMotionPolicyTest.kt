@@ -235,6 +235,8 @@ class ExpansionMotionPolicyTest {
         val tall = ExpansionMotionPolicy.Spring(p = 0f, target = 1f).apply { adoptTravel(6000f, 2.75f) }
         val shortFrames = stepUntilRest(short)
         assertEquals("短分节接管行程后刚度与节奏不变", ExpansionMotionPolicy.STIFFNESS, shortAdopted.stiffness, 0f)
+        assertEquals("旧式单参调用不带密度：刚度保持原值",
+            ExpansionMotionPolicy.STIFFNESS, ExpansionMotionPolicy.Spring().apply { adoptTravel(6000f) }.stiffness, 0f)
         assertEquals(shortFrames, stepUntilRest(shortAdopted))
         val mediumFrames = stepUntilRest(medium)
         val tallFrames = stepUntilRest(tall)

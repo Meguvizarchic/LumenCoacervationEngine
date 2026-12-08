@@ -504,7 +504,7 @@ class ReturnRecoilPolicyTest {
         val leases = source.after("internal class ElasticViewTransformLeases").before("internal class ElasticDepthPose")
         val layer = source.after("internal class ElasticDepthLayer").before("internal class ElasticReturnRecoil")
         val driver = source.after("internal class ElasticReturnRecoil private constructor")
-        assertTrue(transforms.contains("WeakHashMap<View, ElasticDepthLayer>()"))
+        assertTrue(transforms.contains("fun acquireDepth(view: View): ElasticDepthLayer = depths[view]?.takeIf { it.active }"))
         assertFalse(layer.contains("val view: View"))
         for (forbidden in listOf("postFrameCallback", "OnPreDrawListener", "ValueAnimator", "Matrix(", "FloatArray(", "IntArray(")) {
             assertFalse(forbidden, transforms.contains(forbidden) || layer.contains(forbidden))

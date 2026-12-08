@@ -168,6 +168,7 @@ public class SectionExpansionController(
     private var retiring = false
     private var ancestors: List<ViewGroup> = emptyList()
     private var ownShrink = 0f
+    private var nestedShrink = 0f
     private var targetShrink = 0f
     private var revealedHeight = 0f
 
@@ -715,6 +716,7 @@ public class SectionExpansionController(
                     }
                 }
                 val height = controller.contentHeightPx.toFloat()
+                controller.nestedShrink = nested
                 controller.ownShrink = NestedExpansionPolicy.ownShrink(height, nested, controller.spring.p)
                 controller.targetShrink = NestedExpansionPolicy.ownShrink(height, targetNested, controller.spring.target)
                 controller.revealedHeight = (height - nested - controller.ownShrink).coerceAtLeast(0f)
@@ -744,8 +746,11 @@ public class SectionExpansionController(
                 if (view !== controller.card && view.layoutParams?.height != ViewGroup.LayoutParams.WRAP_CONTENT) continue
                 val index = controller.ancestors.indexOf(view)
                 if (index >= 0) {
-                    val levels = controller.rowLevels.count { it.chainIndex <= index }
-                    height -= controller.shrinkThrough(controller.ownShrink, levels)
+                    // 卡片自身的行层不算（与裁剪层同口径）；其他祖先按"含自己那一层"换算。
+                    val levels = if (view === controller.card) controller.rowLevels.count { it.chainIndex < index }
+                    else controller.rowLevels.count { it.chainIndex <= index }
+                    // 孙级收缩与本级收缩都要扣：内容可见高度是两者之差。
+                    height -= controller.shrinkThrough(controller.ownShrink + controller.nestedShrink, levels)
                 }
             }
             return height.coerceAtLeast(0f)
@@ -836,6 +841,9 @@ public class SectionExpansionController(
             private var depth: ElasticDepthLayer? = null
 
             fun scale(view: View, factor: Float) {
+                // 外部写入者接管过这一行：旧层已让位，必须重新申请，否则这一行会在剩余过渡里永久失去景深。
+                val current = depth
+                if (current != null && !ElasticViewTransforms.ownsDepth(view, current)) depth = null
                 if (depth == null && factor != 1f) depth = ElasticViewTransforms.acquireDepth(view)
                 depth?.setFactor(view, factor)
             }

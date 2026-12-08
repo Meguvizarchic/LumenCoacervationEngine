@@ -122,7 +122,8 @@ internal object ElasticViewTransforms {
         if (observers.isEmpty()) depthObservers.remove(view)
     }
 
-    fun acquireDepth(view: View): ElasticDepthLayer = depths[view]
+    /** 已让位的旧层（墓碑）不再复用：外部写入者接管后又归还时，必须重新申请一层。 */
+    fun acquireDepth(view: View): ElasticDepthLayer = depths[view]?.takeIf { it.active }
         ?: ElasticDepthLayer(capture(view)).also { depths[view] = it }
 
     internal fun ownsDepth(view: View, layer: ElasticDepthLayer): Boolean = depths[view] === layer

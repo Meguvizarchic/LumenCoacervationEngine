@@ -129,11 +129,12 @@ public object ExpansionMotionPolicy {
         var stiffness: Float = STIFFNESS
             private set
 
-        fun adoptTravel(travelPx: Float, density: Float = 1f) {
+        fun adoptTravel(travelPx: Float, density: Float = Float.NaN) {
             val (p, v) = restThresholds(travelPx)
             restP = p
             restV = v
-            stiffness = stiffnessFor(if (density.isFinite() && density > 0f) travelPx / density else travelPx)
+            // 只有带真实密度的调用才按内容长度放软；旧式单参调用沿用原刚度，行为逐字不变。
+            stiffness = if (density.isFinite() && density > 0f) stiffnessFor(travelPx / density) else STIFFNESS
         }
 
         fun step(dtSeconds: Float): Boolean {
@@ -165,6 +166,7 @@ public object ExpansionMotionPolicy {
      * 内容整体淡入曲线：前 ~55% 行程完成显现，尾段留给位移归位，
      * 避免"p 快结束时文字还在淡入"的拖尾感。
      */
+    @Deprecated("保留仅为公开 API 兼容；控制器已改用 AccordionStackPolicy 的整牌抽出与遮挡")
     fun contentAlpha(p: Float): Float = (p / 0.55f).coerceIn(0f, 1f)
 
     /**
@@ -172,6 +174,7 @@ public object ExpansionMotionPolicy {
      * 该行在 featherPx 行程内线性显现；沿以下/以上为 1/0。
      * 纯几何——行高不一、收起反向、中途打断全部自动正确。
      */
+    @Deprecated("保留仅为公开 API 兼容；控制器已改用 AccordionStackPolicy 的整牌抽出与遮挡")
     fun rowReveal(clipY: Float, drawnTop: Float, featherPx: Float): Float {
         if (featherPx <= 0f) return if (clipY >= drawnTop) 1f else 0f
         return ((clipY - drawnTop) / featherPx).coerceIn(0f, 1f)
@@ -183,6 +186,7 @@ public object ExpansionMotionPolicy {
      * index·stackPeekPx 的等差牌堆。行序单调保持（永不互穿），底部行
      * 行程最大——链式折叠/扇出由几何次序自动产生，打断反向直接倒带。
      */
+    @Deprecated("保留仅为公开 API 兼容；控制器已改用 AccordionStackPolicy 的整牌抽出与遮挡")
     fun rowFoldedTop(
         index: Int,
         rowTopPx: Float,
