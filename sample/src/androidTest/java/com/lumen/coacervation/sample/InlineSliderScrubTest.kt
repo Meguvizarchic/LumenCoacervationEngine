@@ -282,13 +282,24 @@ class InlineSliderScrubTest {
 
     /**
      * 帧采样在主线程；手势必须由测试线程注入（sendPointerSync 不能在主线程调用）。
-     * 采样只在首个 DOWN 发出之后才允许结束：静止态谓词在手势前就为真，否则会在注入前放行。
+     *
+     * 采样从首个事件发出后开始，但**手势注入期间只采样、不收尾**：DOWN 之后、滑块还没动的那一帧，
+     * 静止谓词同样为真，若此时就收尾，拖动过程中的峰值（页面跟随、卡片形变、落位压扁）一个都采不到，
+     * 断言会在手势还没走完时提前执行。
      */
     private fun Fixture.framesDuring(message: String, gesture: (() -> Unit) -> Unit, sample: () -> Boolean) {
-        val armed = AtomicBoolean(false)
-        val watch = FrameWatch(root, {}, { armed.get() && sample() })
+        val started = AtomicBoolean(false)
+        val finished = AtomicBoolean(false)
+        val watch = FrameWatch(root, {}, {
+            when {
+                !started.get() -> false
+                !finished.get() -> { sample(); false }
+                else -> sample()
+            }
+        })
         try {
-            gesture { armed.set(true) }
+            gesture { started.set(true) }
+            finished.set(true)
             watch.await(message)
         } finally {
             watch.close()
