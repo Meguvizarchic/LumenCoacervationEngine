@@ -61,5 +61,8 @@ class ElasticCooperativeContractTest {
         assertTrue(controller.contains("private class GeometryStamp(source: View, private val relaxed: Boolean = false)"))
         // 协作控件自管几何：布局位置、滚动与变换都不参与"还是不是按下那一刻"的判读。
         assertTrue(controller.contains("if (!relaxed && (v.width != width || v.height != height || v.left != left || v.top != top ||"))
+        // 仍可用的控件必须继续算"没变"：写成 v.isEnabled 会让每一次长按都判失效，捕获整体失灵。
+        val stamp = MotionSource.functions(controller, "matches").single()
+        assertTrue(stamp.contains("v.visibility != View.VISIBLE || !v.isEnabled ||"))
     }
 }

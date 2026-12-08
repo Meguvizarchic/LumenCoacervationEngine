@@ -1082,7 +1082,7 @@ public class ElasticInteractionController(
 
         fun matches(owned: ElasticTransformLeases.Lease<ElasticViewTransformOwner>?): Boolean {
             val v = view.get() ?: return false
-            if (!v.isAttachedToWindow || v.visibility != View.VISIBLE || v.isEnabled || v.parent !== parent.get()) return false
+            if (!v.isAttachedToWindow || v.visibility != View.VISIBLE || !v.isEnabled || v.parent !== parent.get()) return false
             // 协作控件自管几何：布局位置、滚动与变换都不参与"还是不是按下那一刻"的判读。
             if (!relaxed && (v.width != width || v.height != height || v.left != left || v.top != top ||
                     v.scrollX != scrollX || v.scrollY != scrollY)) return false
