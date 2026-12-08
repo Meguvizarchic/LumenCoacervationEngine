@@ -138,6 +138,7 @@ public class ElasticInteractionController(
     private var suppressRemainder = false
     /** 本次按下命中了协作控件（[COOPERATIVE_TAG]）：卡片形变，控件自己的事件流原样放行。 */
     private var cooperative = false
+    private var cooperativeOwner: View? = null
     private var interceptParent: ViewParent? = null
     private val clipReliefs = ArrayList<ClipRelief>()
     private var focusObserver: ViewTreeObserver? = null
@@ -217,6 +218,9 @@ public class ElasticInteractionController(
                     xAxis.velocity = 0f
                     yAxis.velocity = 0f
                 }
+                gate.yield()
+                pointerId = MotionEvent.INVALID_POINTER_ID
+                releaseIntercept()
                 motion = Motion.RELEASE
                 motionStartedAt = SystemClock.uptimeMillis()
                 lastFrameNanos = 0L
@@ -271,7 +275,8 @@ public class ElasticInteractionController(
                 if (cooperative) {
                     // 协作控件保留完整事件流：不发 CANCEL、不吞后续事件，只把形变叠在它外面的卡片上。
                     if (motion != Motion.DRAG) {
-                        interceptParent = target?.parent
+                        // 从协作控件的父容器起禁止拦截：控件与卡片之间的中间容器也不能把事件截走。
+                        interceptParent = cooperativeOwner?.parent ?: target?.parent
                         interceptParent?.requestDisallowInterceptTouchEvent(true)
                         motion = Motion.DRAG
                         relieveAncestorClipping()
@@ -318,6 +323,8 @@ public class ElasticInteractionController(
     fun clear() {
         gate.yield()
         pointerId = MotionEvent.INVALID_POINTER_ID
+        cooperative = false
+        cooperativeOwner = null
         releaseIntercept()
         removeVisual(restore = true, releaseLease = true)
     }
@@ -377,10 +384,17 @@ public class ElasticInteractionController(
         }
         // 协作控件保留自己的手势；形变交给包着它的卡片（它自己有轨道表面也不当形变组）。
         cooperative = false
+        cooperativeOwner = null
         val owner = hitPath.lastOrNull { it.tag == COOPERATIVE_TAG }
         val group = if (owner == null) resolveMotionGroup(view, hitPath) else {
             cooperative = true
+            cooperativeOwner = owner
             resolveCooperativeGroup(owner)
+        }
+        if (group == null) {
+            // 协作控件外面没有可形变的卡片（只剩窗口根或整屏容器）：不参与弹性，事件原样放行。
+            clear()
+            return
         }
         // highlightHost 必须在 removeVisual 之后赋值：removeVisual 会把它清空，
         // 而 continuing 分支之外每次新按压都会先清一次旧视觉。提前赋值会让本次
@@ -578,8 +592,11 @@ public class ElasticInteractionController(
         overflowPortal?.invalidateSelf()
     }
 
-    /** 协作控件自己不做形变组：往上找第一层有表面的卡片；没有就退回它的父容器。 */
-    private fun resolveCooperativeGroup(owner: View): View {
+    /**
+     * 协作控件自己不做形变组：往上找第一层有表面的卡片。窗口根、整屏容器、只承载的容器与滚动视口
+     * 都不当形变组；一路找不到就返回 null，让这次按下不参与弹性。
+     */
+    private fun resolveCooperativeGroup(owner: View): View? {
         var node = owner.parent as? View
         while (node != null && node !== root) {
             val surface = node.background?.alpha ?: 0 > 0
@@ -587,7 +604,7 @@ public class ElasticInteractionController(
             if (surface && !fillsWindow && node.tag != CONTAINER_TAG && !ElasticClipPolicy.isViewport(node)) return node
             node = node.parent as? View
         }
-        return owner.parent as? View ?: owner
+        return null
     }
 
     /** The visual unit that must bounce: the hit view promoted to its surface owner. */
@@ -985,7 +1002,6 @@ public class ElasticInteractionController(
         )
         if (role == ElasticNodeRole.BLOCKED) return Hit(null)
         resultPath.add(view)
-        if (gestureOwner) return Hit(view, x, y)
         if (view is ViewGroup) {
             val children = ArrayList<View>(view.childCount)
             for (index in 0 until view.childCount) children.add(view.getChildAt(index))
@@ -1025,6 +1041,8 @@ public class ElasticInteractionController(
             ) return Hit(null)
             return Hit(view, x, y)
         }
+        // 协作控件自身也可命中（滑块、留白处）：它内部被排除或自管的子控件仍会阻断它。
+        if (gestureOwner) return Hit(view, x, y)
         resultPath.removeAt(resultPath.lastIndex)
         return null
     }
@@ -1064,15 +1082,16 @@ public class ElasticInteractionController(
 
         fun matches(owned: ElasticTransformLeases.Lease<ElasticViewTransformOwner>?): Boolean {
             val v = view.get() ?: return false
-            return v.isAttachedToWindow && v.visibility == View.VISIBLE && v.isEnabled &&
-                v.parent === parent.get() && v.width == width && v.height == height &&
-                v.left == left && v.top == top && v.scrollX == scrollX && v.scrollY == scrollY &&
-                ElasticEligibilityPolicy.unchangedOpacity(alpha, v.alpha, v.hasTransientState(),
-                    v.animation?.hasEnded() == false) &&
-                v.rotation == 0f && v.rotationX == 0f && v.rotationY == 0f &&
-                v.pivotX == pivotX && v.pivotY == pivotY &&
-                (relaxed || (v.translationX == (owned?.writtenX ?: x) && v.translationY == (owned?.writtenY ?: y) &&
-                    v.scaleX == (owned?.writtenScaleX ?: scaleX) && v.scaleY == (owned?.writtenScaleY ?: scaleY)))
+            if (!v.isAttachedToWindow || v.visibility != View.VISIBLE || v.isEnabled || v.parent !== parent.get()) return false
+            // 协作控件自管几何：布局位置、滚动与变换都不参与"还是不是按下那一刻"的判读。
+            if (!relaxed && (v.width != width || v.height != height || v.left != left || v.top != top ||
+                    v.scrollX != scrollX || v.scrollY != scrollY)) return false
+            if (!ElasticEligibilityPolicy.unchangedOpacity(alpha, v.alpha, v.hasTransientState(),
+                    v.animation?.hasEnded() == false)) return false
+            if (v.rotation != 0f || v.rotationX != 0f || v.rotationY != 0f ||
+                v.pivotX != pivotX || v.pivotY != pivotY) return false
+            return relaxed || (v.translationX == (owned?.writtenX ?: x) && v.translationY == (owned?.writtenY ?: y) &&
+                v.scaleX == (owned?.writtenScaleX ?: scaleX) && v.scaleY == (owned?.writtenScaleY ?: scaleY))
         }
     }
 
