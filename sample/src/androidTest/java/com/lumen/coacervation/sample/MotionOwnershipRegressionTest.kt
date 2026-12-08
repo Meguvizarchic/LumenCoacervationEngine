@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
@@ -214,22 +215,52 @@ class MotionOwnershipRegressionTest {
                 reveal = LumenReveal(Color.GREEN)
             }
             idle()
+            // 声明在 try 之外：finally 还要摘掉这个监听。
+            var stoppedAt = -1
+            var midway: ViewTreeObserver.OnPreDrawListener? = null
             try {
+                // Start from settled geometry: a still-pending first layout can hold the main thread
+                // long enough for the whole 250 ms plan to land in a single frame, and the mid-flight
+                // band below would then never be observable at all.
+                await(scenario) {
+                    outer.isLaidOut && target.isAttachedToWindow && target.width > 0 && horizontal.width > 0
+                }
+                // The cancel has to be taken from a real in-between frame. Polling it from the test
+                // thread races the 250 ms plan: every `onActivity` round-trip waits on the main
+                // thread, so a slow device can straddle the entire scroll and only ever observe
+                // `scrollX == expectedX`, after which the band is unreachable forever and the wait
+                // degrades into the 3 s timeout. Latching it from a pre-draw listener observes every
+                // frame the plan actually writes, and still requires the position to be strictly
+                // between 0 and the natural endpoint before cancelling.
                 scenario.onActivity {
                     assertTrue(ValueAnimator.areAnimatorsEnabled())
                     expectedX = (target.right - horizontal.width + (12 * horizontal.resources.displayMetrics.density).toInt())
                         .coerceAtMost(horizontal.getChildAt(0).width - horizontal.width)
                     assertTrue(expectedX > 0)
                     assertEquals(0, outer.scrollY)
+                    if (cancelMidway) {
+                        val observer = horizontal.viewTreeObserver
+                        val listener = object : ViewTreeObserver.OnPreDrawListener {
+                            override fun onPreDraw(): Boolean {
+                                if (stoppedAt < 0 && reveal.isActive &&
+                                    horizontal.scrollX in 1 until expectedX) {
+                                    stoppedAt = horizontal.scrollX
+                                    reveal.cancel()
+                                    if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                                }
+                                return true
+                            }
+                        }
+                        midway = listener
+                        observer.addOnPreDrawListener(listener)
+                    }
                     reveal.reveal(outer, target, highlight = false, afterReveal = {
                         completed++
                         callbackX = horizontal.scrollX
                     })
                 }
                 if (cancelMidway) {
-                    await(scenario) { horizontal.scrollX in 1 until expectedX }
-                    var stoppedAt = -1
-                    scenario.onActivity { stoppedAt = horizontal.scrollX; reveal.cancel() }
+                    await(scenario) { stoppedAt > 0 }
                     SystemClock.sleep(LumenReveal.SCROLL_DURATION_MS + 100)
                     scenario.onActivity {
                         assertEquals(stoppedAt, horizontal.scrollX)
@@ -245,7 +276,14 @@ class MotionOwnershipRegressionTest {
                         assertFalse(reveal.isActive)
                     }
                 }
-            } finally { scenario.onActivity { reveal.cancel() } }
+            } finally {
+                scenario.onActivity {
+                    midway?.let { listener ->
+                        horizontal.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+                    }
+                    reveal.cancel()
+                }
+            }
         }
     }
 
