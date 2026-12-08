@@ -24,6 +24,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -40,7 +41,7 @@ class InlineSliderScrubTest {
     @Test fun draggingTheThumbScrubsTheInlinePagerAndCommitsTheNearestSegment() = withFixture { f ->
         val slot = f.slider.width / 3f
         var maxPage = 0f
-        f.frames("The scrub must settle on the nearest segment", { f.drag(from = 0f, to = 1.45f * slot, hold = 0L) }) {
+        f.framesDuring("The scrub must settle on the nearest segment", { arm -> f.drag(from = 0f, to = 1.45f * slot, hold = 0L, onDown = arm) }) {
             maxPage = maxOf(maxPage, f.pager.pagePosition)
             f.pager.isSettled && f.sliderQuiet()
         }
@@ -55,10 +56,50 @@ class InlineSliderScrubTest {
         }
     }
 
+    @Test fun draggingAcrossTwoSegmentsKeepsSliderAndPageOnTheSameSegment() = withFixture { f ->
+        val slot = f.slider.width / 3f
+        f.framesDuring("A two-segment scrub must settle on the far segment",
+            { arm -> f.drag(from = 0f, to = 2.3f * slot, hold = 0L, onDown = arm) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main {
+            assertEquals("The slider commits the nearest segment", 2, f.sliderSelected())
+            assertEquals("and the page must land on the same one", 2, f.pager.selectedPage)
+            assertEquals(2f, f.pager.pagePosition, .0001f)
+        }
+    }
+
+    @Test fun aTapRightAfterAScrubStillSwitchesThePage() = withFixture { f ->
+        val slot = f.slider.width / 3f
+        f.framesDuring("The scrub must settle on the next segment", { arm -> f.drag(from = 0f, to = 1.4f * slot, hold = 240L, onDown = arm) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main { assertEquals(1, f.pager.selectedPage) }
+        f.framesDuring("A tap right after a page-switching scrub must switch again", { arm -> f.tap(2, onDown = arm) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main {
+            assertEquals("The tap must commit", 2, f.sliderSelected())
+            assertEquals("and the page must follow", 2, f.pager.selectedPage)
+        }
+        // 拖回原段（没有提交回调）后点按，同样不能被吞掉。
+        f.framesDuring("The scrub back to the same segment must settle", { arm -> f.drag(from = 0f, to = -slot * .3f, hold = 0L, onDown = arm) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main { assertEquals(2, f.pager.selectedPage) }
+        f.framesDuring("A tap after a same-segment scrub must switch", { arm -> f.tap(0, onDown = arm) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main {
+            assertEquals(0, f.sliderSelected())
+            assertEquals(0, f.pager.selectedPage)
+        }
+    }
+
     @Test fun longPressDragOnACooperativeSliderDeformsTheCardWithoutCancellingTheScrub() = withFixture(cooperative = true) { f ->
         val slot = f.slider.width / 3f
         var deformed = 0f
-        f.frames("The cooperative drag must settle", { f.drag(from = 0f, to = 1.3f * slot, hold = 240L) }) {
+        f.framesDuring("The cooperative drag must settle", { arm -> f.drag(from = 0f, to = 1.3f * slot, hold = 240L, onDown = arm) }) {
             deformed = maxOf(deformed, abs(f.card.scaleX - 1f) + abs(f.card.scaleY - 1f) + abs(f.card.translationX) / f.dp(1))
             f.pager.isSettled && f.sliderQuiet() && f.card.scaleX == 1f && f.card.scaleY == 1f && f.card.translationX == 0f
         }
@@ -73,7 +114,7 @@ class InlineSliderScrubTest {
     @Test fun anExcludedSliderScrubsWithoutDeformingTheCard() = withFixture(cooperative = false) { f ->
         val slot = f.slider.width / 3f
         var deformed = 0f
-        f.frames("The excluded drag must settle", { f.drag(from = 0f, to = 1.3f * slot, hold = 240L) }) {
+        f.framesDuring("The excluded drag must settle", { arm -> f.drag(from = 0f, to = 1.3f * slot, hold = 240L, onDown = arm) }) {
             deformed = maxOf(deformed, abs(f.card.scaleX - 1f) + abs(f.card.scaleY - 1f) + abs(f.card.translationX) / f.dp(1))
             f.pager.isSettled && f.sliderQuiet()
         }
@@ -83,26 +124,33 @@ class InlineSliderScrubTest {
         }
     }
 
-    @Test fun landingBouncesFollowTheTravelDirectionOnSliderAndPage() = withFixture { f ->
+    @Test fun tappingASegmentSlidesTheThumbContinuouslyAndBouncesOnlyOnTheSlider() = withFixture { f ->
         val slot = f.slider.width / 3f
         val thumb = f.slider.getChildAt(0)
-        fun tapAndWatch(index: Int, direction: Float): Pair<Float, Float> {
-            var overshoot = 0f
-            var pageSquash = 0f
+        fun tapAndWatch(index: Int): Triple<Float, Float, Boolean> {
+            var minScale = 1f
+            var pageSquash = 1f
+            var intermediate = false
+            val start = thumb.translationX
             val target = index * slot
-            f.frames("Tap on segment $index must land", { f.tap(index) }) {
-                overshoot = if (direction > 0f) maxOf(overshoot, thumb.translationX - target)
-                else minOf(overshoot, thumb.translationX - target)
+            f.framesDuring("Tap on segment $index must land", { arm -> f.tap(index, onDown = arm) }) {
+                val x = thumb.translationX
+                minScale = minOf(minScale, thumb.scaleX)
                 pageSquash = minOf(pageSquash, f.pager.scaleX)
+                if (x > minOf(start, target) + f.dp(2) && x < maxOf(start, target) - f.dp(2)) intermediate = true
                 f.pager.isSettled && f.sliderQuiet() && f.pager.scaleX == 1f && f.pager.scaleY == 1f
             }
-            return overshoot to pageSquash
+            return Triple(minScale, pageSquash, intermediate)
         }
-        val (rightThumb, rightPage) = tapAndWatch(2, 1f)
-        val (leftThumb, leftPage) = tapAndWatch(0, -1f)
-        assertTrue("The thumb must overshoot to the right when moving right: $rightThumb", rightThumb > f.dp(1))
-        assertTrue("and to the left when moving left: $leftThumb", leftThumb < -f.dp(1))
-        assertTrue("The page must take a directional landing squeeze: $rightPage", rightPage < .999f && leftPage < .999f)
+        val (rightScale, rightPage, rightContinuous) = tapAndWatch(2)
+        val (leftScale, leftPage, leftContinuous) = tapAndWatch(0)
+        assertTrue("The thumb must slide through intermediate positions when moving right", rightContinuous)
+        assertTrue("and when moving left", leftContinuous)
+        // 轻点没有按压缩放：横向压扁只可能来自落位弹动（方向由契约测试守住）。
+        assertTrue("Landing must squash the thumb when moving right: $rightScale", rightScale < .99f)
+        assertTrue("and when moving left: $leftScale", leftScale < .99f)
+        assertEquals("The page itself must not bounce", 1f, rightPage, 1e-6f)
+        assertEquals("The page itself must not bounce", 1f, leftPage, 1e-6f)
     }
 
     private class Fixture(val activity: SurfaceSandboxActivity, cooperative: Boolean) {
@@ -141,7 +189,12 @@ class InlineSliderScrubTest {
             }
             slider.onScrubStart = { scrubStarts++; pager.beginScrub() }
             slider.onScrub = LumenSegmentScrubBar.OnScrubListener { scrubPositions += it; pager.scrubTo(it) }
-            slider.onScrubEnd = { _, velocity -> scrubEnds++; settledByScrub = true; pager.endScrub(velocity) }
+            slider.onScrubEnd = { _, velocity ->
+                scrubEnds++
+                settledByScrub = true
+                pager.endScrub(velocity)
+                slider.post { settledByScrub = false }
+            }
             pager.onPageSelected = { slider.setSelectedIndex(it) }
             card.addView(slider, LinearLayout.LayoutParams(-1, dp(56)))
             repeat(3) { index ->
@@ -176,11 +229,13 @@ class InlineSliderScrubTest {
             try { InstrumentationRegistry.getInstrumentation().sendPointerSync(event) } finally { event.recycle() }
         }
 
-        /** Press on the selected thumb, optionally hold, then drag horizontally. */
-        fun drag(from: Float, to: Float, hold: Long) {
-            val start = point(slider.width / 6f + from, slider.height / 2f)
+        /** Press on the currently selected thumb, optionally hold, then drag horizontally. */
+        fun drag(from: Float, to: Float, hold: Long, onDown: () -> Unit = {}) {
+            val thumb = slider.getChildAt(0)
+            val start = point(thumb.translationX + thumb.width / 2f + from, slider.height / 2f)
             val down = SystemClock.uptimeMillis()
             send(down, 0, MotionEvent.ACTION_DOWN, start[0], start[1])
+            onDown()
             if (hold > 0L) SystemClock.sleep(hold)
             for (step in 1..10) {
                 send(down, step, MotionEvent.ACTION_MOVE, start[0] + (to - from) * step / 10f, start[1])
@@ -189,11 +244,12 @@ class InlineSliderScrubTest {
             send(down, 11, MotionEvent.ACTION_UP, start[0] + (to - from), start[1])
         }
 
-        fun tap(index: Int) {
+        fun tap(index: Int, onDown: () -> Unit = {}) {
             val slot = slider.width / 3f
             val center = point(slot * (index + .5f), slider.height / 2f)
             val down = SystemClock.uptimeMillis()
             send(down, 0, MotionEvent.ACTION_DOWN, center[0], center[1])
+            onDown()
             send(down, 1, MotionEvent.ACTION_UP, center[0], center[1])
         }
 
@@ -208,8 +264,10 @@ class InlineSliderScrubTest {
 
     private fun withFixture(cooperative: Boolean = true, test: (Fixture) -> Unit) {
         ActivityScenario.launch(SurfaceSandboxActivity::class.java).use { scenario ->
-            lateinit var f: Fixture
-            scenario.onActivity { f = Fixture(it, cooperative) }
+            var created: Fixture? = null
+            scenario.onActivity { created = Fixture(it, cooperative) }
+            // 夹具没建成就在这里失败：finally 只会清理已经建好的那一个，不会用未初始化的字段盖住真实原因。
+            val f = requireNotNull(created)
             try {
                 f.frames("Attach and lay out the slider") {
                     f.root.hasWindowFocus() && f.slider.width > 0 && f.pager.width > 0 && !f.root.isLayoutRequested
@@ -221,6 +279,21 @@ class InlineSliderScrubTest {
 
     private fun Fixture.frames(message: String, start: () -> Unit = {}, sample: () -> Boolean) =
         FrameWatch(root, start, sample).use { it.await(message) }
+
+    /**
+     * 帧采样在主线程；手势必须由测试线程注入（sendPointerSync 不能在主线程调用）。
+     * 采样只在首个 DOWN 发出之后才允许结束：静止态谓词在手势前就为真，否则会在注入前放行。
+     */
+    private fun Fixture.framesDuring(message: String, gesture: (() -> Unit) -> Unit, sample: () -> Boolean) {
+        val armed = AtomicBoolean(false)
+        val watch = FrameWatch(root, {}, { armed.get() && sample() })
+        try {
+            gesture { armed.set(true) }
+            watch.await(message)
+        } finally {
+            watch.close()
+        }
+    }
 
     private class FrameWatch(private val view: View, start: () -> Unit, sample: () -> Boolean) : AutoCloseable {
         private val done = CountDownLatch(1)
@@ -251,6 +324,13 @@ class InlineSliderScrubTest {
             }
         }
         fun await(message: String) { assertTrue(message, done.await(8, TimeUnit.SECONDS)); failure?.let { throw it } }
-        override fun close() { main { observer.removeOnDrawListener(draw); failure?.let { throw it } } }
+        override fun close() {
+            main {
+                closed = true
+                view.removeCallbacks(sampleDrawnFrame)
+                if (observer.isAlive) observer.removeOnDrawListener(draw)
+                failure?.let { throw it }
+            }
+        }
     }
 }

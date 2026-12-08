@@ -266,7 +266,13 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         ) { index -> if (settledByScrub) settledByScrub = false else inlinePager.selectPage(index) }
         onScrubStart = { inlinePager.beginScrub() }
         onScrub = LumenSegmentScrubBar.OnScrubListener { inlinePager.scrubTo(it) }
-        onScrubEnd = { _, velocity -> settledByScrub = true; inlinePager.endScrub(velocity) }
+        onScrubEnd = { _, velocity ->
+            settledByScrub = true
+            inlinePager.endScrub(velocity)
+            // 这次松手的提交回调（若有）在同一个调用栈里紧随其后；整段手势处理完再复位，
+            // 拖回原段（没有提交回调）时也不会把下一次点按吞掉。
+            post { settledByScrub = false }
+        }
     }
     val rows = listOf(
         listOf("L0 · 被动声明" to "内容规则与主题", "L1 · 内容过滤" to "弹幕与评论", "L2 · 宿主适配" to "Hook 注册与运行状态"),
