@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.expansion
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.contract.MotionSource
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +44,29 @@ class SectionExpansionWiringTest {
         assertTrue(controller.contains("AnimatorDurationScale.current(card.context)"))
         assertTrue(offsets.contains("recordLayered(view, y)"))
         assertTrue(offsets.contains("state.deck?.restore(view)"))
+    }
+
+    /**
+     * 瞬时位移（兄弟收起的跟随、抽牌的行偏移）不能被当成静止基线：回弹租约的 `original` 记的是
+     * 启动那一刻 View 上的平移，重新登记 View 时照抄它就会把那段位移永久留下（子级卡片错位）。
+     */
+    @Test fun followerBaselineSurvivesTransientOffsetsAndRecoilTakeover() {
+        val controller = source("SectionExpansionController.kt")
+        assertTrue("基线必须按 View 跨分节、跨帧保留",
+            controller.contains("private val rests = java.util.WeakHashMap<View, Rest>()"))
+        val baseline = controller.after("private fun baseline(view: View): Float")
+            .before("const val CARD_CORNER_DP")
+        assertTrue("View 仍停在上次写入值时沿用旧基线",
+            baseline.contains("abs(current - recorded.lastWritten) <= BASELINE_EPSILON"))
+        assertTrue("回弹正在写它时也沿用旧基线",
+            baseline.contains("abs(current - (recoil.writtenY + recoil.layeredY)) <= BASELINE_EPSILON"))
+        assertTrue("只有别的写入者重新定过基线才改用新值",
+            baseline.contains("return lease?.original?.translationY ?: current"))
+        assertTrue("登记与每次写回都要维护基线",
+            controller.contains("val rest = baseline(view)") &&
+                controller.contains("rests.getOrPut(view) { Rest(state.originalY) }.lastWritten = y"))
+        assertFalse("静止位不能再直接取回弹租约的原值",
+            controller.contains("ElasticViewTransforms.leases.current(view)?.original?.translationY\n                ?: ElasticViewTransforms.baseY(view)"))
     }
 
     @Test fun sectionLengthScalesTheSpringThroughDensity() {

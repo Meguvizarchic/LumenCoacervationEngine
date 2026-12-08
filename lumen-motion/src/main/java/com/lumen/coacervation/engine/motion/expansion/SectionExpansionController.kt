@@ -806,10 +806,9 @@ public class SectionExpansionController(
 
     /** 先累加所有兄弟贡献，再叠加行折叠；最后一个使用者退出才还原真实原值。 */
     private class MotionOffsets {
-        private class State(view: View) {
+        private class State(rest: Float) {
             // 基线要取"回弹接管之前"的值：回弹的姿态是可叠加的，写回时单独叠上去。
-            val originalY = ElasticViewTransforms.leases.current(view)?.original?.translationY
-                ?: ElasticViewTransforms.baseY(view)
+            val originalY = rest
             var preceding = 0f
             var translation = 0f
             var used = false
@@ -915,7 +914,11 @@ public class SectionExpansionController(
             }
         }
 
-        private fun state(view: View): State = states.getOrPut(view) { State(view) }.also { it.used = true }
+        private fun state(view: View): State = states.getOrPut(view) {
+            val rest = baseline(view)
+            rests[view] = Rest(rest).also { it.lastWritten = ElasticViewTransforms.baseY(view) }
+            State(rest)
+        }.also { it.used = true }
 
         fun follow(view: View, offset: Float) {
             val state = state(view)
@@ -959,6 +962,7 @@ public class SectionExpansionController(
                 ElasticViewTransforms.write(view, ElasticViewTransforms.baseX(view), y,
                     ElasticViewTransforms.baseScaleX(view), ElasticViewTransforms.baseScaleY(view))
                 recordLayered(view, y)
+                rests.getOrPut(view) { Rest(state.originalY) }.lastWritten = y
                 if (state.deckUsed) state.deck?.apply(view)
                 if (!state.used) iterator.remove()
             }
@@ -971,6 +975,7 @@ public class SectionExpansionController(
                 ElasticViewTransforms.write(view, ElasticViewTransforms.baseX(view), y,
                     ElasticViewTransforms.baseScaleX(view), ElasticViewTransforms.baseScaleY(view))
                 recordLayered(view, y)
+                rests.getOrPut(view) { Rest(state.originalY) }.lastWritten = y
             }
             states.clear()
         }
@@ -1031,6 +1036,36 @@ public class SectionExpansionController(
          */
         val takeovers = java.util.WeakHashMap<View, ClipTakeover>()
         val frames = java.util.WeakHashMap<View, MotionFrame>()
+
+        /**
+         * 手风琴位移的静止基线，按 View 记账。
+         *
+         * 瞬时位移（兄弟收起时的跟随、抽牌时的行偏移）会留在 View 上，也会被回弹租约记进 `original`。
+         * 之后重新登记这个 View 时若把那份瞬时值当成静止位，位移就永远还原不回去——子级卡片停在
+         * "上一个兄弟收起时"的位置（2026-12-08 真机复现）。所以基线跨分节、跨帧保留：View 仍停在
+         * 上次写入值、或正由回弹写入时沿用旧基线；只有别的写入者重新定过基线才改用新值。
+         */
+        private class Rest(val y: Float) {
+            var lastWritten = y
+        }
+
+        private val rests = java.util.WeakHashMap<View, Rest>()
+
+        /** 两次写入相差不超过它就视为"没有人动过"。 */
+        private const val BASELINE_EPSILON = .01f
+
+        private fun baseline(view: View): Float {
+            val current = ElasticViewTransforms.baseY(view)
+            val lease = ElasticViewTransforms.leases.current(view)
+            val recorded = rests[view]
+            if (recorded != null) {
+                if (abs(current - recorded.lastWritten) <= BASELINE_EPSILON) return recorded.y
+                val recoil = lease?.takeIf { it.owner.get()?.returnRecoil == true }
+                if (recoil != null &&
+                    abs(current - (recoil.writtenY + recoil.layeredY)) <= BASELINE_EPSILON) return recorded.y
+            }
+            return lease?.original?.translationY ?: current
+        }
 
         /** 与四个分节卡片 `skinCardBackground(surface, 12f)` 的圆角一致。 */
         const val CARD_CORNER_DP = 12f
