@@ -214,11 +214,12 @@
   - 翻页器；
   - 弹窗进出场；
   - 共享元素转场；
-  - 拖拽排序；
+  - 拖拽排序（引擎已给出逐帧钩子，用 `notifySurfaceTransformChanged`，见 §12.5）；
   - 展开/收起。
 - 翻页器、弹窗这类同一帧里会同时改 `translation` 和 `visibility` 的宿主，**必须**在两者**都**应用之后再通知。否则引擎会按半新半旧的几何采样一帧，出现一帧错位。
 - `notifyPositionChanged()` 很廉价，只是标记脏并按帧合并。同一帧里多次调用不会重复工作，宿主不需要自己节流；滚动的同步通知与它分开，不提前刷新尚未完成的动画变换。
 - 从 1.5.4 起，宿主**可以**传 `notifyPositionChanged(changedView)` 缩小到该 View 所在的已知窗口；它仍刷新该窗口内所有需要更新的表面，并非只刷新 View 子树。未知或脱离窗口的 View 使用原全窗口保底。旧无参入口继续有效；内置长按弹性交互自动传递窗口提示，宿主不必修改原接入。
+- 只是**表面自己被变换**、它下面的内容并没有滑动时（长按拖动排序的行、抬起缩放），宿主**应当**改用 `notifySurfaceTransformChanged(changedView)`：引擎照常按新原点重录，但**不**因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下。行拖动期间窗口滚动（含 `RecyclerView` 的自动滚动）同样不触发整窗抑制。内容真的在表面下方滑动时仍然用 `notifyPositionChanged` / `notifyScrollPositionChanged`。排序的接法见 §12.5。
 - `onDispatchTouchEvent(event)` 的转发时机见 §2.1。
 
 ## 5. 表面
@@ -564,6 +565,12 @@ root（bindRoot）
 - 拖动中途**不得**向适配器提交外部数据。`ItemTouchHelper` 正持有被拖行的索引，外部提交会把顺序弹回去。只在 `onMove` 里同步本地顺序，在 `onDrop` 里一次性提交。
 - **应当**关掉默认的 change 交叉淡化（`supportsChangeAnimations = false`）。
 - 过滤、搜索视图下，可见顺序与存储顺序不同构，**应当**通过 `canDrag` 禁用拖拽。
+- 行带引擎表面时，**必须**接上 `onVisualMovement = { lumen.notifySurfaceTransformChanged(it) }`（§4）。被拖行的位移由
+  `ItemTouchHelper` 逐帧写 `translationX/Y`，`ReorderDepthMotion` 逐帧写 `scaleX/Y` 与透明度，都不重录显示列表；
+  不通知的话玻璃采样停在旧原点，放手后才一次性对齐，行背景会跳一下。用 `ReorderDepthMotion` 时**必须**同时设
+  它的 `onVisualMovement`：落地回弹比回调自己的尾帧窗口长。不接则不产生任何逐帧回调。
+- 排序用 `notifySurfaceTransformChanged` 而不是 `notifyPositionChanged`：行自己被拖动，下面的内容并没有滑动，
+  引擎只按新原点重录，**不**因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下。
 
 ## 13. 打开、关闭与可打断动画（`lumen-motion`）
 

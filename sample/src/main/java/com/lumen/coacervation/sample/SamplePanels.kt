@@ -478,7 +478,7 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
     }
     val status = panelText("顺序：${items.joinToString("、")}")
-    val depth = ReorderDepthMotion()
+    val depth = ReorderDepthMotion().apply { onVisualMovement = { lumen.notifySurfaceTransformChanged(it) } }
     ItemTouchHelper(LumenReorderCallback(
         canDrag = { true },
         onMove = { from, to ->
@@ -491,7 +491,9 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         motion = object : ReorderMotion {
             override fun onLift(view: View, targetScale: Float) = depth.lift(view, targetScale)
             override fun onDrop(view: View) = depth.drop(view)
-        }
+        },
+        // 行的位移与海拔缩放都不重录显示列表：逐帧通知，玻璃采样才跟着行走（§4）。
+        onVisualMovement = { lumen.notifySurfaceTransformChanged(it) }
     )).attachToRecyclerView(list)
     content.addView(list, LinearLayout.LayoutParams(-1, -2))
     content.addView(status, cardParams())
@@ -539,7 +541,8 @@ internal fun SampleActivity.buildListPage(content: LinearLayout, palette: LumenP
         motion = object : ReorderMotion {
             override fun onLift(view: View, targetScale: Float) = depth.lift(view, targetScale)
             override fun onDrop(view: View) = depth.drop(view)
-        }
+        },
+        onVisualMovement = { lumen.notifySurfaceTransformChanged(it) }
     )).attachToRecyclerView(gridList)
     content.addView(gridList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     content.addView(TextView(this).apply {

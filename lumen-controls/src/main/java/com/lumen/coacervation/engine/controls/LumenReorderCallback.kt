@@ -1,6 +1,9 @@
 package com.lumen.coacervation.engine.controls
 
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.animation.PathInterpolator
 import android.os.Handler
 import android.os.Looper
@@ -9,6 +12,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
+import java.lang.ref.WeakReference
 import kotlin.math.hypot
 
 /**
@@ -27,6 +31,12 @@ import kotlin.math.hypot
  *               等所有交叠拖拽结束后，每次完成的拖拽仅通知一次；宿主在这里提交排序。
  * @param directions 允许的拖动方向（`ItemTouchHelper.UP` 等的组合）；null 表示按布局自动判断（适配标准 §14.5）：
  *   网格与瀑布流四个方向，横向列表左右，竖向列表上下。
+ * @param onVisualMovement 行被拖动、回位或还原期间的**每一帧**回调（适配标准 §4）。带引擎表面的行只靠
+ *   `translationX/Y`、`scaleX/Y` 移动时不重录显示列表，玻璃采样会停在旧原点、放手后才突然对齐。宿主在这里
+ *   调用 `LumenActivityDelegate.notifySurfaceTransformChanged(view)`（行自己被拖动，下面的内容没有滑动）。
+ *   回调里的 View 只是窗口提示，引擎会刷新该窗口内所有原点过期的表面；同一帧多次回调不会重复工作。
+ *   用 `ReorderDepthMotion` 接管外观时**必须**同时设它的 `onVisualMovement`：落地回弹比这里的尾帧窗口长。
+ *   不传则不产生任何逐帧回调。
  */
 public class LumenReorderCallback @JvmOverloads constructor(
     private val canDrag: (position: Int) -> Boolean,
@@ -34,7 +44,8 @@ public class LumenReorderCallback @JvmOverloads constructor(
     private val onDrop: (finalPosition: Int) -> Unit,
     private val directions: Int? = null,
     /** 拾起/放下的外观接管；为空时用内置的放大、降透明与回位动画。 */
-    private val motion: ReorderMotion? = null
+    private val motion: ReorderMotion? = null,
+    private val onVisualMovement: ((View) -> Unit)? = null
 ) : ReorderCleanupCallback() {
 
     /** 当前是否有行正被拖动（宿主据此暂停外部数据提交）。 */
@@ -51,6 +62,29 @@ public class LumenReorderCallback @JvmOverloads constructor(
             val position = drops.poll() ?: break
             onDrop(position)
         }
+    }
+
+    private var moved: WeakReference<View>? = null
+    /** 行确实还在手上（拾起到松手之间）；松手后由 [notifyUntil] 兜住回位与还原动画的尾帧。 */
+    private var held = false
+    private var notifyUntil = 0L
+    private var framesPosted = false
+    private val frame = Choreographer.FrameCallback {
+        framesPosted = false
+        val view = moved?.get()
+        // 只看"还在手上"与时间窗：clearView 若因为 helper 被拆、行被回收而永远不来，循环也一定会自己停。
+        if (view == null || !view.isAttachedToWindow || (!held && SystemClock.uptimeMillis() >= notifyUntil)) {
+            moved = null
+            return@FrameCallback
+        }
+        onVisualMovement?.invoke(view)
+        postFrame()
+    }
+
+    private fun postFrame() {
+        if (framesPosted || onVisualMovement == null) return
+        framesPosted = true
+        Choreographer.getInstance().postFrameCallback(frame)
     }
 
     override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
@@ -88,6 +122,17 @@ public class LumenReorderCallback @JvmOverloads constructor(
                     .setInterpolator(settleEase)
                     .setDuration(LIFT_MS).start()
             }
+            // 跟手拖动与回位都只改 translation，逐帧通知宿主刷新引擎采样原点。
+            // 尾帧窗口不清零：新拖动只换掉窗口提示（引擎按窗口刷新），上一行的尾帧仍在同一窗口内被刷新。
+            moved = WeakReference(view)
+            held = true
+            postFrame()
+        } else {
+            // 松手：回位滑行最长 DROP_SETTLE_MAX_MS，之后还有一次还原动画。
+            held = false
+            notifyUntil = maxOf(notifyUntil,
+                SystemClock.uptimeMillis() + DROP_SETTLE_MAX_MS + DROP_RESTORE_MS)
+            postFrame()
         }
     }
 
@@ -117,6 +162,10 @@ public class LumenReorderCallback @JvmOverloads constructor(
                 .setInterpolator(settleEase)
                 .setDuration(DROP_RESTORE_MS).start()
         }
+        // 回位已经结束，但还原动画（或接管实现的下落弹簧）还要跑几帧：最后一次通知并跟到它结束。
+        notifyUntil = maxOf(notifyUntil, SystemClock.uptimeMillis() + DROP_RESTORE_MS)
+        onVisualMovement?.invoke(viewHolder.itemView)
+        postFrame()
         if (!drops.finish(viewHolder, viewHolder.bindingAdapterPosition)) return
         isDragging = drops.isDragging
         if (!isDragging && drops.hasCompletedDrops && !deliveryPosted) {

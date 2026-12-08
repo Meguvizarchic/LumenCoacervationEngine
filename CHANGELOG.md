@@ -6,6 +6,13 @@
 
 ### 新增
 
+- 排序拖动逐帧通知引擎刷新采样原点：`LumenReorderCallback` 新增可选 `onVisualMovement: ((View) -> Unit)?`（被拖行拖动、回位与还原的每一帧回调，不传则不产生任何逐帧回调），`ReorderDepthMotion` 新增同名属性（拾起/下落弹簧与落地回弹的每一帧）。此前被拖行的位移与缩放只改 RenderNode、不重录显示列表，玻璃采样停在旧原点，放手后才一次性对齐。
+- `LumenActivityDelegate.notifySurfaceTransformChanged(changedView)`（`GlowEngine` 同名方法默认转发到 `notifyPositionChanged(changedView)`）：用于"只是这个表面自己被变换、下面的内容没有滑动"的场景（长按拖动排序的行）。引擎照常按新原点重录，但不因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下；行拖动期间窗口滚动（含 RecyclerView 自动滚动）同样不触发整窗抑制。内容真的在表面下方滑动时仍用 `notifyPositionChanged` / `notifyScrollPositionChanged`。
+
+### 修复
+
+- 协作模式的几何印章把"控件仍可用"写反成 `v.isEnabled`，任何可用控件的每一次长按都被判成已变化，长按拖拽捕获整体失效（远端四档模拟器冒烟大面积失败）。现改回 `!v.isEnabled`，并补了契约断言。
+
 - 可选桥 `lumen-bridge-meguviz-android`（未发布，默认不进构建，`docs/MEGUVIZ_BRIDGE.md`）：Activity 上一行接入 `openLumenSurfaces()`（自动打开只读窗口会话并交给生命周期；重复调用返回同一会话，参数冲突、非主线程、Activity 已销毁或不是 LifecycleOwner 时直接报错；默认配色跟随深浅色），已有窗口会话的宿主用 `WindowSession.openLumenSurfaces()`；会话随窗口会话关闭，不另登记 Activity 回调；版本由 `platform(meguviz-bom)` 对齐。Meguviz 1.2.0 上 Maven Central 之前只在 `-Plumen.meguviz=true` 的本地构建里存在，CI、JitPack 与不用 Meguviz 的宿主不受影响。Sample 同时多一个演示页 `MeguvizBridgeActivity` 与设备测试 `MeguvizBridgeTest`、`MeguvizBridgeBenchmarkTest`：只用 Lumen、各自管理、桥接三种写法在 Xiaomi 2210132C 上的卡片窗口像素逐个相同（含退到后台再回来），首帧、滚动帧 p50/p90、静止与后台唤醒、PSS、接入分配与冷启动没有可分辨的差别。
 
 ## [1.6.4] - 2026-12-06

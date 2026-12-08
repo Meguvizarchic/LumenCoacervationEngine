@@ -61,10 +61,33 @@ class ReorderDepthMotionTest {
         val drop = MotionSource.functions(motion, "drop").first { it.contains("held = false") }
         assertTrue("放下时重置交棒标志，确保这次下落会触底", drop.contains("handedOver = false"))
         assertTrue("落地走统一后端，不在排序回调里自写形变",
-            land.contains("LumenRecoil.start(view, landing, null, null)?.release()"))
+            land.contains("LumenRecoil.start(view, landing,") && land.contains("null)?.release()"))
+        assertTrue("落地回弹的每一帧也要通知宿主刷新采样原点，且保留默认的子树重绘",
+            land.contains("if (host == null) null else { v -> ElasticReturnRecoil.invalidateSurfaces(v); host(v) }"))
         assertTrue("落地的边取行的下沿、上沿被拉下：与收回回弹同一套深度隐喻",
             land.contains("ReturnRecoilEdges(bottom = height), ReturnRecoilEdges(),") &&
                 land.contains("titleTravelX = 0f, titleTravelY = height, hasTitle = true,"))
+    }
+
+    /** 形变只改 scale/alpha，不重录显示列表：不逐帧通知的话，玻璃采样停在旧原点、落地后才突然对齐。 */
+    @Test fun everyDeformingFrameNotifiesTheHostSoSurfacesFollowTheRow() {
+        val frame = MotionSource.functions(motion, "doFrame").single()
+        val write = frame.indexOf("view.alpha = fade.value.coerceIn(0f, 1f)")
+        val notify = frame.lastIndexOf("notify?.invoke(view)")
+        assertTrue("写完缩放与透明度之后必须通知宿主", write >= 0 && notify > write)
+        val snap = frame.indexOf("view.alpha = alphaTarget.coerceIn(0f, 1f)")
+        val firstNotify = frame.indexOf("notify?.invoke(view)")
+        assertTrue("系统关闭动画时直接落位的那一帧也要通知", snap >= 0 && firstNotify > snap)
+        assertTrue("拾起/下落弹簧与落地回弹共用同一个通知入口",
+            motion.contains("public var onVisualMovement: ((View) -> Unit)? = null") &&
+                motion.contains("lifter.notify = value"))
+        // 一次性归位的三条路径（不认识的行、回收、动画被关）同样改变了几何，不能漏通知。
+        val fallback = MotionSource.functions(motion, "drop").first { it.contains("notify?.invoke(view)") }
+        assertTrue("没接管过的行兜底还原后也要通知",
+            fallback.indexOf("view.alpha = 1f") in 0 until fallback.indexOf("notify?.invoke(view)"))
+        val cancel = MotionSource.functions(motion, "cancel").first { it.contains("LumenRecoil.cancel(view)") }
+        assertTrue("回收还原后也要通知",
+            cancel.indexOf("view.alpha = 1f") in 0 until cancel.indexOf("notify?.invoke(view)"))
     }
 
     @Test fun cancellationRestoresScaleAlphaAndClearsAnyRecoil() {

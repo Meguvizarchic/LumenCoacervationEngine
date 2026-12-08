@@ -7,6 +7,7 @@
 `LumenEffectLayer.workDiagnostics(): LumenEffectWorkDiagnostics` 返回累计 configure、grain 重算和 gradient 构建次数；查询不重置计数。它与既有 `LumenEffectDiagnostics` 分开，保留旧构造及 `copy` 的二进制签名。
 
 `LumenActivityDelegate.notifyPositionChanged(changedView: View)` 提供可选窗口提示；原有无参全窗口入口保持。未知范围使用全窗口兼容路径。
+`LumenActivityDelegate.notifySurfaceTransformChanged(changedView: View)` 用于「只是这个表面自己被变换、下面的内容没有滑动」（长按拖动排序的行、抬起缩放）：照常按新原点重录，但不因此把整窗切到稳定底图并降级着色；`GlowEngine` 的默认实现转发到 `notifyPositionChanged(changedView)`。
 
 `GlowEngine.notifyPositionChanged(changedView: View)` 的默认实现转发原有无参方法；旧实现无需补方法。仅 Liquid 在已知窗口上缩小入队范围，仍按完整矩阵及可见性判断刷新，不截取脏矩形。
 
@@ -61,7 +62,7 @@
 | | `val effectTuning: LumenEffectTuning`（自 1.1.0；首次读取后缓存） | §2.5 |
 | | `val controlShadow: LumenControlShadowOptions`（自 1.5.0；首次读取后缓存，改动重建 Activity 生效） | §5.6 |
 | 会话 | `fun prepare()`、`fun bindRoot(root: View, onFailure: (() -> Unit)? = null): Boolean` | §2.3、§2.4 |
-| 通知 | `fun onDispatchTouchEvent(event: MotionEvent)`、`fun notifyPositionChanged()`、`fun notifyScrollPositionChanged(scrollHost: View)`、`fun bindContentSource(view: View)` | §4、§6.1 |
+| 通知 | `fun onDispatchTouchEvent(event: MotionEvent)`、`fun notifyPositionChanged()`、`fun notifyPositionChanged(changedView: View)`、`fun notifySurfaceTransformChanged(changedView: View)`、`fun notifyScrollPositionChanged(scrollHost: View)`、`fun bindContentSource(view: View)` | §4、§6.1 |
 | 表面 | `fun surface(color, radiusDp, role: SurfaceRole): Drawable`（控件阴影开启时外包软阴影层） | §5、§5.6 |
 | | `cardBackground` / `floatingBackground` / `topBarBackground` / `selectionBackground` / `modalBackground`（`color = palette.surface`，`radiusDp` 有默认值） | §5 |
 | | `motionSurfaceBackground(color, radiusDp)`、`liquidMotionSurfaceBackgroundOrNull(color, radiusDp): Drawable?` | §5.2 |
@@ -292,7 +293,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenInlinePager(context, attrs = null)` | 页面内联横向分页；继承 `LumenPagePager` 的切页、手势、连续进度及全部回调；`headings: List<View>` 指定分层标题，自动托管文字链与 attach/detach 生命周期，导航文字波从顶部展开 | §13.6.1 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()`；不遍历嵌套分页器，避免重复写入文字矩阵 | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
-| `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil` | §12.5、§14.5 |
+| `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil`。`onVisualMovement: ((View) -> Unit)?` 在每一帧形变（缩放、透明度、落地回弹）之后回调，宿主接 `notifySurfaceTransformChanged`，否则带表面的行采样停在旧原点 | §12.5、§14.5 |
 | `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；整张子牌逐层抽出/叠回，近层靠上且更大、远层更小更透；遮挡、缩放、透明度与海拔阴影共用进度并恢复原属性；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选），景深与回弹姿态合成后统一写入；内容越长整段越慢（按 dp 计，最多慢一倍） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
@@ -318,7 +319,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | 声明 | 说明 | 标准 |
 |---|---|---|
 | `LumenControls.switchParts(view): Pair<Drawable?, Drawable?>?` | `SwitchCompat` 的（轨道, 滑块），接到 `LumenPagePager.switchParts` | §13.6 |
-| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?` 接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画 | §12.5、§14.5 |
+| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null, onVisualMovement = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?` 接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画。`onVisualMovement: ((View) -> Unit)?` 在被拖行拖动、回位与还原的每一帧回调，宿主接 `notifySurfaceTransformChanged`（§4）；不传则不产生逐帧回调 | §12.5、§14.5 |
 | `LumenReorderCallback.directionsFor(layoutManager)`、`liftScale(longSidePx, density)`、`dropSettleDurationMs(px)` | 自动方向、按尺寸封顶的拾起放大、按距离的落位时长 | §14.5 |
 
 
