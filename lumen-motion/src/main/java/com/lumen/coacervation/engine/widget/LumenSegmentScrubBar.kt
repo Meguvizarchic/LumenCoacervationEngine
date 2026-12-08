@@ -36,6 +36,13 @@ import kotlin.math.roundToInt
 /** 触点高光的基础 alpha：与底栏逐字一致。 */
 private const val SCRUB_GLOW_BASE_ALPHA = 72
 
+/** 落位弹动：换档时按行进方向给滑块一个速度冲量（dp/s），随后欠阻尼弹簧带它冲过头再弹回。 */
+private const val LANDING_KICK_DP_PER_SECOND = 220f
+/** 冲量对应的峰值位移（dp），用来把压扁程度归一化。 */
+private const val LANDING_TRAVEL_DP = 5f
+private const val LANDING_SQUASH_X = .07f
+private const val LANDING_SQUASH_Y = .05f
+
 /**
  * 分段档位选择器（来源工程里是日志详细度档位条）:与底部导航栏([LumenNavigationBar])共用同一套
  * 手势判定、触点高光与弹簧回弹(NavigationBarMotion / LumenSpring)。
@@ -57,6 +64,27 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
     private var colors = NavigationBarColors(0, 0, 0)
     private var tintSteps = IntArray(33)
     private var onSelect: ((Int) -> Unit)? = null
+
+    /** 按住已选滑块开始横向拖动时回调一次。 */
+    var onScrubStart: (() -> Unit)? = null
+
+    /** 拖动中每个 MOVE 的连续档位（0..count-1，可为小数）。原始类型接口：逐帧回调不装箱。 */
+    var onScrub: OnScrubListener? = null
+
+    /** 拖动结束（松手或取消）：最终档位与松手速度（档/秒，静止超过 100ms 记 0）。先于 [onSelect] 触发。 */
+    var onScrubEnd: ((Int, Float) -> Unit)? = null
+
+    fun interface OnScrubListener {
+        fun onScrub(position: Float)
+    }
+
+    private var scrubbing = false
+    private var lastScrubPosition = 0f
+    private var lastScrubTime = 0L
+    private var scrubVelocity = 0f
+    /** 落位弹动：换档时按行进方向给滑块一个冲量，随后弹簧回零。 */
+    private var landing = 0f
+    private var landingVelocity = 0f
     private val thumb = View(context)
     private val glow = GlowView(context)
     private val pills = ArrayList<TextView>(NavigationBarMotion.MAX_SEGMENTS)
@@ -186,15 +214,34 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         selected = selectedIndex.coerceIn(0, count - 1)
         pagerPosition = selected.toFloat()
         displayedPosition = pagerPosition
+        scrubbing = false
+        scrubVelocity = 0f
+        landing = 0f
+        landingVelocity = 0f
         applyVisuals()
     }
 
+    /** 程序同步选中档位（不回调 [onSelect]）；[animate] 为 false 时直接落位。 */
+    fun setSelectedIndex(index: Int, animate: Boolean = true) {
+        if (count == 0) return
+        val next = index.coerceIn(0, count - 1)
+        val previous = selected
+        selected = next
+        pagerPosition = selected.toFloat()
+        for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
+        if (animate && !touchActive) reboundTo(pagerPosition, previous) else {
+            displayedPosition = pagerPosition
+            applyVisuals()
+        }
+    }
+
     private fun submit(index: Int) {
+        val previous = selected
         onSelect?.invoke(index)
         selected = index
         pagerPosition = selected.toFloat()
         for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
-        if (!touchActive) reboundTo(pagerPosition)
+        if (!touchActive) reboundTo(pagerPosition, previous)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -276,6 +323,10 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 initialOffsetX = translationX; initialOffsetY = translationY
                 offsetX = initialOffsetX; offsetY = initialOffsetY
                 lastMoveTime = event.eventTime
+                scrubbing = false
+                scrubVelocity = 0f
+                lastScrubPosition = displayedPosition
+                lastScrubTime = event.eventTime
                 stopRebound()
                 val selectedLeft = NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth
                 val index = NavigationBarMotion.indexAt(event.x, width.toFloat(), 0f, count, rtl)
@@ -291,6 +342,15 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 gesture.move(dx, dy, slop)
                 if (gesture.intent == NavigationBarIntent.SCRUB) {
                     displayedPosition = NavigationBarMotion.scrubPosition(initialIndicator, dx, slotWidth, count, rtl)
+                    if (!scrubbing) {
+                        scrubbing = true
+                        onScrubStart?.invoke()
+                    }
+                    val scrubElapsed = (event.eventTime - lastScrubTime).coerceAtLeast(1L)
+                    scrubVelocity = ((displayedPosition - lastScrubPosition) * 1000f / scrubElapsed).coerceIn(-12f, 12f)
+                    lastScrubPosition = displayedPosition
+                    lastScrubTime = event.eventTime
+                    onScrub?.onScrub(displayedPosition)
                 }
                 val factor = NavigationBarMotion.displacementScale(dx, dy, maximumTravel, dp(48f))
                 val nextX = initialOffsetX + dx * factor
@@ -314,6 +374,12 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 } else -1
                 val target = gesture.finish(false, displayedPosition, releaseIndex, count)
                 if (event.eventTime - lastMoveTime > 100L) { offsetVelocityX = 0f; offsetVelocityY = 0f }
+                if (scrubbing) {
+                    val velocity = if (event.eventTime - lastMoveTime > 100L) 0f else scrubVelocity
+                    onScrubEnd?.invoke(target ?: selected, velocity)
+                    scrubbing = false
+                }
+                val previous = selected
                 if (target != null && target != selected) {
                     onSelect?.invoke(target)
                     selected = target
@@ -325,7 +391,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 pointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 animatePress(0f)
-                reboundTo(pagerPosition)
+                reboundTo(pagerPosition, previous)
             }
             MotionEvent.ACTION_CANCEL -> cancelTouch()
         }
@@ -334,12 +400,16 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
 
     private fun cancelTouch() {
         gesture.cancel()
+        if (scrubbing) {
+            onScrubEnd?.invoke(selected, 0f)
+            scrubbing = false
+        }
         touchActive = false
         pointerId = MotionEvent.INVALID_POINTER_ID
         offsetVelocityX = 0f; offsetVelocityY = 0f
         parent?.requestDisallowInterceptTouchEvent(false)
         animatePress(0f)
-        reboundTo(pagerPosition)
+        reboundTo(pagerPosition, selected)
     }
 
     private fun animatePress(target: Float, after: (() -> Unit)? = null) {
@@ -373,17 +443,27 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         animation.start()
     }
 
-    private fun reboundTo(target: Float) {
+    private fun reboundTo(target: Float, previous: Int = selected) {
         stopRebound()
+        // 换档才给落位冲量：方向取行进方向，跨得越远越重（封顶一倍）。
+        landing = 0f
+        landingVelocity = 0f
+        if (target.roundToInt() != previous) {
+            val physical = NavigationBarMotion.physicalSlot(target, count, rtl) -
+                NavigationBarMotion.physicalSlot(previous.toFloat(), count, rtl)
+            landingVelocity = physical.coerceIn(-1f, 1f) * dp(LANDING_KICK_DP_PER_SECOND)
+        }
         if (!isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
             offsetX = 0f; offsetY = 0f; offsetVelocityX = 0f; offsetVelocityY = 0f
             displayedPosition = NavigationBarMotion.position(target, count)
+            landing = 0f
             applyVisuals(); return
         }
         val token = reboundGeneration
         val x = LumenSpring(offsetX, 0f, offsetVelocityX)
         val y = LumenSpring(offsetY, 0f, offsetVelocityY)
         val indicator = LumenSpring(displayedPosition, target)
+        val bounce = LumenSpring(landing, 0f, landingVelocity, stiffness = 520f, dampingRatio = .55f)
         indicatorSettling = true
         val animation = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = NavigationBarMotion.SPRING_DURATION_MS
@@ -393,6 +473,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                     val seconds = it.animatedFraction * NavigationBarMotion.SPRING_DURATION_MS / 1000f
                     offsetX = x.value(seconds); offsetY = y.value(seconds)
                     offsetVelocityX = x.velocity(seconds); offsetVelocityY = y.velocity(seconds)
+                    landing = bounce.value(seconds)
                     if (indicatorSettling) {
                         displayedPosition = NavigationBarMotion.position(indicator.value(seconds), count)
                     }
@@ -404,6 +485,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                     if (token != reboundGeneration) return
                     reboundAnimator = null
                     offsetX = 0f; offsetY = 0f; offsetVelocityX = 0f; offsetVelocityY = 0f
+                    landing = 0f
                     if (indicatorSettling) {
                         displayedPosition = NavigationBarMotion.position(target, count)
                     }
@@ -428,9 +510,11 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         translationX = offsetX * travel
         translationY = offsetY * travel
         val lensX = NavigationBarMotion.physicalSlot(displayedPosition, count, rtl) * slotWidth
-        thumb.translationX = lensX
-        thumb.scaleX = NavigationBarMotion.lensScaleX(press)
-        thumb.scaleY = NavigationBarMotion.lensScaleY(press)
+        // 落位弹动：沿行进方向冲过头再弹回，同时横向压扁、纵向鼓起。
+        val squash = (abs(landing) / dp(LANDING_TRAVEL_DP)).coerceIn(0f, 1.5f)
+        thumb.translationX = lensX + landing
+        thumb.scaleX = NavigationBarMotion.lensScaleX(press) * (1f - squash * LANDING_SQUASH_X)
+        thumb.scaleY = NavigationBarMotion.lensScaleY(press) * (1f + squash * LANDING_SQUASH_Y)
         val nearest = displayedPosition.roundToInt().coerceIn(0, count - 1)
         for (i in 0 until count) {
             val step = ((1f - abs(displayedPosition - i)).coerceIn(0f, 1f) * 32f).roundToInt()
@@ -466,6 +550,8 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         stopRebound()
         press = 0f; pressVelocity = 0f
         offsetX = 0f; offsetY = 0f; offsetVelocityX = 0f; offsetVelocityY = 0f
+        landing = 0f; landingVelocity = 0f
+        scrubbing = false; scrubVelocity = 0f
         displayedPosition = pagerPosition
         parent?.requestDisallowInterceptTouchEvent(false)
         applyVisuals()

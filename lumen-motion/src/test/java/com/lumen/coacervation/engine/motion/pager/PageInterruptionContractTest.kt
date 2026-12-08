@@ -42,6 +42,21 @@ class SettingsPageInterruptionContractTest {
         assertTrue(rtl.after("finally {").contains("resettingRtl = false"))
     }
 
+    /** 外部连续拖动（分段滑块）走与手指松手相同的落位曲线，落位时按行进方向做一次落地回弹。 */
+    @Test fun externalScrubUsesTheReleaseCurveAndLandsWithADirectionalRecoil() {
+        val begin = MotionSource.functions(pager, "beginScrub").single()
+        assertTrue(begin.contains("stopMotion()") && begin.contains("scrubbing = true"))
+        val scrub = MotionSource.functions(pager, "scrubTo").single()
+        assertTrue(scrub.contains("motion.sample(next, SystemClock.uptimeMillis())") && scrub.contains("applyPosition()"))
+        val end = MotionSource.functions(pager, "endScrub").single()
+        assertTrue(end.contains("PageMotionPolicy.releasePage(selectedPage, position, speed, childCount)"))
+        val land = MotionSource.functions(pager, "landBounce").single()
+        assertTrue(land.contains("val leadingLeft = (distance > 0f) != rtl"))
+        assertTrue(land.contains("LumenRecoil.start(this, ReturnRecoilLanding(travelEdges, velocityEdges,"))
+        assertTrue(land.contains("?.release()"))
+        assertTrue(pager.contains("landBounce(from, target.toFloat(), velocity)"))
+    }
+
     @Test fun downDoesNotFreezeTheRunningAnimation() {
         val begin = pager.after("private fun beginGesture(event: MotionEvent) {").before("private fun protectedChildAt(")
         assertFalse(begin.contains("stopMotion()"))

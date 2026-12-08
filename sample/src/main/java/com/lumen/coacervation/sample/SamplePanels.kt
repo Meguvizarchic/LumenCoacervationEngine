@@ -245,35 +245,33 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         addView(scrubDescription)
     }, cardParams())
 
-    content.addView(caption("内联分页：点击上方分段或在卡片内左右滑动，只有局部内容翻页，文字从顶部逐层跟随。"))
+    content.addView(caption("内联分页：点分段、在滑块上按住左右拖动，或在卡片内左右滑动；只有局部内容翻页，文字从顶部逐层跟随。"))
     val inlinePager = LumenInlinePager(this).apply {
         contentDescription = "内联权限分页"
         switchParts = { LumenControls.switchParts(it) ?: LumenPagePager.frameworkSwitchParts(it) }
         onPositionChanged = { lumen.notifyPositionChanged() }
     }
     val inlineTitles = ArrayList<View>()
-    val segments = LumenSlidingSelection(this, lumen.selectionBackground(palette.surface, 16f),
-        orientation = LinearLayout.HORIZONTAL, notifyPositionChanged = { lumen.notifyPositionChanged() }).apply {
-        tag = ElasticInteractionController.EXCLUDED_TAG
-        background = lumen.cardBackground(palette.surface)
-    }
-    val labels = listOf("按权限", "按插件")
-    val tabTexts = labels.map { label ->
-        TextView(this).apply {
-            text = label
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            foreground = CoverableRippleDrawable.rounded(palette, dp(16).toFloat())
-            segments.addOption(this)
-        }
-    }
-    segments.setOnHighlightListener { index, weight ->
-        tabTexts[index].setTextColor(ColorUtils.blendARGB(palette.textSecondary, palette.primary, weight))
+    val labels = listOf("按权限", "按插件", "按来源")
+    var settledByScrub = false
+    val slider = LumenSegmentScrubBar(this, null).apply {
+        // 自带手势的控件：长按拖动时外层卡片照常下沉、跟手、拉伸，滑块自己的拖动不被打断。
+        tag = ElasticInteractionController.COOPERATIVE_TAG
+        configure(
+            labels = labels,
+            colors = NavigationBarColors(text = palette.textSecondary, selectedText = palette.primary, highlight = palette.primary),
+            thumbBackground = lumen.chromeOverlayBackground(palette.surface, 18f, selected = true),
+            trackBackground = lumen.surface(palette.surface, 20f, com.lumen.coacervation.engine.model.SurfaceRole.SELECTED_ITEM),
+            selectedIndex = 0
+        ) { index -> if (settledByScrub) settledByScrub = false else inlinePager.selectPage(index) }
+        onScrubStart = { inlinePager.beginScrub() }
+        onScrub = LumenSegmentScrubBar.OnScrubListener { inlinePager.scrubTo(it) }
+        onScrubEnd = { _, velocity -> settledByScrub = true; inlinePager.endScrub(velocity) }
     }
     val rows = listOf(
         listOf("L0 · 被动声明" to "内容规则与主题", "L1 · 内容过滤" to "弹幕与评论", "L2 · 宿主适配" to "Hook 注册与运行状态"),
-        listOf("主题插件" to "已授权：主题与外观", "过滤插件" to "已授权：弹幕与评论", "适配插件" to "已授权：宿主适配")
+        listOf("主题插件" to "已授权：主题与外观", "过滤插件" to "已授权：弹幕与评论", "适配插件" to "已授权：宿主适配"),
+        listOf("本地规则" to "来自应用内设置", "随包规则" to "来自插件包", "云端规则" to "来自远端同步")
     )
     rows.forEachIndexed { index, entries ->
         val page = LinearLayout(this).apply {
@@ -299,9 +297,16 @@ internal fun SampleActivity.buildMotionPage(content: LinearLayout, palette: Lume
         }, FrameLayout.LayoutParams(-1, -1))
     }
     inlinePager.headings = inlineTitles
-    segments.onSelect = { inlinePager.selectPage(it) }
-    inlinePager.onPageSelected = { segments.select(it) }
-    content.addView(segments, cardParams())
+    inlinePager.onPageSelected = { slider.setSelectedIndex(it) }
+    content.addView(LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(16), dp(18), dp(16))
+        background = lumen.cardBackground(palette.surface)
+        // 滑块落位会冲出自身边界、整张卡片长按形变也会画到外面：直接宿主放行两层裁剪（§12.3）。
+        clipChildren = false
+        clipToPadding = false
+        addView(slider, LinearLayout.LayoutParams(-1, -2))
+    }, cardParams())
     content.addView(inlinePager, LinearLayout.LayoutParams(-1, dp(300)))
 
     // 亮度条式滑块：跟随窗口材质（柔光 / Liquid）；引擎自动排除长按弹性，不需要 EXCLUDED_TAG。

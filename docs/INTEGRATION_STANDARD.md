@@ -538,7 +538,9 @@ root（bindRoot）
   - 底栏背景的可选软阴影画在胶囊**之外**，因此承载 `LumenNavigationBar` 的父容器也必须 `clipChildren=false`；栏自身的 `clipToOutline` 已关闭，只给触点光晕单独按胶囊轮廓裁剪。
   - 选中框**可以**用 `setPrismSelection(LumenPrismSelectionOptions())` 换成液态选中胶囊（§13.13）；`null` 恢复经典选中框，逐帧不变。
 - **`LumenSegmentScrubBar`**（分段档位条）：与底栏共用手势判定、高光和弹簧；用 `configure(labels, colors, thumbBackground, trackBackground, selectedIndex, onSelect)` 配置，1～8 段（§15.1）。
-- 两者都**必须**满足 §12.1 的 `EXCLUDED_TAG` 和 §12.3 的宿主裁剪。
+  - 按住已选滑块横向拖动时，`onScrubStart` 触发一次、`onScrub`（原始类型接口）逐帧报连续档位、`onScrubEnd(index, velocity)` 在松手时先于 `onSelect` 触发；跟随者据此连续跟手（内联分页见 §13.6.1）。`setSelectedIndex(index, animate)` 供程序同步选中项，不回调 `onSelect`。
+  - 换档落位时滑块按行进方向冲过头再弹回（横向压扁、纵向鼓起），方向与幅度随跨越的段数变化。
+- 两者默认都**必须**满足 §12.1 的 `EXCLUDED_TAG` 和 §12.3 的宿主裁剪；要让外层卡片一起形变时，把 `EXCLUDED_TAG` 换成 `COOPERATIVE_TAG`（§12.1）。
 - **`LumenSlider`**（通用滑块，自 1.5.5）：连续值或离散刻度；胶囊（亮度条式，填充即数值）与细轨两种形态；外观 `Skin`（柔光 / Liquid，槽体为 `SELECTED_ITEM` 表面）、`Fluent`、`Mica`、`Prism`、`Plain`。
   - 引擎的长按弹性与 `LumenPagePager` **自动**排除本控件（与 `SeekBar` 同等），宿主不需要打 `EXCLUDED_TAG`；打了也无副作用。
   - 横向超过 slop 才接管手势；竖向先动时让给父级滚动，本次手势不改值。放在 `ScrollView` / `RecyclerView` 里不需要额外处理。
@@ -687,21 +689,32 @@ API 33+ 读取进程当前的公开动画倍率；API 27–32 通过公开系统
 - 点击分段或键盘/无障碍导航时，文字从内联视口顶部向下分层；横向拖动时仍按手指所在高度扩散。API 27–28 保留页面平移，不启用需要 API 29 的文字绘制矩阵；系统关闭动画时直接落位。
 - `onPositionChanged` 仍留给宿主通知材质采样、悬浮栏和连续进度，不会覆盖内部文字动画。嵌套时外层文字链跳过内联分页器子树，避免两套矩阵互相覆盖；内联区域横滑由内层持有，区域外仍可切外层页。
 - 每页保持独立 View 与滚动位置；给视口明确高度或剩余空间（纵向布局 `height = 0, weight = 1`），长内容各自使用 `LumenPageScrollView`。`wrap_content` 按最高子页测量，不自动插值页高。
+- 页面落位时按行进方向做一次落地挤压回弹（`LumenRecoil`）：序号变大时前缘是左边（RTL 镜像），幅度按视口面积加权；长按弹性正占用本页或系统关闭动画时不触发。
+- 外部控件可以连续驱动分页：`beginScrub()` 接手并停下进行中的动画，`scrubTo(position)` 逐帧给页坐标，`endScrub(velocity)` 按位置与速度（页/秒）落到最近一页，走与手指松手相同的曲线。分页器自己的横向拖动、键盘与无障碍不受影响。
 
 ```kotlin
 val inlinePager = LumenInlinePager(context)
 inlinePager.addView(permissionPage, FrameLayout.LayoutParams(-1, -1))
 inlinePager.addView(pluginPage, FrameLayout.LayoutParams(-1, -1))
 inlinePager.headings = listOf(permissionHeading, pluginHeading)
-segments.onSelect = { inlinePager.selectPage(it) }
-inlinePager.onPageSelected = { segments.select(it) }
+inlinePager.onPageSelected = { slider.setSelectedIndex(it) }
 inlinePager.onPositionChanged = {
     lumen.notifyPositionChanged()
     chrome?.onContentMoved()
 }
+
+// 顶部滑块：按住已选滑块左右拖动时页面跟手连续切换，松手落到最近一段。
+var settledByScrub = false
+slider.onScrubStart = { inlinePager.beginScrub() }
+slider.onScrub = LumenSegmentScrubBar.OnScrubListener { inlinePager.scrubTo(it) }
+slider.onScrubEnd = { _, velocity -> settledByScrub = true; inlinePager.endScrub(velocity) }
+slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex = 0) { index ->
+    // 拖动结束的提交由 onScrubEnd 收尾；轻点仍走导航切页。
+    if (settledByScrub) settledByScrub = false else inlinePager.selectPage(index)
+}
 ```
 
-示例里的 `segments` 是横向 `LumenSlidingSelection`；也可以沿用宿主已有分段控件，点击时调用 `selectPage`、选中回调时同步分段语义即可。无需手工转发文字链或销毁回调，移出窗口后会归还文字矩阵与裁剪，重新挂载可继续使用。
+示例里的 `slider` 是 `LumenSegmentScrubBar`（1～8 段，§12.4），给外层卡片加 `ElasticInteractionController.COOPERATIVE_TAG` 后，长按拖动时卡片一起下沉、跟手、拉伸，滑块自己的拖动不被打断（§12.1）。也可以沿用宿主已有分段控件：点击时调用 `selectPage`、选中回调时同步分段语义即可。无需手工转发文字链或销毁回调，移出窗口后会归还文字矩阵与裁剪，重新挂载可继续使用。
 
 ### 13.7 手风琴
 
