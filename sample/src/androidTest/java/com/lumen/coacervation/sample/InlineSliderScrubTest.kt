@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.FrameLayout
@@ -17,6 +18,7 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.motion.pager.LumenInlinePager
+import com.lumen.coacervation.engine.motion.pager.LumenPageScrollView
 import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
 import com.lumen.coacervation.engine.widget.NavigationBarColors
 import com.lumen.coacervation.sample.WindowRegressionCapture.main
@@ -124,6 +126,34 @@ class InlineSliderScrubTest {
         }
     }
 
+    /**
+     * 滑块嵌在滚动容器里：整段手势期间"禁止祖先拦截"必须真的成立，页面纵向滚动不得被触发。
+     *
+     * 缺陷形态：DOWN 只向直接父卡片请求禁止拦截；手势途中同级分页器 `beginScrub` → `clearGesture`
+     * 放掉了卡片之上的整条链（滚动容器重新可拦截），而卡片仍是 true——补请求在卡片处早退，
+     * 外层滚动容器在下一个 MOVE 抢走整段手势、页面开始纵向滚动。
+     *
+     * 夹具在 `onScrub` 里**显式**对滚动容器放行一次（见 Fixture），所以这条用例单独守住"逐层重立"：
+     * 退化成只请求直接父节点时，外层滚动容器保持可拦截，在带纵向漂移的那个 MOVE 抢走手势，
+     * 滑块只收到 CANCEL（`sliderSelected()` 回到 0、`scrubEnds` 由 cancelTouch 收尾）。
+     */
+    @Test fun aScrubInsideAScrollContainerNeverScrollsThePage() = withFixture(scrollable = true) { f ->
+        val slot = f.slider.width / 3f
+        // 横向先过 slop（滑块锁定为拖动），临近松手才带一点纵向漂移：滚动容器只有越过自己的纵向 slop 才会抢手势。
+        f.framesDuring("The scrub inside a scroll container must settle",
+            { arm -> f.drag(from = 0f, to = 1.3f * slot, hold = 240L, onDown = arm,
+                drop = f.dp(12).toFloat(), dropFromStep = 9) }) {
+            f.pager.isSettled && f.sliderQuiet()
+        }
+        main {
+            assertEquals("The page must not scroll while the slider owns the gesture", 0, checkNotNull(f.scrollView).scrollY)
+            assertEquals("Exactly one scrub", 1, f.scrubStarts)
+            assertEquals("The scrub must end exactly once: a mid-gesture CANCEL would end it early", 1, f.scrubEnds)
+            assertEquals("The slider must keep its own gesture", 1, f.sliderSelected())
+            assertEquals(1, f.pager.selectedPage)
+        }
+    }
+
     @Test fun tappingASegmentSlidesTheThumbContinuouslyAndBouncesOnlyOnTheSlider() = withFixture { f ->
         val slot = f.slider.width / 3f
         val thumb = f.slider.getChildAt(0)
@@ -153,7 +183,7 @@ class InlineSliderScrubTest {
         assertEquals("The page itself must not bounce", 1f, leftPage, 1e-6f)
     }
 
-    private class Fixture(val activity: SurfaceSandboxActivity, cooperative: Boolean) {
+    private class Fixture(val activity: SurfaceSandboxActivity, cooperative: Boolean, scrollable: Boolean = false) {
         fun dp(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -165,6 +195,8 @@ class InlineSliderScrubTest {
         val slider = LumenSegmentScrubBar(activity, null)
         val pager = LumenInlinePager(activity)
         val root = FrameLayout(activity).apply { keepScreenOn = true; setBackgroundColor(Color.DKGRAY) }
+        /** 滚动祖先：缺这一层时"只请求直接父节点"的缺陷不显形（分页器放行的链上没有可拦截的滚动容器）。 */
+        val scrollView: LumenPageScrollView? = if (scrollable) LumenPageScrollView(activity, {}, {}) else null
         private val original = checkNotNull(activity.window.callback)
         private val controller = ElasticInteractionController(activity.window.decorView)
         var scrubStarts = 0
@@ -172,6 +204,8 @@ class InlineSliderScrubTest {
         val scrubPositions = ArrayList<Float>()
         val commits = ArrayList<Int>()
         private var settledByScrub = false
+        /** onScrub 里放行过一次高层祖先（只放行一次，避免每帧都扰动同一条链）。只在主线程读写。 */
+        private var releasedAncestor = false
 
         init {
             activity.session.close()
@@ -188,7 +222,20 @@ class InlineSliderScrubTest {
                 if (settledByScrub) settledByScrub = false else pager.selectPage(index)
             }
             slider.onScrubStart = { scrubStarts++; pager.beginScrub() }
-            slider.onScrub = LumenSegmentScrubBar.OnScrubListener { scrubPositions += it; pager.scrubTo(it) }
+            slider.onScrub = LumenSegmentScrubBar.OnScrubListener { position ->
+                scrubPositions += position
+                pager.scrubTo(position)
+                // 夹具**显式**放行一次高层祖先（滚动容器），让用例单独守住"逐层重立"这一条：
+                // 只向直接父卡片补请求的写法会卡在"仍是 true"的卡片上早退，滚动容器保持可拦截，
+                // 在下一个 MOVE 越过纵向 slop 时抢走整段手势、页面开始纵向滚动。
+                // 放行与滑块收尾前那次逐层重立发生在**同一个事件、同一个主线程调用栈**里，
+                // 没有任何 post / 帧回调夹在中间，因此不存在时序脆弱性。
+                val scroll = scrollView
+                if (scroll != null && !releasedAncestor) {
+                    releasedAncestor = true
+                    scroll.requestDisallowInterceptTouchEvent(false)
+                }
+            }
             slider.onScrubEnd = { _, velocity ->
                 scrubEnds++
                 settledByScrub = true
@@ -201,8 +248,22 @@ class InlineSliderScrubTest {
                 pager.addView(TextView(activity).apply { text = "Page $index"; setBackgroundColor(Color.GREEN) },
                     FrameLayout.LayoutParams(-1, -1))
             }
-            root.addView(card, FrameLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(16), dp(16), 0) })
-            root.addView(pager, FrameLayout.LayoutParams(-1, dp(200)).apply { topMargin = dp(180) })
+            val scroll = scrollView
+            if (scroll != null) {
+                // root → 滚动容器 → 卡片（滑块）与分页器同级：分页器 beginScrub 放行的正是滚动容器这一层。
+                val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                column.addView(card, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(16), dp(16), 0) })
+                column.addView(pager, LinearLayout.LayoutParams(-1, dp(200)).apply { topMargin = dp(16) })
+                // 内容必须高过视口，滚动容器才真的滚得动；否则 scrollY 恒为 0，断言会假通过。
+                column.addView(TextView(activity).apply { text = "Filler"; setBackgroundColor(Color.GRAY) },
+                    LinearLayout.LayoutParams(-1, dp(900)))
+                scroll.isFillViewport = true
+                scroll.addView(column, ViewGroup.LayoutParams(-1, -2))
+                root.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+            } else {
+                root.addView(card, FrameLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(16), dp(16), 0) })
+                root.addView(pager, FrameLayout.LayoutParams(-1, dp(200)).apply { topMargin = dp(180) })
+            }
             activity.setContentView(root)
             activity.window.callback = object : Window.Callback by original {
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean =
@@ -229,8 +290,14 @@ class InlineSliderScrubTest {
             try { InstrumentationRegistry.getInstrumentation().sendPointerSync(event) } finally { event.recycle() }
         }
 
-        /** Press on the currently selected thumb, optionally hold, then drag horizontally. */
-        fun drag(from: Float, to: Float, hold: Long, onDown: () -> Unit = {}) {
+        /**
+         * Press on the currently selected thumb, optionally hold, then drag horizontally.
+         *
+         * [drop] adds a vertical drift (px) per step, starting at [dropFromStep]: the slider locks its own
+         * intent on the first slop-crossing MOVE (horizontal), while an ancestor scroll container only
+         * steals the stream once its own vertical slop is crossed.
+         */
+        fun drag(from: Float, to: Float, hold: Long, onDown: () -> Unit = {}, drop: Float = 0f, dropFromStep: Int = 11) {
             val thumb = slider.getChildAt(0)
             val start = point(thumb.translationX + thumb.width / 2f + from, slider.height / 2f)
             val down = SystemClock.uptimeMillis()
@@ -238,10 +305,12 @@ class InlineSliderScrubTest {
             onDown()
             if (hold > 0L) SystemClock.sleep(hold)
             for (step in 1..10) {
-                send(down, step, MotionEvent.ACTION_MOVE, start[0] + (to - from) * step / 10f, start[1])
+                val dropped = (step - dropFromStep + 1).coerceAtLeast(0)
+                send(down, step, MotionEvent.ACTION_MOVE, start[0] + (to - from) * step / 10f, start[1] + drop * dropped)
                 SystemClock.sleep(16)
             }
-            send(down, 11, MotionEvent.ACTION_UP, start[0] + (to - from), start[1])
+            send(down, 11, MotionEvent.ACTION_UP, start[0] + (to - from),
+                start[1] + drop * (11 - dropFromStep).coerceAtLeast(0))
         }
 
         fun tap(index: Int, onDown: () -> Unit = {}) {
@@ -262,10 +331,10 @@ class InlineSliderScrubTest {
         }
     }
 
-    private fun withFixture(cooperative: Boolean = true, test: (Fixture) -> Unit) {
+    private fun withFixture(cooperative: Boolean = true, scrollable: Boolean = false, test: (Fixture) -> Unit) {
         ActivityScenario.launch(SurfaceSandboxActivity::class.java).use { scenario ->
             var created: Fixture? = null
-            scenario.onActivity { created = Fixture(it, cooperative) }
+            scenario.onActivity { created = Fixture(it, cooperative, scrollable) }
             // 夹具没建成就在这里失败：finally 只会清理已经建好的那一个，不会用未初始化的字段盖住真实原因。
             val f = requireNotNull(created)
             try {

@@ -48,6 +48,12 @@ class SettingsPageInterruptionContractTest {
         assertTrue(begin.contains("stopMotion()") && begin.contains("scrubbing = true"))
         // 接手前先收掉自己的触摸状态，否则两套手势状态会互相卡住。
         assertTrue(begin.indexOf("stopMotion()") < begin.indexOf("clearGesture()"))
+        // 外部拖动期间整条祖先链的"禁止拦截"归外部控件：先置位再收手势，
+        // clearGesture 才知道这条禁令不归自己放行（ViewGroup 每层只有一个布尔，替它放行会让
+        // 外层滚动容器在下一个 MOVE 抢走滑块自己的拖动）。
+        assertTrue(begin.indexOf("scrubbing = true") < begin.indexOf("clearGesture()"))
+        val clear = MotionSource.functions(pager, "clearGesture").single()
+        assertTrue(clear.contains("if (!scrubbing) parent?.requestDisallowInterceptTouchEvent(false)"))
         val scrub = MotionSource.functions(pager, "scrubTo").single()
         assertTrue(scrub.contains("motion.sample(next, SystemClock.uptimeMillis())") && scrub.contains("applyPosition()"))
         val end = MotionSource.functions(pager, "endScrub").single()

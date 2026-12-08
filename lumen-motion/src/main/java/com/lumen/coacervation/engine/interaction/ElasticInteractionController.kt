@@ -200,7 +200,9 @@ public class ElasticInteractionController(
 
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
             val consumed = suppressRemainder
-            clear()
+            // 手势流已终止（CANCEL）：即使按在协作控件上也照常放行祖先拦截，
+            // 不要求宿主读懂引擎内部那个布尔（见 [endStream]）。
+            endStream()
             suppressRemainder = false
             return if (consumed) true else original(event)
         }
@@ -245,7 +247,8 @@ public class ElasticInteractionController(
                 return true
             }
             // A normal click may synchronously open a morphing modal from this exact View.
-            clear()
+            // 手势流已终止（UP）：照常放行祖先拦截，协作控件也包括在内。
+            endStream()
             return original(event)
         }
 
@@ -321,11 +324,32 @@ public class ElasticInteractionController(
 
     /** End local visuals synchronously. An already cancelled business stream stays cancelled to UP. */
     fun clear() {
+        clearGesture(streamEnded = false)
+    }
+
+    /**
+     * 手势流**已终止**（[MotionEvent.ACTION_UP] / [MotionEvent.ACTION_CANCEL]）时的收尾。
+     *
+     * [COOPERATIVE_TAG] 是公开契约、适用于引擎或宿主的任何控件，其中可能有人并不自管"禁止祖先拦截"。
+     * 终止时若也不替它放行，就只能等下一次 ACTION_DOWN 的 `resetTouchState()` 复位——公开契约不该
+     * 把这件事寄托在框架的兜底上，所以终止路径照常放行（[clearGesture] 的 `streamEnded = true`）。
+     */
+    private fun endStream() {
+        clearGesture(streamEnded = true)
+    }
+
+    private fun clearGesture(streamEnded: Boolean) {
         gate.yield()
         pointerId = MotionEvent.INVALID_POINTER_ID
+        // 协作控件自己握着这条"禁止拦截"（LumenSegmentScrubBar / LumenNavigationBar 在 DOWN 就向整条祖先链请求了），
+        // 控制器只是加码。ViewGroup 每层只有一个布尔：手势**进行中**替它放行会把控件自己的保护一起清掉，
+        // 页面滚动容器立刻在下一个 MOVE 抢走整段手势、页面开始纵向滚动，控件只收到一个 CANCEL。
+        // 手势已终止时照常放行：残留有界（每个 ViewGroup 的 ACTION_DOWN 都会 resetTouchState 清标志），
+        // 而宿主可能根本不自管这条禁令，不能让它悬着。
+        val cooperativeHeld = cooperative
         cooperative = false
         cooperativeOwner = null
-        releaseIntercept()
+        releaseIntercept(allowCooperativeRelease = streamEnded || !cooperativeHeld)
         removeVisual(restore = true, releaseLease = true)
     }
 
@@ -914,9 +938,14 @@ public class ElasticInteractionController(
         removeVisual(restore = false, releaseLease = false)
     }
 
-    private fun releaseIntercept() {
+    /**
+     * 放行祖先拦截。协作控件（[COOPERATIVE_TAG]）自己已经在 DOWN 请求过禁止拦截，
+     * [allowCooperativeRelease] 为 false 时**只收回记录、不放行**：中途替它放行会让页面滚动容器抢走整段手势。
+     */
+    private fun releaseIntercept(allowCooperativeRelease: Boolean = true) {
         val parent = interceptParent
         interceptParent = null
+        if (!allowCooperativeRelease) return
         parent?.requestDisallowInterceptTouchEvent(false)
     }
 
@@ -1239,6 +1268,14 @@ public class ElasticInteractionController(
          * Set on a control that owns its own gesture but still wants the card around it to deform:
          * long-press + drag sinks, follows and stretches the card while the control keeps its whole
          * event stream (no CANCEL, no swallowed remainder). Applies to any control, engine or host.
+         *
+         * **"禁止祖先拦截"归协作控件所有**：协作控件必须自管这条禁令——DOWN 起逐层立起整条祖先链、
+         * 手势期间每个 MOVE 复立、手势结束（UP / CANCEL / 复位 / 脱离窗口）逐层放行。
+         * 控制器在协作态下只在**手势进行中**的收尾（几何失效、gate YIELD、多指、失焦、portal 失败、
+         * 动画被关）里收回记录、**不替它在中途放行**——ViewGroup 每层只有一个布尔，中途替控件放行
+         * 等于把控件自己的保护一起清掉，外层滚动容器会在下一个 MOVE 抢走整段手势。
+         * 手势终止（ACTION_UP / ACTION_CANCEL）时控制器照常放行；即便仍有残留，框架也会在下一个
+         * ACTION_DOWN 的 `resetTouchState()` 里复位。
          */
         const val COOPERATIVE_TAG = "lumen.elastic.cooperative"
         /** A modal/container can host elastic controls but must not itself deform on blank-space taps. */

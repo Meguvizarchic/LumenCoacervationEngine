@@ -355,10 +355,17 @@ public class LumenNavigationBar(
                 gesture.begin(index, event.x >= selectedLeft && event.x <= selectedLeft + slotWidth)
                 glowX = event.x; glowY = event.y
                 animatePress(1f)
-                parent?.requestDisallowInterceptTouchEvent(true)
+                requestAncestorsDisallowIntercept(true)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touchActive || event.getPointerId(0) != pointerId) { cancelTouch(); return true }
+                // 本事件的拦截判定在进入本方法**之前**已经发生（每个 ViewGroup 在自己的 dispatchTouchEvent
+                // 里先判 FLAG_DISALLOW_INTERCEPT 再决定要不要 onInterceptTouchEvent），所以这一次的请求
+                // 只能覆盖"上一个事件收尾之后、本事件分发之前"被放掉的层；真正影响**下一个**事件的是
+                // 本方法结尾那一次。保留它无害（上层已达标时逐层早退），少一次也不会漏。
+                // 必须沿整条祖先链逐层请求：ViewGroup 在本层已是该状态时直接 return，
+                // 只请求直接父节点会卡在"仍是 true"的那一层，到不了被放行的高层祖先。
+                requestAncestorsDisallowIntercept(true)
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 if (gesture.move(dx, dy, slop)) notifyUserInteraction()
@@ -377,6 +384,9 @@ public class LumenNavigationBar(
                 glowX = downLocalX + dx
                 glowY = downLocalY + dy
                 applyVisuals()
+                // 回调里随时可能放掉这条禁令（onUserInteraction、onVisualMovement），
+                // 而**下一个**事件的拦截判定发生在本方法返回之后：收尾前再逐层立一次。
+                requestAncestorsDisallowIntercept(true)
             }
             MotionEvent.ACTION_UP -> {
                 if (!touchActive) return true
@@ -396,7 +406,9 @@ public class LumenNavigationBar(
                 }
                 touchActive = false
                 pointerId = MotionEvent.INVALID_POINTER_ID
-                parent?.requestDisallowInterceptTouchEvent(false)
+                // 整条祖先链逐层放行：中间某一层已是 false 时向上传播会早退，卡在 true 的高层祖先
+                // 会让下一次在别处开始的手势滚不动。
+                requestAncestorsDisallowIntercept(false)
                 animatePress(0f)
                 reboundTo(if (scrubbed && target != null) target.toFloat() else pagerPosition)
             }
@@ -420,7 +432,7 @@ public class LumenNavigationBar(
         pointerId = MotionEvent.INVALID_POINTER_ID
         pendingScrubPage = null
         offsetVelocityX = 0f; offsetVelocityY = 0f
-        parent?.requestDisallowInterceptTouchEvent(false)
+        requestAncestorsDisallowIntercept(false)
         animatePress(0f)
         reboundTo(pagerPosition)
     }
@@ -648,7 +660,7 @@ public class LumenNavigationBar(
         prism?.resetMotion()
         offsetX = 0f; offsetY = 0f; offsetVelocityX = 0f; offsetVelocityY = 0f
         displayedPosition = pagerPosition
-        parent?.requestDisallowInterceptTouchEvent(false)
+        requestAncestorsDisallowIntercept(false)
         applyVisuals()
         // press 已归零 => 本帧起光晕不可见，此刻 reset 不构成可见跳变。
         glow.resetGestureState()

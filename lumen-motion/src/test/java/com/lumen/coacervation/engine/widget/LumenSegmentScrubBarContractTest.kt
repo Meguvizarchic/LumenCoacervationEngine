@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.widget
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,6 +47,46 @@ class LumenSegmentScrubBarContractTest {
         assertTrue(end.contains("onScrubEnd?.invoke(selected, 0f)"))
         for (name in listOf("cancelTouch", "resetInteraction", "configure")) {
             assertTrue(name, MotionSource.functions(bar, name).single().contains("endScrubIfActive()"))
+        }
+    }
+
+    /**
+     * 手势从滑块开始时页面纵向滚动不得被触发：DOWN 起就要立起整条祖先链，每个 MOVE 都要复立。
+     * ViewGroup.requestDisallowInterceptTouchEvent 在本层已是该状态时直接 return（"assume our ancestors are too"），
+     * 因此**只请求直接父节点不够**：手势途中任何一层被别处放掉（全局弹性控制器提前收尾、宿主容器复位、
+     * 同级分页器 beginScrub → clearGesture），补请求会卡在"仍是 true"的那一层，外层 LumenPageScrollView
+     * 照样在下一个 MOVE 抢走整段手势（用户报告的误触发）。
+     */
+    @Test fun theOwnerKeepsTheAncestorsFromInterceptingForTheWholeStream() {
+        val helper = MotionSource.functions(MotionSource.file("AncestorIntercept"), "requestAncestorsDisallowIntercept").single()
+        // 必须逐层走完整条祖先链，而不是只请求直接父节点。
+        assertTrue(helper.contains("var node: ViewParent? = parent"))
+        assertTrue(helper.contains("node.requestDisallowInterceptTouchEvent(disallow)"))
+        assertTrue(helper.contains("node = node.parent"))
+        assertFalse(helper.contains("parent?.requestDisallowInterceptTouchEvent"))
+
+        val down = bar.after("MotionEvent.ACTION_DOWN -> {").before("MotionEvent.ACTION_MOVE -> {")
+        assertTrue(down.contains("requestAncestorsDisallowIntercept(true)"))
+        val move = bar.after("MotionEvent.ACTION_MOVE -> {").before("val factor = NavigationBarMotion.displacementScale")
+        assertTrue(move.contains("requestAncestorsDisallowIntercept(true)"))
+        // 补请求必须发生在 touchActive 判据之后：指针不匹配时走 cancelTouch，不能再把保护续上。
+        assertTrue(move.indexOf("if (!touchActive || event.getPointerId(0) != pointerId)") <
+            move.indexOf("requestAncestorsDisallowIntercept(true)"))
+        // 多指/指针已作废的分支必须原样早退，不能吞掉页面滚动。
+        val ignored = bar.after("if (ignorePointers && event.actionMasked != MotionEvent.ACTION_DOWN) {")
+            .before("when (event.actionMasked) {")
+        assertFalse(ignored.contains("requestAncestorsDisallowIntercept"))
+        // 回调（onScrubStart → 宿主分页器 clearGesture）就发生在同一个 MOVE 里，而**下一个**事件的拦截判定
+        // 在本方法返回之后：收尾前必须再立一次，否则禁令被放掉的那一帧外层滚动容器当场抢走手势。
+        val tail = bar.after("glowY = downLocalY + dy").before("MotionEvent.ACTION_UP -> {")
+        assertTrue(tail.contains("applyVisuals()"))
+        assertTrue(tail.contains("requestAncestorsDisallowIntercept(true)"))
+        assertTrue(tail.indexOf("applyVisuals()") < tail.indexOf("requestAncestorsDisallowIntercept(true)"))
+        // 收尾照常放行（同样逐层），页面才能在手指离开滑块后重新接管。
+        val up = bar.after("MotionEvent.ACTION_UP -> {").before("animatePress(0f)")
+        assertTrue(up.contains("requestAncestorsDisallowIntercept(false)"))
+        for (name in listOf("cancelTouch", "resetInteraction")) {
+            assertTrue(name, MotionSource.functions(bar, name).single().contains("requestAncestorsDisallowIntercept(false)"))
         }
     }
 

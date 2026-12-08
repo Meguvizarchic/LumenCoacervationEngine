@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.interaction
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.afterLast
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,7 +34,61 @@ class ElasticCooperativeContractTest {
         assertTrue(up.contains("gate.yield()"))
         assertTrue(up.contains("releaseIntercept()"))
         assertTrue(up.contains("return original(event)"))
-        assertTrue(controller.contains("cooperative = false\n        cooperativeOwner = null\n        releaseIntercept()"))
+        // 协作态的收尾分成两条：手势进行中只收回记录，终止时照常放行。
+        val teardown = MotionSource.functions(controller, "clearGesture").single()
+        assertTrue(teardown.contains("val cooperativeHeld = cooperative"))
+        assertTrue(teardown.contains("cooperative = false"))
+        assertTrue(teardown.contains("cooperativeOwner = null"))
+        assertTrue(teardown.contains("releaseIntercept(allowCooperativeRelease = streamEnded || !cooperativeHeld)"))
+        // 协作标志必须先清空再决定放行与否，顺序反了 releaseIntercept 会拿到旧状态。
+        assertTrue(teardown.indexOf("cooperative = false") < teardown.indexOf("releaseIntercept("))
+    }
+
+    /**
+     * 协作控件自己握着"禁止祖先拦截"（LumenSegmentScrubBar / LumenNavigationBar 在 DOWN 请求、UP 放行），
+     * 控制器只是加码。ViewGroup 每层只有一个布尔：控制器在流还没结束时替它放行，就等于把控件的保护清掉，
+     * 外层 LumenPageScrollView 立刻在下一个 MOVE 抢走整段手势、页面纵向滚动（用户报告的误触发）。
+     */
+    @Test fun anEarlyTeardownNeverReleasesTheOwnersOwnDisallow() {
+        val release = MotionSource.functions(controller, "releaseIntercept").single()
+        assertTrue(release.contains("allowCooperativeRelease: Boolean = true"))
+        assertTrue(release.contains("if (!allowCooperativeRelease) return"))
+        assertTrue(release.contains("parent?.requestDisallowInterceptTouchEvent(false)"))
+        // 手势进行中的收尾（几何失效、gate YIELD、多指、失焦、portal 失败、动画被关）一律不放行。
+        val clear = MotionSource.functions(controller, "clear").single()
+        assertTrue(clear.contains("clearGesture(streamEnded = false)"))
+        // 真正的终止（ACTION_UP / ACTION_CANCEL）照常放行：公开契约不要求宿主控件自管这条禁令。
+        val end = MotionSource.functions(controller, "endStream").single()
+        assertTrue(end.contains("clearGesture(streamEnded = true)"))
+        val dispatch = MotionSource.functions(controller, "dispatchActive").single()
+        val cancel = dispatch.after("if (event.actionMasked == MotionEvent.ACTION_CANCEL) {")
+            .before("if (event.pointerCount != 1")
+        assertTrue(cancel.contains("endStream()"))
+        assertFalse(cancel.contains("clear()"))
+        val multiPointer = dispatch.after("if (event.pointerCount != 1")
+            .before("if (event.actionMasked == MotionEvent.ACTION_UP) {")
+        assertTrue(multiPointer.contains("clear()"))
+        assertFalse(multiPointer.contains("endStream()"))
+        // 正常点击的抬手也走终止路径；`} else clear()` 之后那一段只能是 endStream。
+        val upClick = dispatch.after("} else clear()")
+            .before("if (event.actionMasked == MotionEvent.ACTION_MOVE && target != null) {")
+        assertTrue(upClick.contains("endStream()"))
+        assertFalse(upClick.contains("clear()"))
+        // 手势进行中的 MOVE 分支（几何失效 / gate YIELD / 未 pressed）不能走终止路径。
+        val midGesture = dispatch.after("if (event.actionMasked == MotionEvent.ACTION_MOVE && target != null) {")
+        assertTrue(midGesture.contains("clear()"))
+        assertFalse(midGesture.contains("endStream()"))
+        // 另两个真正的收尾：下一次按下的 begin、relinquish。
+        val begin = MotionSource.functions(controller, "begin").single()
+        assertTrue(begin.contains("releaseIntercept()"))
+        val relinquish = MotionSource.functions(controller, "relinquish").single()
+        assertTrue(relinquish.contains("releaseIntercept()"))
+        // 契约写在 COOPERATIVE_TAG 的 KDoc 里：自管义务、中途不放行、终止放行与 resetTouchState 兜底。
+        val tagDoc = controller.before("const val COOPERATIVE_TAG = ")
+            .afterLast("Set on a control that owns its own gesture")
+        assertTrue(tagDoc.contains("必须自管"))
+        assertTrue(tagDoc.contains("不替它在中途放行"))
+        assertTrue(tagDoc.contains("resetTouchState"))
     }
 
     @Test fun cooperativeOwnersAreHitWholeAndTheCardBecomesTheGroup() {

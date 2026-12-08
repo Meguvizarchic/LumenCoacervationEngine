@@ -139,13 +139,17 @@ public open class LumenPagePager @JvmOverloads constructor(
     /**
      * 外部控件（分段滑块）开始连续拖动：从当前位置接手，停下进行中的动画。
      * 之后用 [scrubTo] 逐帧给位置、[endScrub] 松手落位；手势与键盘不受影响。
+     *
+     * 外部拖动期间整条祖先链的"禁止拦截"归外部控件所有：本控件只收自己的手势状态，绝不替它放行
+     * （见 [clearGesture]），否则外层滚动容器会在下一个 MOVE 抢走滑块自己的拖动。
      */
     fun beginScrub() {
         if (childCount < 2 || pageWidth <= 0) return
         stopMotion()
+        // 先置位再收手势：clearGesture 靠这个标记知道禁令不归自己放行。
+        scrubbing = true
         clearGesture()
         gestureBlocked = true
-        scrubbing = true
         motionAnchorY = navigationAnchorY
         val notifyUser = motionLifecycle.beginUserGesture()
         val notifyMotion = motionLifecycle.beginMotion()
@@ -437,7 +441,10 @@ public open class LumenPagePager @JvmOverloads constructor(
         blockChildStream = false
         motionLifecycle.finishUserGesture()
         if (animator == null && abs(position - selectedPage) < .0001f) motionLifecycle.finishMotion()
-        parent?.requestDisallowInterceptTouchEvent(false)
+        // 外部拖动（scrubbing）期间这条"禁止拦截"属于外部控件：ViewGroup 每层只有一个布尔，
+        // 本控件中途替它放行会把它的保护一起清掉（beginScrub 正好发生在滑块自己的 MOVE 里），
+        // 外层滚动容器立刻在下一个 MOVE 抢走整段手势、页面开始纵向滚动。真正的收尾由外部控件自己放行。
+        if (!scrubbing) parent?.requestDisallowInterceptTouchEvent(false)
         updatePageAccessibility()
     }
 
