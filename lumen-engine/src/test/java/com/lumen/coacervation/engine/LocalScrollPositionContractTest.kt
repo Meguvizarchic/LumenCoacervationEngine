@@ -91,6 +91,9 @@ class LocalScrollPositionContractTest {
      *
      * 源被祖先带着移动（祖先 scrollTo / translation 动画 / 祖先重新布局）时平台只弄脏祖先，源自身既不变脏
      * 也不改 scrollX/Y：必须靠跨帧的源全局矩阵快照补回采样器重采，否则软件采样停在旧的相对矩阵上。
+     *
+     * 目标侧同理：目标自身重新布局、被祖先带着移动或单纯改尺寸时源既不变脏也不改 scrollX/Y，源侧快照也拦不住，
+     * 而软件采样的取样区与输出缓冲由目标几何决定（API 27 上没有 GPU 采集兜底），必须同样补回采样器重采。
      */
     @Test fun windowListenersOnlyInvalidateWhenTheSourceItselfChanged() {
         val session = SourceContract.read("host/LumenSurfaceSession.kt")
@@ -122,16 +125,16 @@ class LocalScrollPositionContractTest {
             mark.contains("sourcePosition.record(sourcePositionValues)"))
         assertTrue("求值失败（未挂窗/非有限矩阵）时必须保守重采",
             mark.contains("val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)"))
-        assertTrue("内容没变且源没被移动时必须整体拦下，不回到每帧置脏",
-            mark.contains("if (changed) {") && mark.contains("if (!moved) return"))
+        assertTrue("内容没变且源与目标都没被移动时必须整体拦下，不回到每帧置脏",
+            mark.contains("if (changed) {") && mark.contains("if (!moved && !targetsMoved) return"))
         assertTrue("内容真的变了时必须先走整组失效并直接返回",
-            mark.indexOf("if (changed) {") < mark.indexOf("if (!moved) return"))
+            mark.indexOf("if (changed) {") < mark.indexOf("if (!moved && !targetsMoved) return"))
         assertTrue("纯位移只重采采样器，不得重录内容",
-            mark.substring(mark.indexOf("if (!moved) return")).contains("sampler.invalidate()"))
+            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("sampler.invalidate()"))
         assertFalse("纯位移不得置脏重录内容",
-            mark.substring(mark.indexOf("if (!moved) return")).contains("dirty = true"))
+            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("dirty = true"))
         assertFalse("纯位移不得推进 contentVersion",
-            mark.substring(mark.indexOf("if (!moved) return")).contains("timeline.contentChanged()"))
+            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("timeline.contentChanged()"))
         // 快照必须独立于按帧缓存：不得读写 geometryEpoch，否则会把上一帧的缓存带进比较。
         // 只看"读写"而不看字面出现：切片里还带着下一个函数的 KDoc，它按名字引用了按帧缓存。
         assertFalse("源位置快照不得读写按帧缓存",
@@ -142,6 +145,26 @@ class LocalScrollPositionContractTest {
         assertTrue("窗口监听仍各自只调一次标记",
             session.contains("override fun onScrollChanged() { markSourceContent() }") &&
                 session.contains("override fun onGlobalLayout() { markSourceContent() }"))
+
+        // —— 目标侧位移/尺寸变化的兜底（API 27 只有软件后端，漏了它玻璃就停在前一个位置的像素上）——
+        assertTrue("窗口监听必须逐条问一遍本组目标是否移动",
+            mark.contains("if (entry.group === this && entry.markTargetMoved(sourcePositionValues)) targetsMoved = true"))
+        assertTrue("源矩阵求值失败时不得用脏值更新目标快照",
+            mark.contains("if (resolved) {") && mark.contains("for (i in 0 until entries.size) {"))
+        val targetMark = session.after("fun markTargetMoved(frameSourceGlobal: FloatArray): Boolean {")
+            .before("override fun onViewAttachedToWindow(v: View) { group?.dirty = true }")
+        assertTrue("只走目标自己那条祖先链（源全局矩阵由调用方算好）",
+            targetMark.contains("matrices.sourceToTarget(frameSourceGlobal, view, markMatrix)") &&
+                targetMark.contains("matrices.sourceToTarget(frameSourceGlobal, target, markMatrix)"))
+        assertTrue("快照必须跨帧保留并参与比较",
+            targetMark.contains("markGeometry.needsRefresh(markValues)") &&
+                targetMark.contains("markGeometry.record(markValues)"))
+        assertTrue("目标尺寸同样决定采样区与输出缓冲，纯改尺寸也要重采",
+            targetMark.contains("target.width != markWidth || target.height != markHeight"))
+        assertTrue("求值失败（未挂窗/非有限矩阵）时必须保守重采", targetMark.contains("val moved = !resolved ||"))
+        assertFalse("目标快照不得读写按帧缓存",
+            targetMark.contains("geometryEpoch++") || targetMark.contains("geometryEpoch =") || targetMark.contains("geometryEpoch)"))
+        assertFalse("目标快照不得重录内容", targetMark.contains("recordSource(") || targetMark.contains("timeline.contentChanged()"))
     }
 
     /** 每帧缓存的失效点：pre-draw、滚动通知与条目增删改，缺一条就会把过期判定带进下一帧。 */

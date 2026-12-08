@@ -887,12 +887,21 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             val resolved = matrices.localToScreen(content, sourcePositionValues)
             val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)
             if (resolved) sourcePosition.record(sourcePositionValues)
+            // 源自身没变时仍要看目标：目标重新布局、被祖先带着移动或单纯改尺寸时源既不变脏也不改 scrollX/Y，
+            // 源侧快照拦不住，而软件采样的取样区与输出缓冲由目标几何决定，必须补回采样器重采（只重采、不重录）。
+            var targetsMoved = false
+            if (resolved) {
+                for (i in 0 until entries.size) {
+                    val entry = entries[i]
+                    if (entry.group === this && entry.markTargetMoved(sourcePositionValues)) targetsMoved = true
+                }
+            }
             if (changed) {
                 lastScrollX = content.scrollX; lastScrollY = content.scrollY
                 dirty = true; timeline.contentChanged(); sampler.invalidate()
                 return
             }
-            if (!moved) return
+            if (!moved && !targetsMoved) return
             sampler.invalidate()
         }
         /**
@@ -1395,6 +1404,35 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             if (options.diagnosticsEnabled && changed) {
                 if (!pending) { pending = true; main.post(dispatch) }
             }
+        }
+        /**
+         * 目标侧采样几何的**跨帧**快照（不参与 [Group.sourceGlobal] 那种按帧缓存）：源→目标的相对矩阵加目标
+         * 尺寸一起决定软件采样的取样区与输出缓冲（见 LiveBackdropSampler.prepare）。目标自身重新布局、被祖先
+         * 带着移动、或单纯改了尺寸时，源既不变脏也不改 scrollX/Y，源侧快照拦不住；这里不补回采样器重采，
+         * 软件后端就会继续把旧位置采到的纹理铺到新位置上（API 27 上玻璃停在前一位置的像素）。
+         */
+        private val markGeometry = ScrollSamplingGeometry()
+        private val markMatrix = Matrix()
+        private val markValues = FloatArray(9)
+        private var markWidth = -1
+        private var markHeight = -1
+        /**
+         * 源全局矩阵由调用方算好（窗口监听里每组只算一次），这里只再走目标自己那条祖先链并登记本轮快照。
+         * 公式与 [sourceToTarget] 逐位相同；求值失败（未挂窗/非有限矩阵）时保守判成「变了」。
+         */
+        fun markTargetMoved(frameSourceGlobal: FloatArray): Boolean {
+            val c = appearance
+            if (!c.enabled || !c.sampling.enabled || c.material == LumenSurfaceMaterial.STATIC ||
+                c.sampling.backend == LumenSurfaceBackend.STATIC || c.opacity == 0f || !needsBackdrop()) return false
+            if (!target.isAttachedToWindow) return false
+            val view = host.get() ?: return false
+            val resolved = if (installsBackground) matrices.sourceToTarget(frameSourceGlobal, view, markMatrix)
+                else matrices.sourceToTarget(frameSourceGlobal, target, markMatrix)
+            if (resolved) markMatrix.getValues(markValues)
+            val moved = !resolved || markGeometry.needsRefresh(markValues) ||
+                target.width != markWidth || target.height != markHeight
+            if (resolved) { markGeometry.record(markValues); markWidth = target.width; markHeight = target.height }
+            return moved
         }
         override fun onViewAttachedToWindow(v: View) { group?.dirty = true }
         override fun onViewDetachedFromWindow(v: View) { if (!closed) remove(this) }
