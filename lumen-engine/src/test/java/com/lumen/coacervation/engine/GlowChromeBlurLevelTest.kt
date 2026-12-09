@@ -26,15 +26,44 @@ class GlowChromeBlurLevelTest {
         }
     }
 
+    private fun effectiveSigma(prefilterOn: Float, mainRadius: Float): Float {
+        if (mainRadius <= 0f) return 0f
+        val main = GlowChromeBlurPolicy.sigma(mainRadius)
+        if (prefilterOn <= 0.5f) return main
+        val pre = GlowChromeBlurPolicy.sigma(GlowChromeBlurPolicy.prefilterRadius(GlowChromeBlurPolicy.PREFILTER_FLOOR_PX))
+        return kotlin.math.sqrt(main * main + pre * pre)
+    }
+
     @Test fun mainSigmaStepsByHalfAnOctave() {
         val full = 27.5f
         var previous = Float.NaN
         for (level in MaterialOpacityPolicy.BLUR_LEVELS downTo 1) {
             GlowChromeBlurPolicy.level(full, MaterialOpacityPolicy.levelFraction(level), out)
             if (out[1] == 0f) break
-            val sigma = GlowChromeBlurPolicy.sigma(out[1])
+            val sigma = effectiveSigma(out[0], out[1])
             if (!previous.isNaN()) assertEquals(Math.sqrt(2.0).toFloat(), previous / sigma, 1e-3f)
             previous = sigma
+        }
+    }
+
+    @Test fun droppingPrefilterPreservesContinuousTotalSigma() {
+        for (full in floatArrayOf(27.5f, 68f)) {
+            var previousPre = 1f
+            var previousSigma = Float.NaN
+            var transitioned = false
+            for (step in 1000 downTo 1) {
+                val scale = step / 1000f
+                GlowChromeBlurPolicy.level(full, scale, out)
+                val total = effectiveSigma(out[0], out[1])
+                if (previousPre > 0.5f && out[0] <= 0.5f && !previousSigma.isNaN()) {
+                    transitioned = true
+                    val relativeJump = kotlin.math.abs(previousSigma - total) / previousSigma
+                    assertTrue("Blur jumped by $relativeJump at scale=$scale for full=$full", relativeJump < 0.01f)
+                }
+                previousPre = out[0]
+                previousSigma = total
+            }
+            assertTrue("Expected prefilter drop transition for full=$full", transitioned)
         }
     }
 

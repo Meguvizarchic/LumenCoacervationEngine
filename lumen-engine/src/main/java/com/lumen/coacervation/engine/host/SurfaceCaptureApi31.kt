@@ -170,6 +170,13 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
                 chain(width, height, padding, radiusPx, opticalIntensity, stretchDirY, variant)
         }).apply { this.counters = counters }
 
+        private var frostedIlluminate: ColorMatrixColorFilter? = null
+        private var fadeColors: IntArray? = null
+        private var fadePositions: FloatArray? = null
+        private var fadeMask: RenderEffect? = null
+        private var fadeMaskPadding = -1
+        private var fadeMaskHeight = -1
+
         private fun chain(width: Int, height: Int, padding: Int, radius: Float, intensity: Float, direction: Float,
             variant: Int): RenderEffect {
             var effect = blurFor(variant)
@@ -181,10 +188,14 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
                 return effect
             }
             if(options.material==LumenSurfaceMaterial.FROSTED&&lens==null&&!preserveBackdropColors) {
-                val gain=com.lumen.coacervation.engine.material.LensRefractionPolicy.LUMINANCE_GAIN
-                val bias=com.lumen.coacervation.engine.material.LensRefractionPolicy.LUMINANCE_BIAS
-                effect=RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
-                    gain,0f,0f,0f,bias,0f,gain,0f,0f,bias,0f,0f,gain,0f,bias,0f,0f,0f,1f,0f))),effect)
+                val filter = frostedIlluminate ?: run {
+                    val gain=com.lumen.coacervation.engine.material.LensRefractionPolicy.LUMINANCE_GAIN
+                    val bias=com.lumen.coacervation.engine.material.LensRefractionPolicy.LUMINANCE_BIAS
+                    ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+                        gain,0f,0f,0f,bias,0f,gain,0f,0f,bias,0f,0f,gain,0f,bias,0f,0f,0f,1f,0f)))
+                        .also { frostedIlluminate = it }
+                }
+                effect=RenderEffect.createColorFilterEffect(filter,effect)
             }
             if (lens != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // 透镜程序在进程内共享：先写回本表面的强度与光学参数，再由 effect 写几何并拍下快照。
@@ -197,22 +208,41 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
                 }
             }
             if (sampling.fadeEnabled) {
-                val colors = IntArray(33)
-                val positions = FloatArray(33)
-                for (i in colors.indices) {
-                    val t = i / 32f
-                    val weight = LumenSurfacePolicy.fade(t, sampling.fadeHold, sampling.fadeEnd,
-                        sampling.fadeDirection == LumenSurfaceFadeDirection.BOTTOM_TO_TOP, sampling.fadeCurve)
-                    colors[i] = Color.argb((255 * weight).roundToInt(), 255, 255, 255)
-                    positions[i] = t
+                val maskEffect = if (fadeMask != null && fadeMaskPadding == padding && fadeMaskHeight == height) {
+                    fadeMask!!
+                } else {
+                    val colors = fadeColors ?: IntArray(33).also { stops ->
+                        val pos = FloatArray(33)
+                        for (i in stops.indices) {
+                            val t = i / 32f
+                            val weight = LumenSurfacePolicy.fade(t, sampling.fadeHold, sampling.fadeEnd,
+                                sampling.fadeDirection == LumenSurfaceFadeDirection.BOTTOM_TO_TOP, sampling.fadeCurve)
+                            stops[i] = Color.argb((255 * weight).roundToInt(), 255, 255, 255)
+                            pos[i] = t
+                        }
+                        fadeColors = stops
+                        fadePositions = pos
+                    }
+                    val mask = LinearGradient(0f, padding.toFloat(), 0f, padding + height.toFloat(), colors, fadePositions!!, Shader.TileMode.CLAMP)
+                    RenderEffect.createShaderEffect(mask).also {
+                        fadeMask = it
+                        fadeMaskPadding = padding
+                        fadeMaskHeight = height
+                    }
                 }
-                val mask = LinearGradient(0f, padding.toFloat(), 0f, padding + height.toFloat(), colors, positions, Shader.TileMode.CLAMP)
-                effect = RenderEffect.createBlendModeEffect(effect, RenderEffect.createShaderEffect(mask), BlendMode.DST_IN)
+                effect = RenderEffect.createBlendModeEffect(effect, maskEffect, BlendMode.DST_IN)
             }
             return effect
         }
 
-        override fun close() { renderer.close(); levelBlurs = null }
+        override fun close() {
+            renderer.close()
+            levelBlurs = null
+            frostedIlluminate = null
+            fadeMask = null
+            fadeMaskPadding = -1
+            fadeMaskHeight = -1
+        }
     }
 
 }

@@ -25,10 +25,12 @@ import android.view.animation.AnimationUtils
 import com.lumen.coacervation.engine.fluent.AcrylicAvailability
 import com.lumen.coacervation.engine.fluent.FluentTransition
 import com.lumen.coacervation.engine.fluent.luminance
+import com.lumen.coacervation.engine.host.LumenMaterialLegibility
 import com.lumen.coacervation.engine.host.LumenPrismFallbackReason
 import com.lumen.coacervation.engine.host.LumenPrismOptions
 import com.lumen.coacervation.engine.host.LumenSurfaceBackend
 import com.lumen.coacervation.engine.host.LumenSurfaceBinding
+import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.runtime.MaterialKind
 import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
@@ -43,9 +45,10 @@ import kotlin.math.roundToInt
  * 绘制路径不分配对象、不建 shader：渐变与模糊遮罩在配置或尺寸变化时重建，径向光只改 localMatrix。
  * 动画只在按压或回退过渡进行中才续帧。
  */
-internal class PrismGlassDrawable(private val density: Float, private val host: Host) : Drawable() {
+internal class PrismGlassDrawable(private val density: Float, private val host: Host) : Drawable(), MaterialOpacityDrawable {
     internal interface Host {
         val backdrop: LumenSurfaceBinding?
+        fun onMaterialChanged() {}
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -71,6 +74,9 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     private var fallbackColor = 0
     private var radius = 0f
     private var alphaValue = 255
+    private var materialOpacityValue = 1f
+    var materialLegibility = LumenMaterialLegibility.AUTO
+        private set
     /** Material opacity multipliers (MATERIAL_OPACITY.md §4.5); all 1 by default. */
     val material = MaterialOpacityFrame()
 
@@ -140,9 +146,23 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
 
     fun setMaterialOpacity(requested: Float, carriesText: Boolean, reduceTransparency: Boolean) {
         if (released) return
+        materialOpacityValue = requested.coerceIn(0f, 1f)
         MaterialOpacityPolicy.resolve(MaterialKind.PRISM, requested, carriesText, reduceTransparency, material)
         invalidateSelf()
     }
+
+    override fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
+        if (released) return
+        val next = MaterialOpacityPolicy.sanitize(value, materialOpacityValue)
+        if (next == materialOpacityValue && legibility == materialLegibility) return
+        materialLegibility = legibility
+        setMaterialOpacity(next, legibility.carriesText(null), options.reduceTransparency)
+        host.onMaterialChanged()
+    }
+
+    override fun materialOpacity(): Float = materialOpacityValue
+
+    override fun effectiveMaterialOpacity(): Float = material.effective
 
     fun release() {
         if (released) return
@@ -180,9 +200,9 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
             }
             val weight = crossfade.value(now, eased = true)
             lastWeight = weight
-            // The glass layer keeps its full tint; only the opaque fallback fades over it.
+            // Scale tint with crossfade weight so fading out of fallback never pops at weight == 0+.
             if (weight > 0f && alpha(tint) > 0) {
-                fill.color = withAlpha(tint, (alpha(tint) * alphaValue / 255f * material.fill).roundToInt())
+                fill.color = withAlpha(tint, (alpha(tint) * alphaValue / 255f * material.fill * weight).roundToInt())
                 canvas.drawRect(rect, fill)
             }
             if (weight < 1f) {
@@ -197,9 +217,18 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
             }
             if (options.highlight.enabled && options.highlight.widthDp > 0f && options.highlight.opacity > 0f) {
                 val highlightAlpha = (options.highlight.opacity * alphaValue * material.highlight).roundToInt()
-                if (highlight.shader == null) highlight.color = withAlpha(options.highlight.color, highlightAlpha)
-                else highlight.alpha = highlightAlpha
-                canvas.drawRoundRect(rect, radius, radius, highlight)
+                if (highlightAlpha > 0) {
+                    val api33 = highlightShader
+                    if (Build.VERSION.SDK_INT >= 33 && api33 is PrismHighlightApi33) {
+                        // Write every uniform of the process-shared highlight shader immediately before drawing.
+                        api33.configure(rect.left, rect.top, rect.width(), rect.height(), radius,
+                            options.highlight.color or (0xFF shl 24), light[0], light[1], options.highlight.falloff)
+                        api33.install(highlight)
+                    }
+                    if (highlight.shader == null) highlight.color = withAlpha(options.highlight.color, highlightAlpha)
+                    else highlight.alpha = highlightAlpha
+                    canvas.drawRoundRect(rect, radius, radius, highlight)
+                }
             }
         } finally {
             canvas.restoreToCount(save)
@@ -259,6 +288,23 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
             // Opaque colour: opacity is the paint alpha, as upstream passes color.copy(alpha = 1f).
             shader.configure(rect.left, rect.top, rect.width(), rect.height(), radius,
                 options.highlight.color or (0xFF shl 24), light[0], light[1], options.highlight.falloff)
+        } else if (options.highlight.enabled && options.highlight.falloff > 0f && !rect.isEmpty) {
+            // API 27–32 directional highlight matching PrismShaders.HIGHLIGHT's symmetric angle (light / -light).
+            val dx = light[0] * rect.width() * 0.5f
+            val dy = light[1] * rect.height() * 0.5f
+            val cx = rect.centerX()
+            val cy = rect.centerY()
+            val bright = options.highlight.color or (0xFF shl 24)
+            val midAlpha = (255f * (0.25f / (1f + 0.5f * options.highlight.falloff))).roundToInt().coerceIn(0, 255)
+            val dim = withAlpha(bright, midAlpha)
+            highlight.shader = LinearGradient(
+                cx - dx, cy - dy, cx + dx, cy + dy,
+                intArrayOf(bright, dim, bright),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        } else {
+            highlight.shader = null
         }
     }
 

@@ -47,9 +47,8 @@ internal class RenderTargetBackdropApi37(
             GlowChromeBlurApi31.create(sampling.blurRadiusDp * density)
         else RenderEffect.createOffsetEffect(0f, 0f)
         // The ordinary FROSTED path also illuminates and clamps premultiplied SDR colour
-        // when refraction is disabled. Reuse that exact zero-strength shader.
-        lens = FrostedChromeLensApi33.create(0f)
-        counters?.shaderCompiled()
+        // when refraction is disabled. Reuse the process-shared zero-strength shader.
+        lens = FrostedChromeLensApi33.shared(FrostedChromeLensApi33.SURFACES) { counters?.shaderCompiled() }
         node = RenderNode("Lumen-RenderTargetBackdrop").apply {
             setClipToBounds(true)
             setClipToOutline(true)
@@ -67,6 +66,7 @@ internal class RenderTargetBackdropApi37(
         val nextHeight = bounds.height()
         current.setPosition(bounds.left - padding, bounds.top - padding, bounds.right + padding, bounds.bottom + padding)
         if (nextWidth != width || nextHeight != height) {
+            FrostedChromeLensApi33.configure(lens!!, 0f)
             val built = FrostedChromeLensApi33.effect(lens!!, blur!!, nextWidth, nextHeight, padding, 0f)
             // The boolean describes a property change, not backend availability. An unchanged
             // value is valid; thrown graphics errors are handled by the owning binding.
@@ -124,6 +124,7 @@ internal class RenderTargetBackdropApi37(
     }
 
     companion object {
+        @SuppressLint("ObsoleteSdkInt")
         @ChecksSdkIntAtLeast(api = 37)
         fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 36 &&
             RenderTargetBackdropPolicy.versionSupported(Build.VERSION.SDK_INT, Build.VERSION.SDK_INT_FULL)

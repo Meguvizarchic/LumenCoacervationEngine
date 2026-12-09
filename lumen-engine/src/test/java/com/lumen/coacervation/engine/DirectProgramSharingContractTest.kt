@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.containsIgnoringWhitespace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,12 +28,13 @@ class DirectProgramSharingContractTest {
     @Test fun programIsCompiledOncePerProcess() {
         assertEquals(1, source.split("RuntimeShader(PROGRAM)").size - 1)
         val acquire = source.after("private fun acquire(): RuntimeShader =").before("\n}")
-        assertTrue(acquire.contains("Shared.program as? RuntimeShader?:RuntimeShader(PROGRAM).also {Shared.program=it;counters.shaderCompiled()}"))
+        assertTrue(acquire.containsIgnoringWhitespace(
+            "Shared.program as? RuntimeShader ?: RuntimeShader(PROGRAM).also { Shared.program = it; counters.shaderCompiled() }"))
         assertTrue(source.contains("private var shader: RuntimeShader? = acquire()"))
         assertFalse(source.contains("companion object"))
         // 共享句柄用 Any 保存：API 33 类型只出现在本隔离类里。
         val shared = source.after("private object Shared {").before("}")
-        assertTrue(shared.contains("var program: Any?=null"))
+        assertTrue(shared.containsIgnoringWhitespace("var program: Any? = null"))
         assertFalse(shared.contains("RuntimeShader"))
     }
 
@@ -49,8 +51,10 @@ class DirectProgramSharingContractTest {
             // ripple 四组在循环里按下标逐一写入，循环体覆盖 0..3。
             assertTrue("$name is not written by draw()", beforeDraw.contains(setter))
         }
-        assertTrue(beforeDraw.contains("for(i in 0..3){"))
-        assertTrue(beforeDraw.contains("when(i){0->s.setFloatUniform(\"rippleA\",ripple);1->s.setFloatUniform(\"rippleB\",ripple);2->s.setFloatUniform(\"rippleC\",ripple);else->s.setFloatUniform(\"rippleD\",ripple)}"))
+        assertTrue(beforeDraw.containsIgnoringWhitespace("for (i in 0..3) {"))
+        assertTrue(beforeDraw.containsIgnoringWhitespace(
+            "when (i) { 0 -> s.setFloatUniform(\"rippleA\", ripple); 1 -> s.setFloatUniform(\"rippleB\", ripple); " +
+                "2 -> s.setFloatUniform(\"rippleC\", ripple); else -> s.setFloatUniform(\"rippleD\", ripple) }"))
     }
 
     @Test fun writesAreNotConditional() {
@@ -69,8 +73,19 @@ class DirectProgramSharingContractTest {
         val close = source.after("override fun close(){").before("fun discard()")
         for (name in listOf("clearInput", "weakInput", "strongInput")) assertTrue(name, close.contains("s.setInputShader(\"$name\",empty)"))
         val discard = source.after("fun discard(){").before("private object Shared")
-        assertTrue(discard.contains("if(s!=null&&Shared.program===s)Shared.program=null"))
+        assertTrue(discard.containsIgnoringWhitespace("if (s != null && Shared.program === s) Shared.program = null"))
         val session = SourceContract.read("host/LumenSurfaceSession.kt")
-        assertTrue(session.contains("}catch(_:Throwable){entry.gpuFailed=true;entry.direct?.discard();entry.direct=null;reason=LumenSurfaceFailure.GPU_FAILED}"))
+        assertTrue(session.containsIgnoringWhitespace(
+            "} catch (error: Throwable) { rethrowIfFatal(error, allowLinkageError = true); " +
+                "entry.gpuFailed = true; entry.direct?.discard(); entry.direct = null; reason = LumenSurfaceFailure.GPU_FAILED }"))
+    }
+
+    @Test fun dispersionAvoidsAmplifyingRingBlurAndPressExpIsGated() {
+        val main = program.after("half4 main(float2 coord){")
+        assertTrue(main.contains("if(touch.z>0.0001){"))
+        assertTrue(main.contains("chromaticSample(p+displacement+direction*optics.z*edgeWeight)"))
+        assertTrue(main.contains("chromaticSample(p+displacement-direction*optics.z*edgeWeight)"))
+        val prog = program.after("if(progressiveEnd.z>0.5){").before("float wanted=materialBlur.x*materialBlur.y;")
+        assertEquals(1, prog.split("clearInput.eval(").size - 1)
     }
 }

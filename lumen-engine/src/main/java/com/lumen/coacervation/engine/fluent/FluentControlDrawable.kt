@@ -21,8 +21,10 @@ import android.view.animation.AnimationUtils
 import com.lumen.coacervation.engine.host.LumenAcrylicBlend
 import com.lumen.coacervation.engine.host.LumenAcrylicFallbackReason
 import com.lumen.coacervation.engine.host.LumenFluentControlOptions
+import com.lumen.coacervation.engine.host.LumenMaterialLegibility
 import com.lumen.coacervation.engine.host.LumenSurfaceBackend
 import com.lumen.coacervation.engine.host.LumenSurfaceBinding
+import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.runtime.MaterialKind
 import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
@@ -38,12 +40,13 @@ import kotlin.math.roundToInt
  * The draw path allocates nothing and builds no shader; gradients are rebuilt only when tokens change.
  * Animation work runs only while a transition is in flight.
  */
-internal class FluentControlDrawable(private val density: Float, private val host: Host) : Drawable() {
+internal class FluentControlDrawable(private val density: Float, private val host: Host) : Drawable(), MaterialOpacityDrawable {
     internal interface Host {
         /** Current backdrop binding, or null when acrylic is not sampling. */
         val backdrop: LumenSurfaceBinding?
         val keyboardFocusVisible: Boolean
         fun onInteractionChanged(pressed: Boolean)
+        fun onMaterialChanged(changed: Int) {}
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -67,6 +70,9 @@ internal class FluentControlDrawable(private val density: Float, private val hos
     private var stroke = FluentElevationPolicy.stroke(dark = false, accent = false, enabled = true)
     private var radius = 0f
     private var alphaValue = 255
+    private var materialOpacityValue = 1f
+    var materialLegibility = LumenMaterialLegibility.AUTO
+        private set
     /** Material opacity multipliers (MATERIAL_OPACITY.md §4.3); all 1 by default. */
     val material = MaterialOpacityFrame()
 
@@ -148,7 +154,11 @@ internal class FluentControlDrawable(private val density: Float, private val hos
     /** Resolves the material opacity; returns [ELEVATION_CHANGED] / [OUTLINE_CHANGED] flags for the quantised shadow. */
     fun setMaterialOpacity(requested: Float, carriesText: Boolean, reduceTransparency: Boolean): Int {
         if (released) return 0
+        materialOpacityValue = requested.coerceIn(0f, 1f)
         MaterialOpacityPolicy.resolve(MaterialKind.FLUENT, requested, carriesText, reduceTransparency, material)
+        // Align the radius-path backdrop weight with the Fluent blur gate so low opacity never draws a denser
+        // blurred backdrop over a thinner base/outline or keeps the session sampling past Fluent's cutoff.
+        if (material.radiusBackdrop > material.backdrop) material.radiusBackdrop = material.backdrop
         invalidateSelf()
         var changed = 0
         val elevation = quantise(material.elevation)
@@ -157,6 +167,19 @@ internal class FluentControlDrawable(private val density: Float, private val hos
         if (outline != shadowOutline) { shadowOutline = outline; changed = changed or OUTLINE_CHANGED }
         return changed
     }
+
+    override fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
+        if (released) return
+        val next = MaterialOpacityPolicy.sanitize(value, materialOpacityValue)
+        if (next == materialOpacityValue && legibility == materialLegibility) return
+        materialLegibility = legibility
+        val changed = setMaterialOpacity(next, legibility.carriesText(null), options.reduceTransparency)
+        host.onMaterialChanged(changed)
+    }
+
+    override fun materialOpacity(): Float = materialOpacityValue
+
+    override fun effectiveMaterialOpacity(): Float = material.effective
 
     private fun quantise(value: Float): Float =
         if (value >= 1f) 1f else (value * SHADOW_STEPS).roundToInt() / SHADOW_STEPS.toFloat()
@@ -182,9 +205,12 @@ internal class FluentControlDrawable(private val density: Float, private val hos
         val save = canvas.save()
         try {
             canvas.clipPath(clip)
-            // WinUI composites the backdrop over an opaque fallback so the blur never mixes with transparency.
-            fill.color = withAlpha(recipe.fallback, (alphaValue * backdrop).roundToInt())
-            canvas.drawRect(rect, fill)
+            val willSample = binding != null && !binding.isRecordingContent && sampling
+            if (willSample) {
+                // WinUI composites the backdrop over an opaque fallback so the blur never mixes with transparency.
+                fill.color = withAlpha(recipe.fallback, (alphaValue * backdrop).roundToInt())
+                canvas.drawRect(rect, fill)
+            }
             if (binding != null) binding.setMaterialWeights(backdrop, 1f, 1f, 1f, material.blurRadius, material.radiusBackdrop)
             if (binding != null && !binding.isRecordingContent && sampling) {
                 // The Drawable alpha (a motion fade) applies to the backdrop as well as to the acrylic layers.
@@ -204,9 +230,12 @@ internal class FluentControlDrawable(private val density: Float, private val hos
             lastWeight = weight
             if (weight > 0f) drawAcrylic(canvas)
             if (weight < 1f) {
-                // The fallback stands in for the backdrop, so it thins out with the backdrop weight.
-                fill.color = withAlpha(recipe.fallback, ((1f - weight) * alphaValue * backdrop).roundToInt())
-                canvas.drawRect(rect, fill)
+                // Avoid compounding fallback alpha (2A - A²) when the backing base was already painted with no backdrop on top.
+                if (!(willSample && weight == 0f && lastBackend == LumenSurfaceBackend.STATIC)) {
+                    // The fallback stands in for the backdrop, so it thins out with the backdrop weight.
+                    fill.color = withAlpha(recipe.fallback, ((1f - weight) * alphaValue * backdrop).roundToInt())
+                    canvas.drawRect(rect, fill)
+                }
             }
             if (options.stateLayerEnabled) {
                 val color = overlayColor(now)

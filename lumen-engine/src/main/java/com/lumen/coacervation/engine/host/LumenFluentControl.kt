@@ -1,13 +1,9 @@
 package com.lumen.coacervation.engine.host
 
-import android.app.ActivityManager
-import android.content.Context
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Looper
-import android.os.PowerManager
 import android.view.View
-import android.view.ViewTreeObserver
 import androidx.annotation.MainThread
 import com.lumen.coacervation.engine.fluent.FluentAcrylicPolicy
 import com.lumen.coacervation.engine.fluent.FluentControlDrawable
@@ -16,7 +12,6 @@ import com.lumen.coacervation.engine.fluent.luminance
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
-import java.lang.ref.WeakReference
 
 /**
  * Fluent acrylic and elevation for one View: installs a background, drives the platform elevation shadow,
@@ -31,23 +26,16 @@ public class LumenFluentControl @JvmOverloads constructor(
     view: View,
     palette: LumenPalette,
     options: LumenFluentControlOptions = LumenFluentControlOptions(),
-    private val session: LumenSurfaceSession? = null,
+    session: LumenSurfaceSession? = null,
     source: View? = null
 ) : AutoCloseable, LumenMaterialOpacityTarget {
-    private val host = WeakReference(view)
-    private val sourceRef: WeakReference<View>? = source?.let(::WeakReference)
+    private val lease = DrawOnlyBackdropLease(view, session, source, observeWindowFocus = true) { refreshPolicy() }
+    private val binding: LumenSurfaceBinding? get() = lease.binding
     private val density = view.resources.displayMetrics.density
-    private val lowRamDevice = (view.context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
-    private val power: PowerManager? = view.context.applicationContext.getSystemService(PowerManager::class.java)
     private var palette = palette
     private var options = options
-    private var binding: LumenSurfaceBinding? = null
-    private var bindRejected = false
-    private var observer: ViewTreeObserver? = null
     private var pressed = false
     private var materialOpacity = 1f
-    /** The host has set a material opacity: a binding created later still pre-compiles its blur levels. */
-    private var materialUsed = false
     private var legibility = LumenMaterialLegibility.AUTO
     private var closed = false
     public val isClosed: Boolean get() = closed
@@ -59,28 +47,29 @@ public class LumenFluentControl @JvmOverloads constructor(
     private var originalAmbientShadow = 0
     private var ownedShadowColor: Int? = null
 
-    private val drawable = FluentControlDrawable(density, object : FluentControlDrawable.Host {
+    private val drawable: FluentControlDrawable = FluentControlDrawable(density, object : FluentControlDrawable.Host {
         override val backdrop: LumenSurfaceBinding? get() = binding
-        override val keyboardFocusVisible: Boolean get() = host.get()?.isInTouchMode == false
+        override val keyboardFocusVisible: Boolean get() = lease.hostView?.isInTouchMode == false
         override fun onInteractionChanged(pressed: Boolean) {
             this@LumenFluentControl.pressed = pressed
             applyElevation()
         }
+        override fun onMaterialChanged(changed: Int) {
+            if (closed) return
+            lease.markMaterialUsed()
+            materialOpacity = drawable.materialOpacity()
+            legibility = drawable.materialLegibility
+            if (changed and FluentControlDrawable.ELEVATION_CHANGED != 0) applyElevation()
+            if (changed and FluentControlDrawable.OUTLINE_CHANGED != 0) lease.hostView?.invalidateOutline()
+        }
     })
-
-    private val focus = ViewTreeObserver.OnWindowFocusChangeListener { refreshPolicy() }
-    private val attach = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) { observe(v); refreshPolicy() }
-        override fun onViewDetachedFromWindow(v: View) { unobserve() }
-    }
 
     init {
         checkMain()
         require(source !== view) { "The acrylic source must not be the control itself" }
         drawable.configure(options, palette)
         replaceBackground(view, drawable)
-        view.addOnAttachStateChangeListener(attach)
-        if (view.isAttachedToWindow) observe(view)
+        lease.start(view)
         applyShadowColor()
         applyElevation()
         refreshPolicy()
@@ -92,7 +81,7 @@ public class LumenFluentControl @JvmOverloads constructor(
         val samplingChanged = value.acrylic.blurRadiusDp != options.acrylic.blurRadiusDp ||
             cornerDp(value) != cornerDp(options)
         options = value
-        bindRejected = false
+        lease.clearRejection()
         if (samplingChanged) binding?.update(surfaceOptions())
         drawable.configure(value, palette)
         resolveMaterial()
@@ -107,8 +96,7 @@ public class LumenFluentControl @JvmOverloads constructor(
     public fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
         if (closed) return
         checkMain()
-        materialUsed = true
-        binding?.requestBlurWarm()
+        lease.markMaterialUsed()
         val next = MaterialOpacityPolicy.sanitize(value, materialOpacity)
         if (next == materialOpacity && legibility == this.legibility) return
         materialOpacity = next
@@ -116,10 +104,10 @@ public class LumenFluentControl @JvmOverloads constructor(
         val changed = resolveMaterial()
         if (changed and FluentControlDrawable.ELEVATION_CHANGED != 0) applyElevation()
         // The outline alpha follows the backdrop weight (no platform shadow under clear acrylic).
-        if (changed and FluentControlDrawable.OUTLINE_CHANGED != 0) host.get()?.invalidateOutline()
+        if (changed and FluentControlDrawable.OUTLINE_CHANGED != 0) lease.hostView?.invalidateOutline()
     }
 
-    override fun materialOpacity(): Float = materialOpacity
+    override fun materialOpacity(): Float = drawable.materialOpacity()
 
     override fun effectiveMaterialOpacity(): Float = drawable.material.effective
 
@@ -138,7 +126,7 @@ public class LumenFluentControl @JvmOverloads constructor(
     public fun notifyPositionChanged() {
         if (closed) return
         checkMain()
-        binding?.notifyPositionChanged()
+        lease.notifyPositionChanged()
     }
 
     public fun diagnostics(): LumenFluentDiagnostics {
@@ -152,11 +140,8 @@ public class LumenFluentControl @JvmOverloads constructor(
         if (closed) return
         checkMain()
         closed = true
-        binding?.close()
-        binding = null
-        unobserve()
-        host.get()?.let { view ->
-            view.removeOnAttachStateChangeListener(attach)
+        lease.close()
+        lease.hostView?.let { view ->
             if (view.background === drawable) replaceBackground(view, original)
             if (!ownedElevation.isNaN() && view.elevation == ownedElevation) view.elevation = originalElevation
             restoreShadowColor(view)
@@ -167,35 +152,21 @@ public class LumenFluentControl @JvmOverloads constructor(
 
     private fun refreshPolicy() {
         if (closed) return
-        val view = host.get() ?: return
+        val view = lease.hostView ?: return
         val acrylic = options.acrylic
         val inactive = acrylic.fallbackWhenWindowInactive && view.isAttachedToWindow && !view.hasWindowFocus()
-        val powerSave = acrylic.fallbackOnPowerSave && power?.isPowerSaveMode == true
+        val powerSave = acrylic.fallbackOnPowerSave && lease.isPowerSaveMode
         val base = FluentAcrylicPolicy.policyFallback(acrylic.enabled, options.reduceTransparency,
-            acrylic.fallbackOnLowRamDevice && lowRamDevice, powerSave, inactive, hasBackdrop = true)
-        if (FluentAcrylicPolicy.releasesBackdrop(base)) releaseBinding() else ensureBinding(view)
+            acrylic.fallbackOnLowRamDevice && lease.lowRamDevice, powerSave, inactive, hasBackdrop = true)
+        if (FluentAcrylicPolicy.releasesBackdrop(base)) {
+            lease.release()
+        } else {
+            lease.ensure { owner, content ->
+                owner.bindViewDrawOnly(view, surfaceOptions(), content, preserveBackdropColors = true)
+            }
+        }
         val reason = if (base == LumenAcrylicFallbackReason.NONE && binding == null) LumenAcrylicFallbackReason.NO_BACKDROP else base
         drawable.setPolicy(reason)
-    }
-
-    private fun ensureBinding(view: View) {
-        if (binding?.isBound == true) return
-        binding = null
-        val owner = session ?: return
-        val content = sourceRef?.get() ?: return
-        if (owner.isClosed || bindRejected) return
-        try {
-            binding = owner.bindViewDrawOnly(view, surfaceOptions(), content, preserveBackdropColors = true).takeIf { it.isBound }
-            if (materialUsed) binding?.requestBlurWarm()
-        } catch (_: IllegalArgumentException) {
-            // The host's session surface budget is full; acrylic falls back on its own, the page is unaffected.
-            bindRejected = true
-        }
-    }
-
-    private fun releaseBinding() {
-        binding?.close()
-        binding = null
     }
 
     private fun surfaceOptions(): LumenSurfaceOptions {
@@ -210,7 +181,7 @@ public class LumenFluentControl @JvmOverloads constructor(
 
     private fun applyElevation() {
         if (closed) return
-        val view = host.get() ?: return
+        val view = lease.hostView ?: return
         val owned = ownedElevation
         // The host changed elevation after us: it owns the shadow now.
         if (!owned.isNaN() && view.elevation != owned) return
@@ -229,7 +200,7 @@ public class LumenFluentControl @JvmOverloads constructor(
 
     private fun applyShadowColor() {
         if (Build.VERSION.SDK_INT < 28) return
-        val view = host.get() ?: return
+        val view = lease.hostView ?: return
         val owned = ownedShadowColor
         if (owned != null && (view.outlineSpotShadowColor != owned || view.outlineAmbientShadowColor != owned)) return
         if (!options.elevation.shadowEnabled) {
@@ -255,25 +226,6 @@ public class LumenFluentControl @JvmOverloads constructor(
     }
 
     private fun isDark(): Boolean = luminance(palette.background) < 0.5
-
-    private fun observe(view: View) {
-        val current = view.viewTreeObserver
-        if (observer === current) return
-        unobserve()
-        observer = current
-        current.addOnWindowFocusChangeListener(focus)
-    }
-
-    private fun unobserve() {
-        observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
-        observer = null
-    }
-
-    private fun replaceBackground(view: View, background: Drawable?) {
-        val left = view.paddingLeft; val top = view.paddingTop; val right = view.paddingRight; val bottom = view.paddingBottom
-        view.background = background
-        view.setPadding(left, top, right, bottom)
-    }
 
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "Fluent control APIs require the main thread" }
 }

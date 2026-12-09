@@ -1,0 +1,199 @@
+package com.lumen.coacervation.engine.host
+
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.Drawable
+import android.os.PowerManager
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.annotation.MainThread
+import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
+
+/**
+ * 复合控件（Fluent 亚克力 / Prism 棱镜玻璃）共享的只绘制采样租约与系统策略观察器。
+ *
+ * 统一托管：
+ * - [LumenSurfaceSession] 只绘制绑定申请、超预算局部降级（[isBindRejected]）与释放；
+ * - 材质浓度启用标记（[markMaterialUsed]），确保后续创建的绑定仍会预热模糊档；
+ * - 低内存设备与省电模式（[PowerManager.ACTION_POWER_SAVE_MODE_CHANGED]）查询及动态广播收口；
+ * - 仅在视图已挂窗时才注册窗口监听，避免未挂窗时的浮动 `ViewTreeObserver` 合并导致双注册泄漏。
+ */
+@MainThread
+internal class DrawOnlyBackdropLease(
+    view: View,
+    private val session: LumenSurfaceSession?,
+    source: View?,
+    observeWindowFocus: Boolean,
+    private val onPolicyInvalidated: () -> Unit
+) : AutoCloseable {
+    private val host = WeakReference(view)
+    private val sourceRef: WeakReference<View>? = source?.let(::WeakReference)
+    private val appContext = view.context.applicationContext ?: view.context
+    private val power: PowerManager? = appContext.getSystemService(PowerManager::class.java)
+
+    val lowRamDevice: Boolean =
+        (view.context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    val isPowerSaveMode: Boolean get() = power?.isPowerSaveMode == true
+    val hostView: View? get() = host.get()
+
+    var binding: LumenSurfaceBinding? = null
+        private set
+    var isBindRejected: Boolean = false
+        private set
+
+    private var materialUsed = false
+    private var observer: ViewTreeObserver? = null
+    private var receiverRegistered = false
+    private var started = false
+    private var closed = false
+
+    private val focus: ViewTreeObserver.OnWindowFocusChangeListener? =
+        if (observeWindowFocus) ViewTreeObserver.OnWindowFocusChangeListener {
+            if (!closed) onPolicyInvalidated()
+        } else null
+
+    private val powerChanged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!closed) onPolicyInvalidated()
+        }
+    }
+
+    private val attach = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            if (closed) return
+            observe(v)
+            onPolicyInvalidated()
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            unobserve(v)
+        }
+    }
+
+    /** 在宿主完成参数校验与背景替换后启动挂窗监听，避免构造早退时残留监听器。 */
+    fun start(view: View) {
+        if (closed || started) return
+        started = true
+        view.addOnAttachStateChangeListener(attach)
+        if (view.isAttachedToWindow) observe(view)
+    }
+
+    fun markMaterialUsed() {
+        materialUsed = true
+        binding?.requestBlurWarm()
+    }
+
+    fun clearRejection() {
+        isBindRejected = false
+    }
+
+    fun notifyPositionChanged() {
+        binding?.notifyPositionChanged()
+    }
+
+    fun release() {
+        binding?.close()
+        binding = null
+    }
+
+    internal inline fun ensure(bind: (LumenSurfaceSession, View) -> LumenSurfaceBinding) {
+        val owner = prepareEnsure() ?: return
+        val content = sourceView() ?: return
+        try {
+            acceptBinding(bind(owner, content))
+        } catch (_: IllegalArgumentException) {
+            markRejected()
+        }
+    }
+
+    internal fun prepareEnsure(): LumenSurfaceSession? {
+        if (closed) return null
+        if (binding?.isBound == true) return null
+        binding = null
+        val owner = session ?: return null
+        if (sourceRef?.get() == null || owner.isClosed || isBindRejected) return null
+        if (!owner.hasSurfaceCapacity) {
+            isBindRejected = true
+            return null
+        }
+        return owner
+    }
+
+    internal fun sourceView(): View? = sourceRef?.get()
+
+    internal fun acceptBinding(bound: LumenSurfaceBinding) {
+        binding = bound.takeIf { it.isBound }
+        if (materialUsed) binding?.requestBlurWarm()
+    }
+
+    internal fun markRejected() {
+        // The host's session surface budget is full; the control falls back on its own, the page is unaffected.
+        isBindRejected = true
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        release()
+        val view = host.get()
+        unobserve(view)
+        if (started) {
+            started = false
+            view?.removeOnAttachStateChangeListener(attach)
+        }
+    }
+
+    private fun observe(view: View) {
+        if (closed || !view.isAttachedToWindow) return
+        val focusListener = focus
+        if (focusListener != null) {
+            val current = view.viewTreeObserver
+            if (observer !== current || observer?.isAlive != true) {
+                unobserveFocus(view)
+                observer = current
+                current.removeOnWindowFocusChangeListener(focusListener)
+                current.addOnWindowFocusChangeListener(focusListener)
+            }
+        }
+        if (!receiverRegistered) {
+            ContextCompat.registerReceiver(
+                appContext,
+                powerChanged,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            receiverRegistered = true
+        }
+    }
+
+    private fun unobserveFocus(view: View?) {
+        val focusListener = focus ?: return
+        observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focusListener)
+        if (view != null && view.isAttachedToWindow) {
+            view.viewTreeObserver.takeIf { it !== observer && it.isAlive }
+                ?.removeOnWindowFocusChangeListener(focusListener)
+        }
+        observer = null
+    }
+
+    private fun unobserve(view: View? = host.get()) {
+        unobserveFocus(view)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            appContext.unregisterReceiver(powerChanged)
+        }
+    }
+}
+
+internal fun replaceBackground(view: View, background: Drawable?) {
+    val left = view.paddingLeft
+    val top = view.paddingTop
+    val right = view.paddingRight
+    val bottom = view.paddingBottom
+    view.background = background
+    view.setPadding(left, top, right, bottom)
+}

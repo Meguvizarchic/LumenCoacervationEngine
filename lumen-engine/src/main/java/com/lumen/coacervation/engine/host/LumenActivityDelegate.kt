@@ -12,6 +12,7 @@ import android.widget.TextView
 import androidx.annotation.MainThread
 import androidx.core.graphics.ColorUtils
 import com.lumen.coacervation.engine.glow.GlowEngine
+import com.lumen.coacervation.engine.material.ControlShadowDrawable
 import com.lumen.coacervation.engine.material.ModernMaterialDrawables
 import com.lumen.coacervation.engine.model.LumenEffectTuning
 import com.lumen.coacervation.engine.model.LumenPalette
@@ -19,6 +20,7 @@ import com.lumen.coacervation.engine.model.SkinId
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.runtime.ActivitySkinSession
 import com.lumen.coacervation.engine.runtime.SkinSessionDiagnostics
+import java.lang.ref.WeakReference
 
 /**
  * 一个 Activity 接入凝光视效引擎的全部入口（适配标准 §2）。
@@ -58,8 +60,12 @@ public class LumenActivityDelegate @JvmOverloads constructor(
     private var effectTuningOrNull: LumenEffectTuning? = null
     private var controlShadowOrNull: LumenControlShadowOptions? = null
     private var lifecycleEnded = false
+    private class ShadowEntry(val ref: WeakReference<ControlShadowDrawable>, val role: SurfaceRole)
+
     /** Material opacity per [SurfaceRole], kept across [prepare] so values set before the session still apply. */
     private val materialOpacities = FloatArray(SurfaceRole.entries.size) { 1f }
+    /** Weakly tracked shadow wrappers from [surface] so role opacity updates also scale cast/contact shadows. */
+    private val shadows = ArrayList<ShadowEntry>()
     private val density: Float get() = activity.resources.displayMetrics.density
 
     /** 本 Activity 使用的配色；未准备会话时也可用（授权前的界面同样需要中性配色）。 */
@@ -107,6 +113,7 @@ public class LumenActivityDelegate @JvmOverloads constructor(
         if (materialOpacities[role.ordinal] == next) return
         materialOpacities[role.ordinal] = next
         session?.setMaterialOpacity(role, next)
+        syncShadowMaterialOpacity(role, next)
     }
 
     /** 对全部角色设置同一个材质浓度，见 [setMaterialOpacity]。 */
@@ -116,7 +123,19 @@ public class LumenActivityDelegate @JvmOverloads constructor(
         var changed = false
         for (i in materialOpacities.indices) if (materialOpacities[i] != next) { materialOpacities[i] = next; changed = true }
         // One pass over the surfaces for all roles, instead of one per role.
-        if (changed) session?.setMaterialOpacities(materialOpacities)
+        if (changed) {
+            session?.setMaterialOpacities(materialOpacities)
+            syncShadowMaterialOpacity(null, next)
+        }
+    }
+
+    private fun syncShadowMaterialOpacity(role: SurfaceRole?, value: Float) {
+        for (i in shadows.size - 1 downTo 0) {
+            val entry = shadows[i]
+            val shadow = entry.ref.get()
+            if (shadow == null) shadows.removeAt(i)
+            else if (role == null || entry.role == role) shadow.setRoleMaterialOpacity(value)
+        }
     }
 
     /** 最近一次为 [role] 请求的材质浓度。 */
@@ -200,7 +219,14 @@ public class LumenActivityDelegate @JvmOverloads constructor(
         val base = session?.surfaceBackground(color, radiusDp, role)
             ?: ModernMaterialDrawables.fallback(color, radiusDp.coerceAtLeast(0f) * density, density, role, isDark,
                 effectTuning)
-        return LumenControlShadow.wrap(base, radiusDp, density, controlShadow, isDark)
+        val wrapped = LumenControlShadow.wrap(base, radiusDp, density, controlShadow, isDark)
+        if (wrapped is ControlShadowDrawable) {
+            for (i in shadows.size - 1 downTo 0) if (shadows[i].ref.get() == null) shadows.removeAt(i)
+            shadows.add(ShadowEntry(WeakReference(wrapped), role))
+            val roleOpacity = materialOpacities[role.ordinal]
+            if (roleOpacity < 1f) wrapped.setRoleMaterialOpacity(roleOpacity)
+        }
+        return wrapped
     }
 
     public fun cardBackground(color: Int = palette.surface, radiusDp: Float = 15f): Drawable =
@@ -332,6 +358,7 @@ public class LumenActivityDelegate @JvmOverloads constructor(
     /** 在 Activity `onDestroy` 调用 `super` 之前调用。幂等。 */
     public fun onDestroy() {
         lifecycleEnded = true
+        shadows.clear()
         val current = session
         session = null
         current?.close()

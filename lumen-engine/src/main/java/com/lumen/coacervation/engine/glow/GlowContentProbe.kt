@@ -42,6 +42,7 @@ internal class GlowContentProbe(
     }
 
     private val slots = ArrayList<Slot>()
+    private val results = ArrayList<GlowContentSample?>(4)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var workerStarted = false
     private val worker: ExecutorService by lazy {
@@ -49,7 +50,28 @@ internal class GlowContentProbe(
         Executors.newSingleThreadExecutor { task -> Thread(task, "Lumen-GlowProbe").apply { isDaemon = true } }
     }
     private var token = 0
+    private var batchCount = 0
+    private var batchToken = 0
     private var closed = false
+    private val deliverTask = Runnable {
+        inFlight = false
+        if (!closed && batchToken == token) onSamples(results)
+    }
+    private val workerTask = Runnable {
+        results.clear()
+        val count = batchCount
+        for (i in 0 until count) {
+            val sample = try {
+                measure(slots[i])
+            } catch (_: RuntimeException) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+            results.add(sample)
+        }
+        mainHandler.post(deliverTask)
+    }
 
     var inFlight = false
         private set
@@ -62,8 +84,10 @@ internal class GlowContentProbe(
      */
     fun probe(content: View, regions: List<RectF>, background: (Canvas, RectF) -> Unit): Boolean {
         if (closed || inFlight || regions.isEmpty()) return false
-        while (slots.size < regions.size) slots += Slot()
-        for ((index, region) in regions.withIndex()) {
+        val count = regions.size
+        while (slots.size < count) slots += Slot()
+        for (index in 0 until count) {
+            val region = regions[index]
             val slot = slots[index]
             slot.width = ceil(region.width() / SCALE).toInt().coerceAtLeast(1)
             slot.height = ceil(region.height() / SCALE).toInt().coerceAtLeast(1)
@@ -79,16 +103,10 @@ internal class GlowContentProbe(
                 slot.picture.endRecording()
             }
         }
-        val batch = slots.subList(0, regions.size).toList()
+        batchCount = count
+        batchToken = token
         inFlight = true
-        val batchToken = token
-        worker.execute {
-            val results = batch.map { slot -> runCatching { measure(slot) }.getOrNull() }
-            mainHandler.post {
-                inFlight = false
-                if (!closed && batchToken == token) onSamples(results)
-            }
-        }
+        worker.execute(workerTask)
         return true
     }
 

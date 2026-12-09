@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.host
 
 import android.graphics.drawable.Drawable
 import androidx.annotation.MainThread
+import com.lumen.coacervation.engine.liquid.LiquidChoiceDrawable
 import com.lumen.coacervation.engine.model.SurfaceRole
 
 /**
@@ -33,21 +34,27 @@ public object LumenMaterialOpacity {
     /** 设置 [drawable] 自己的材质浓度；不是引擎背景时返回 false。超出 0..1 截断，NaN 忽略。 */
     @JvmStatic
     @JvmOverloads
-    public fun set(drawable: Drawable?, value: Float, legibility: LumenMaterialLegibility = LumenMaterialLegibility.AUTO): Boolean {
-        val target = drawable as? MaterialOpacityDrawable ?: return false
-        target.setMaterialOpacity(value, legibility)
-        return true
+    public fun set(drawable: Drawable?, value: Float, legibility: LumenMaterialLegibility = LumenMaterialLegibility.AUTO): Boolean = when (drawable) {
+        is MaterialOpacityDrawable -> { drawable.setMaterialOpacity(value, legibility); true }
+        is LiquidChoiceDrawable -> { drawable.setMaterialOpacity(value, legibility); true }
+        is LumenMaterialOpacityTarget -> { drawable.setMaterialOpacity(value); true }
+        else -> false
     }
 
     /** [drawable] 自己的材质浓度；不是引擎背景时返回 1。 */
     @JvmStatic
-    public fun get(drawable: Drawable?): Float = (drawable as? MaterialOpacityDrawable)?.materialOpacity() ?: 1f
+    public fun get(drawable: Drawable?): Float = when (drawable) {
+        is MaterialOpacityDrawable -> drawable.materialOpacity()
+        is LumenMaterialOpacityTarget -> drawable.materialOpacity()
+        else -> 1f
+    }
 }
 
 /** Engine Drawables whose material opacity can be set one by one (internal; reached through [LumenMaterialOpacity]). */
 internal interface MaterialOpacityDrawable {
     fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility)
     fun materialOpacity(): Float
+    fun effectiveMaterialOpacity(): Float = materialOpacity()
 }
 
 /** 表面是否承载文字，决定低浓度时是否启用可读性下限（MATERIAL_OPACITY.md §6）。 */

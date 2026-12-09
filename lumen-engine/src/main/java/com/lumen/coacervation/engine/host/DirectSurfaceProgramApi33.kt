@@ -252,8 +252,14 @@ half4 ringBlur(float2 p,float r){
 half4 materialBackground(float2 p){
     if(materialBlur.w<0.5)return background(p);
     if(progressiveEnd.z>0.5){
-        // Progressive bands already vary the blur; thin them towards the clear input.
-        float k=materialBlur.x;return mix(clearInput.eval(imagePoint(p)),background(p),half(k));
+        // Progressive bands already vary the blur; thin them towards the clear input without sampling clearInput twice.
+        float2 pixel=imagePoint(p);
+        float y=clamp(p.y/viewport.y,0.0,1.0);if(progressive.y>0.5)y=1.0-y;
+        float a=ramp(y,progressive.z,progressive.w)*progressive.x;
+        float b=ramp(y,progressiveEnd.x,progressiveEnd.y)*progressive.x;
+        half4 clear=clearInput.eval(pixel);
+        half4 prog=clear*half((1.0-b)*(1.0-a))+weakInput.eval(pixel)*half((1.0-b)*a)+strongInput.eval(pixel)*half(b);
+        return mix(clear,prog,half(materialBlur.x));
     }
     float wanted=materialBlur.x*materialBlur.y;
     // Without a weak input the middle level is synthesised from the clear input, so it stays within the ring cap.
@@ -296,15 +302,28 @@ float2 softPoint(float2 point){
     source=point+(source-point)*clamp(room/budget,0.0,1.0);
     return clamp(source,shapeA.xy+float2(0.5),shapeA.xy+size-float2(0.5));
 }
+// Dispersion taps reuse clear/strong inputs directly when ringBlur is active, avoiding 3x 17-tap amplification.
+half4 chromaticSample(float2 p){
+    if(materialBlur.w<0.5||progressiveEnd.z>0.5||materialBlur.z>0.0)return materialBackground(p);
+    float2 pixel=imagePoint(p);
+    float wanted=materialBlur.x*materialBlur.y;
+    if(wanted<0.35)return clearInput.eval(pixel);
+    float t=clamp(wanted/max(materialBlur.y,0.0001),0.0,1.0);
+    return mix(clearInput.eval(pixel),strongInput.eval(pixel),half(t));
+}
 half4 main(float2 coord){
     float2 p=coord+viewport.zw;float3 f=field(p);float aa=max(geometry.z,0.25);
     float coverage=1.0-ramp(f.x,-aa,aa);
     float edgeWidth=max(lightStyle.z,style.y);
     float edgeWeight=1.0-ramp(abs(f.x),0.0,max(edgeWidth*2.0,1.0));
     float gn=length(f.yz);float2 direction=gn>0.00001?f.yz/gn:float2(0.0);
-    float sigma=max(touch.w,1.0);float2 delta=p-touch.xy;
-    float bump=optics.y*touch.z*exp(-dot(delta,delta)/(2.0*sigma*sigma));
-    float2 pressSlope=-delta/(sigma*sigma)*bump;
+    float sigma=max(touch.w,1.0);
+    float2 pressSlope=float2(0.0);
+    if(touch.z>0.0001){
+        float2 delta=p-touch.xy;
+        float bump=optics.y*touch.z*exp(-dot(delta,delta)/(2.0*sigma*sigma));
+        pressSlope=-delta/(sigma*sigma)*bump;
+    }
     float2 waves=rippleSlope(p,rippleA)+rippleSlope(p,rippleB)+rippleSlope(p,rippleC)+rippleSlope(p,rippleD);
     float2 displacement=direction*optics.x*edgeWeight+(pressSlope+waves)*sigma;
     if(softLens.x>0.5)displacement+=softPoint(p)-p;
@@ -312,8 +331,8 @@ half4 main(float2 coord){
     half4 color=materialBackground(p+displacement);
     if(softLens.x>0.5)color=half4(clamp(color.rgb*half(softLens.z)+half(softLens.w)*color.a,half3(0.0),half3(color.a)),color.a);
     if(softLens.x<0.5&&optics.z>0.001&&edgeWeight>0.01){
-        half4 red=materialBackground(p+displacement+direction*optics.z*edgeWeight);
-        half4 blue=materialBackground(p+displacement-direction*optics.z*edgeWeight);
+        half4 red=chromaticSample(p+displacement+direction*optics.z*edgeWeight);
+        half4 blue=chromaticSample(p+displacement-direction*optics.z*edgeWeight);
         color=half4(min(red.r,color.a),color.g,min(blue.b,color.a),color.a);
     }
     color=saturation(color);

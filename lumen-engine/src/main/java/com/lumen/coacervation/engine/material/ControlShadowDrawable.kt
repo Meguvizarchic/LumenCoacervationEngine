@@ -1,7 +1,9 @@
 package com.lumen.coacervation.engine.material
 
 import com.lumen.coacervation.engine.host.LumenMaterialLegibility
+import com.lumen.coacervation.engine.host.LumenMaterialOpacityTarget
 import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
+import com.lumen.coacervation.engine.liquid.LiquidChoiceDrawable
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -38,9 +40,10 @@ internal class ControlShadowDrawable(
     private val castPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val contactPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val srcRect = Rect()
-    private val dstRect = Rect()
+    private val dstRect = RectF()
     private val castFrame = RectF()
     private val contactFrame = RectF()
+    private var drawableAlpha = 255
     private val alphas = ControlShadowPolicy.adaptAlphas(
         options.opacity, options.contactOpacity, dark, options.adaptToTheme)
     private val spreadPx = options.spreadDp * density
@@ -60,16 +63,43 @@ internal class ControlShadowDrawable(
             invalidateSelf()
         }
     private var materialOpacity = 1f
+    private var roleMaterialOpacity = 1f
 
     /** A thinner surface casts a lighter shadow (`p^1.5`); the wrapped engine background follows the same value. */
     override fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
         if (value.isNaN()) return
         materialOpacity = value.coerceIn(0f, 1f)
-        materialGain = MaterialOpacityPolicy.pow(materialOpacity, 1.5f)
-        (content as? MaterialOpacityDrawable)?.setMaterialOpacity(value, legibility)
+        when (val inner = content) {
+            is MaterialOpacityDrawable -> inner.setMaterialOpacity(value, legibility)
+            is LiquidChoiceDrawable -> inner.setMaterialOpacity(value, legibility)
+            is LumenMaterialOpacityTarget -> inner.setMaterialOpacity(value)
+        }
+        syncMaterialGain()
+    }
+
+    /** Role-wide material opacity forwarded by [com.lumen.coacervation.engine.host.LumenActivityDelegate]. */
+    internal fun setRoleMaterialOpacity(value: Float) {
+        if (value.isNaN()) return
+        val next = value.coerceIn(0f, 1f)
+        if (next == roleMaterialOpacity) return
+        roleMaterialOpacity = next
+        syncMaterialGain()
     }
 
     override fun materialOpacity(): Float = materialOpacity
+
+    override fun effectiveMaterialOpacity(): Float {
+        val ownEffective = when (val inner = content) {
+            is MaterialOpacityDrawable -> inner.effectiveMaterialOpacity()
+            is LumenMaterialOpacityTarget -> inner.effectiveMaterialOpacity()
+            else -> materialOpacity
+        }
+        return (ownEffective * roleMaterialOpacity).coerceIn(0f, 1f)
+    }
+
+    private fun syncMaterialGain() {
+        materialGain = MaterialOpacityPolicy.pow(effectiveMaterialOpacity(), 1.5f)
+    }
     private val xStops = FloatArray(4)
     private val yStops = FloatArray(4)
     private val srcStops = IntArray(4)
@@ -102,8 +132,8 @@ internal class ControlShadowDrawable(
             (callback as? View)?.let(::siblingShadowOverlaps) == true
         val gain = ControlShadowPolicy.overlapGain(
             options.softenOverlap, overlap, options.overlapAttenuation)
-        castPaint.alpha = (alphas[0] * 255f * gain * materialGain).toInt().coerceIn(0, 255)
-        contactPaint.alpha = (alphas[1] * 255f * gain * materialGain).toInt().coerceIn(0, 255)
+        castPaint.alpha = (alphas[0] * drawableAlpha * gain * materialGain).toInt().coerceIn(0, 255)
+        contactPaint.alpha = (alphas[1] * drawableAlpha * gain * materialGain).toInt().coerceIn(0, 255)
 
         // 阴影画在内容之下、只在边界之外；控件边缘保持自己的干净轮廓。
         val cast = if (castPaint.alpha > 0) ControlShadowTextureCache.obtain(castMetrics) else null
@@ -171,9 +201,10 @@ internal class ControlShadowDrawable(
         yStops[2] = frame.bottom - dstCorner; yStops[3] = frame.bottom
         srcStops[0] = 0; srcStops[1] = srcCorner; srcStops[2] = side - srcCorner; srcStops[3] = side
         for (row in 0..2) for (col in 0..2) {
+            if (row == 1 && col == 1) continue
             if (xStops[col + 1] <= xStops[col] || yStops[row + 1] <= yStops[row]) continue
             srcRect.set(srcStops[col], srcStops[row], srcStops[col + 1], srcStops[row + 1])
-            dstRect.set(xStops[col].toInt(), yStops[row].toInt(), xStops[col + 1].toInt(), yStops[row + 1].toInt())
+            dstRect.set(xStops[col], yStops[row], xStops[col + 1], yStops[row + 1])
             canvas.drawBitmap(texture, srcRect, dstRect, paint)
         }
     }
@@ -204,7 +235,15 @@ internal class ControlShadowDrawable(
 
     override fun getOutline(outline: Outline) {
         val content = content
-        if (content != null) content.getOutline(outline) else super.getOutline(outline)
+        if (content != null) {
+            content.getOutline(outline)
+        } else if (!bounds.isEmpty) {
+            val r = cornerRadiusPx.coerceIn(0f, min(bounds.width(), bounds.height()) * .5f)
+            outline.setRoundRect(bounds, r)
+            outline.alpha = 0f
+        } else {
+            super.getOutline(outline)
+        }
     }
 
     override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
@@ -213,10 +252,15 @@ internal class ControlShadowDrawable(
     }
 
     override fun setAlpha(alpha: Int) {
-        content?.alpha = alpha
+        val clamped = alpha.coerceIn(0, 255)
+        if (drawableAlpha != clamped) {
+            drawableAlpha = clamped
+            invalidateSelf()
+        }
+        content?.alpha = clamped
     }
 
-    override fun getAlpha(): Int = content?.alpha ?: 255
+    override fun getAlpha(): Int = content?.alpha ?: drawableAlpha
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
         content?.colorFilter = colorFilter

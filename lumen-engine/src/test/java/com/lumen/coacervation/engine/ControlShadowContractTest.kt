@@ -3,6 +3,10 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.material.ControlShadowPolicy
+import com.lumen.coacervation.engine.material.LongLruCache
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +52,8 @@ class ControlShadowContractTest {
         // 内侧不允许再压暗控件：阴影必须先于最后一次内容绘制，且内部不出现内缘裁剪。
         val contentDraw = draw.lastIndexOf("content?.draw(canvas)")
         val firstObtain = draw.indexOf("ControlShadowTextureCache.obtain")
+        assertTrue("missing ControlShadowTextureCache.obtain", firstObtain >= 0)
+        assertTrue("missing content?.draw(canvas)", contentDraw >= 0)
         assertTrue("shadow must be drawn under the content", contentDraw > firstObtain)
     }
 
@@ -76,8 +82,55 @@ class ControlShadowContractTest {
         // 剖面由策略层按有符号距离烘焙；不得退回模糊位图。
         assertTrue(source.contains("ControlShadowPolicy.buildAlphaLut"))
         assertTrue(!source.contains("ModernBackdropBlur"))
-        // 记账必须发生在插入之前：removeEldestEntry 在 put 内部调用，否则预算检查漏掉新条目。
+        // 记账必须发生在插入之前，随后循环淘汰最久未用条目守住 2 MiB 预算。
         assertTrue(source.after("totalBytes += bitmap.byteCount")
             .trimStart().startsWith("entries[id] = bitmap"))
+        assertTrue(source.contains("while (totalBytes > ControlShadowPolicy.MAX_CACHE_BYTES"))
+        assertTrue(source.contains("LongLruCache<Bitmap>()"))
+        assertTrue(!source.contains("LinkedHashMap<Long, Bitmap>"))
+        assertTrue(!source.contains("private var failed = false"))
+    }
+
+    @Test fun shadowDrawableSkipsCenterCellScalesAlphaAndReportsShadowOnlyOutline() {
+        val source = SourceContract.read("material/ControlShadowDrawable.kt")
+        val slice = source.after("private fun drawNineSlice").before("// ---------------- 内容转发")
+        assertTrue(slice.contains("if (row == 1 && col == 1) continue"))
+        assertTrue(source.contains("private val dstRect = RectF()"))
+        assertTrue(source.contains("internal fun setRoleMaterialOpacity(value: Float)"))
+        assertTrue(source.contains("drawableAlpha"))
+        val outline = source.after("override fun getOutline(outline: Outline)").before("override fun setVisible")
+        assertTrue(outline.contains("outline.setRoundRect(bounds, r)"))
+        assertTrue(outline.contains("outline.alpha = 0f"))
+    }
+
+    @Test fun primitiveLongLruCacheEnforcesByteBudgetAcrossMixedSizes() {
+        val cache = LongLruCache<Int>()
+        var totalBytes = 0
+        val budget = ControlShadowPolicy.MAX_CACHE_BYTES
+        fun insert(key: Long, bytes: Int) {
+            assertNull(cache[key])
+            totalBytes += bytes
+            cache[key] = bytes
+            while (totalBytes > budget && cache.size > 1) {
+                val evicted = cache.removeEldest() ?: break
+                totalBytes -= evicted
+            }
+            assertTrue("Cache exceeded budget: $totalBytes > $budget", totalBytes <= budget)
+        }
+        // Populate with 0L, Long.MIN_VALUE and small CONTACT-sized entries (~10 KiB).
+        insert(0L, 10_000)
+        insert(Long.MIN_VALUE, 10_000)
+        for (i in 1L..40L) insert(i, 10_816)
+        // Touch 0L so it becomes MRU and survives initial evictions.
+        assertEquals(10_000, cache[0L])
+        // Insert 15 max-sized CAST entries (256 KiB each): must evict multiple small entries per insert.
+        for (i in 100L..114L) insert(i, ControlShadowPolicy.MAX_TEXTURE_BYTES)
+        assertTrue(cache.size <= budget / ControlShadowPolicy.MAX_TEXTURE_BYTES)
+        // Churn 200 entries to exercise tombstone reuse and rehashing.
+        for (i in 1_000L..1_199L) insert(i, 64 * 1024)
+        assertTrue(totalBytes <= budget)
+        cache.clear()
+        assertEquals(0, cache.size)
+        assertNull(cache[1_199L])
     }
 }

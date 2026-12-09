@@ -70,10 +70,10 @@ public data class LumenLocalPressOptions(
     }
 }
 
-/** Stable light and transform-driven inputs; no sensor is started by the engine. */
+/** Stable light and transform-driven inputs; no sensor is started by the engine. Default 215° matches Liquid -145° (top-left in Y-down screen space). */
 public data class LumenSurfaceLightOptions(
     val enabled: Boolean = false,
-    val angleDegrees: Float = 145f,
+    val angleDegrees: Float = 215f,
     val altitude: Float = 0.65f,
     val intensity: Float = 1f,
     val specularStrength: Float = 0.8f,

@@ -93,22 +93,31 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     override fun setMaterialOpacity(value: Float) {
         if (closed) return
         checkMain()
-        val next = MaterialOpacityPolicy.sanitize(value, materialOpacity)
-        if (next == materialOpacity) return
+        val current = drawable.materialOpacity()
+        val next = MaterialOpacityPolicy.sanitize(value, current)
+        if (next == current) return
         materialOpacity = next
-        MaterialOpacityPolicy.resolve(MaterialKind.MICA, next, carriesText = false, reduceTransparency = false, out = materialFrame)
-        drawable.imageWeight = materialFrame.image
+        resolveMaterial(next)
     }
 
-    override fun materialOpacity(): Float = materialOpacity
+    override fun materialOpacity(): Float = drawable.materialOpacity()
 
-    override fun effectiveMaterialOpacity(): Float = materialFrame.effective
+    override fun effectiveMaterialOpacity(): Float = drawable.effectiveMaterialOpacity()
+
+    private fun resolveMaterial(opacity: Float = drawable.materialOpacity()) {
+        materialOpacity = opacity
+        val reduced = options.reduceTransparency || options.highContrast
+        MaterialOpacityPolicy.resolve(MaterialKind.MICA, opacity, carriesText = false,
+            reduceTransparency = reduced, out = materialFrame)
+        drawable.setMaterialOpacity(opacity, LumenMaterialLegibility.AUTO)
+    }
 
     public fun update(value: LumenMicaOptions) {
         if (closed) return
         checkMain()
-        drawable.configure(value, palette, image)
         options = value
+        drawable.configure(value, palette, image)
+        resolveMaterial()
         refreshPolicy()
     }
 

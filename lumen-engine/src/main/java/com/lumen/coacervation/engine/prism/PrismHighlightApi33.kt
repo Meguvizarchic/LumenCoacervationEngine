@@ -4,10 +4,14 @@ import android.graphics.Paint
 import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
 
-/** 高光的角度分布（API 33）：shader 建一次，几何与颜色变化时只改 uniform。 */
+/**
+ * 高光的角度分布（API 33）：进程级主线程共享同一段已编译 `RuntimeShader`，避免每个棱镜表面重复编译 AGSL。
+ * 调用方在每次绘制前通过 [configure] 写全全部 6 个 uniform，再由 `Paint` 在 `drawRoundRect` 时拍快照，多实例互不串扰。
+ */
 @RequiresApi(33)
 internal class PrismHighlightApi33 {
-    private val shader = RuntimeShader(PrismShaders.HIGHLIGHT)
+    private val shader: RuntimeShader = SharedHighlightProgram.program as? RuntimeShader
+        ?: RuntimeShader(PrismShaders.HIGHLIGHT).also { SharedHighlightProgram.program = it }
 
     fun install(paint: Paint) { paint.shader = shader }
 
@@ -20,4 +24,8 @@ internal class PrismHighlightApi33 {
         shader.setFloatUniform("light", lightX, lightY)
         shader.setFloatUniform("falloff", falloff)
     }
+}
+
+private object SharedHighlightProgram {
+    var program: Any? = null
 }

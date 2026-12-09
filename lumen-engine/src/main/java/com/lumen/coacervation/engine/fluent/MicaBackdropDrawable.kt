@@ -13,15 +13,20 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.view.animation.AnimationUtils
+import com.lumen.coacervation.engine.host.LumenMaterialLegibility
 import com.lumen.coacervation.engine.host.LumenMicaFallbackReason
 import com.lumen.coacervation.engine.host.LumenMicaImage
 import com.lumen.coacervation.engine.host.LumenMicaOptions
+import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
 import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.runtime.MaterialKind
+import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
+import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** One opaque window foundation. No source capture, blur, bitmap allocation or shader creation in draw. */
-internal class MicaBackdropDrawable : Drawable() {
+internal class MicaBackdropDrawable : Drawable(), MaterialOpacityDrawable {
     private val fill = Paint()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
@@ -42,6 +47,8 @@ internal class MicaBackdropDrawable : Drawable() {
             field = next
             invalidateSelf()
         }
+    private var materialOpacityValue = 1f
+    val materialFrame = MaterialOpacityFrame()
     var draws = 0L
         private set
     var micaVisible = false
@@ -58,6 +65,9 @@ internal class MicaBackdropDrawable : Drawable() {
         options = value
         recipe = next
         image = source
+        MaterialOpacityPolicy.resolve(MaterialKind.MICA, materialOpacityValue, carriesText = false,
+            reduceTransparency = value.reduceTransparency || value.highContrast, out = materialFrame)
+        imageWeight = materialFrame.image
         if (changed) {
             // A decorative graphics failure must leave the window's opaque fallback usable.
             try {
@@ -90,6 +100,19 @@ internal class MicaBackdropDrawable : Drawable() {
         shader = null
         imagePaint.shader = null
     }
+
+    override fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
+        if (released) return
+        val next = MaterialOpacityPolicy.sanitize(value, materialOpacityValue)
+        materialOpacityValue = next
+        MaterialOpacityPolicy.resolve(MaterialKind.MICA, next, carriesText = false,
+            reduceTransparency = options.reduceTransparency || options.highContrast, out = materialFrame)
+        imageWeight = materialFrame.image
+    }
+
+    override fun materialOpacity(): Float = materialOpacityValue
+
+    override fun effectiveMaterialOpacity(): Float = materialFrame.effective
 
     fun setPolicy(value: LumenMicaFallbackReason) {
         if (released) return

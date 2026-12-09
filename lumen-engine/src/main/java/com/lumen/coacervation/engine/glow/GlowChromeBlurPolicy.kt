@@ -20,18 +20,36 @@ internal object GlowChromeBlurPolicy {
     fun radiusForSigma(sigma: Float): Float = if (sigma > 0.5f) (sigma - 0.5f) / RADIUS_TO_SIGMA else 0f
 
     /**
-     * A material-opacity level of a [fullRadiusPx] blur, as (prefilter on, main radius). The main sigma is scaled by
-     * [scale] exactly, so half-octave levels stay half an octave apart after Skia's power-of-two downscale and land on
-     * the same few kernel widths. Levels that no longer need the anti-alias prefilter drop it (one blur pass).
+     * A material-opacity level of a [fullRadiusPx] blur, as (prefilter on, main radius). Total effective Gaussian
+     * sigma scales cleanly by [scale] across [PREFILTER_FLOOR_PX] so dropping the 3px prefilter introduces no
+     * abrupt blur jump, while half-octave levels still reuse only a few Skia kernel widths.
      * Returns a main radius of 0 when the level is too small to see.
      */
     fun level(fullRadiusPx: Float, scale: Float, out: FloatArray) {
-        val full = prefilterRadius(fullRadiusPx) > 0f
-        val mainSigma = sigma(mainRadius(fullRadiusPx)) * scale.coerceIn(0f, 1f)
-        val mainRadius = radiusForSigma(mainSigma)
-        val keepPrefilter = full && (scale >= 1f || mainRadius >= PREFILTER_FLOOR_PX)
-        out[0] = if (keepPrefilter) 1f else 0f
-        out[1] = if (mainRadius < MIN_VISIBLE_PX) 0f else mainRadius
+        val clamped = scale.coerceIn(0f, 1f)
+        val pre = prefilterRadius(fullRadiusPx)
+        val full = pre > 0f
+        if (full && clamped >= 1f) {
+            val radius = mainRadius(fullRadiusPx)
+            out[0] = 1f
+            out[1] = if (radius < MIN_VISIBLE_PX) 0f else radius
+            return
+        }
+        val targetSigma = sigma(fullRadiusPx) * clamped
+        if (full) {
+            val preSigma = sigma(pre)
+            if (targetSigma > preSigma) {
+                val mainRadius = radiusForSigma(sqrt(targetSigma * targetSigma - preSigma * preSigma))
+                if (mainRadius >= PREFILTER_FLOOR_PX) {
+                    out[0] = 1f
+                    out[1] = mainRadius
+                    return
+                }
+            }
+        }
+        val singleRadius = radiusForSigma(targetSigma)
+        out[0] = 0f
+        out[1] = if (singleRadius < MIN_VISIBLE_PX) 0f else singleRadius
     }
 
     private const val RADIUS_TO_SIGMA = 0.57735f

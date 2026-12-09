@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.glow
 
 import android.animation.ValueAnimator
+import android.graphics.Canvas
 import android.graphics.RectF
 import android.util.Log
 import android.view.View
@@ -56,7 +57,12 @@ public class GlowFloatingChrome(
     private val edgeKinds: Array<GlowScrollEdge> = GlowScrollEdge.values()
     private val edgeViews: Array<GlowScrollEdgeView>
     private val probe = GlowContentProbe(::onSamples)
-    private var probedSurfaces: List<Surface> = emptyList()
+    private val probedSurfaces = ArrayList<Surface>(2)
+    private val probeRegions = ArrayList<RectF>(2)
+    private var probeGlow: GlowEngine? = null
+    private val probeBackground: (Canvas, RectF) -> Unit = { canvas, region ->
+        probeGlow?.drawWindowBackdrop(canvas, target, region, null, 1f)
+    }
     private var probeFailed = false
     private var probeDirty = false
     private var probePosted = false
@@ -176,7 +182,9 @@ public class GlowFloatingChrome(
             if (view.parent === target) target.removeView(view)
         }
         surfaces.clear()
-        probedSurfaces = emptyList()
+        probedSurfaces.clear()
+        probeRegions.clear()
+        probeGlow = null
         lastEngine = null
     }
 
@@ -331,38 +339,53 @@ public class GlowFloatingChrome(
             probeDirty = false
             return
         }
-        if (!target.isAttachedToWindow || target.width <= 0 || target.height <= 0) return
+        if (!target.isAttachedToWindow || !target.hasWindowFocus() || target.width <= 0 || target.height <= 0) return
         updateGeometry()
-        val batch = surfaces.filter { it.regionValid }
-        if (batch.isEmpty()) {
+        probedSurfaces.clear()
+        probeRegions.clear()
+        for (i in 0 until surfaces.size) {
+            val surface = surfaces[i]
+            if (surface.regionValid) {
+                probedSurfaces.add(surface)
+                probeRegions.add(surface.region)
+            }
+        }
+        if (probedSurfaces.isEmpty()) {
             probeDirty = false
             return
         }
         probeDirty = false
         lastProbeNanos = System.nanoTime()
-        val sent = runCatching {
-            probe.probe(target, batch.map { it.region }) { canvas, region ->
-                glow.drawWindowBackdrop(canvas, target, region, null, 1f)
-            }
-        }.getOrElse { error ->
+        probeGlow = glow
+        val sent = try {
+            probe.probe(target, probeRegions, probeBackground)
+        } catch (error: RuntimeException) {
             // 某个 View 不支持软件绘制：探针永久停用，补偿撤回中性，其余效果照常。
+            probeGlow = null
+            probedSurfaces.clear()
+            probeRegions.clear()
             probeFailed = true
             Log.w(TAG, "content probe disabled", error)
-            for (surface in surfaces) transitionTo(surface, GlowLegibility.NEUTRAL)
+            for (i in 0 until surfaces.size) transitionTo(surfaces[i], GlowLegibility.NEUTRAL)
             return
         }
-        if (sent) probedSurfaces = batch else probeDirty = true
+        probeGlow = null
+        if (!sent) {
+            probedSurfaces.clear()
+            probeRegions.clear()
+            probeDirty = true
+        }
     }
 
     private fun onSamples(samples: List<GlowContentSample?>) {
         if (disposed) return
-        val batch = probedSurfaces
-        probedSurfaces = emptyList()
         val glow = engine()
         val optics = glow?.floatingSurfaceOptics()
         if (glow != null && optics != null) {
-            for ((index, surface) in batch.withIndex()) {
-                val sample = samples.getOrNull(index) ?: continue
+            for (index in 0 until probedSurfaces.size) {
+                val surface = probedSurfaces[index]
+                val sample = if (index < samples.size) samples[index] else null
+                if (sample == null) continue
                 val goal = GlowLegibilityPolicy.target(sample, surface.foregroundColor, optics)
                 if (Log.isLoggable(TAG, Log.DEBUG)) {
                     Log.d(TAG, String.format(Locale.ROOT, "%s luma=%.3f busy=%.4f -> boost=%.3f edge=%.3f",
@@ -371,6 +394,8 @@ public class GlowFloatingChrome(
                 transitionTo(surface, goal)
             }
         }
+        probedSurfaces.clear()
+        probeRegions.clear()
         if (probeDirty) requestProbe()
     }
 
@@ -381,7 +406,7 @@ public class GlowFloatingChrome(
         val from = surface.applied
         surface.animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = TRANSITION_MS
-            interpolator = DecelerateInterpolator()
+            interpolator = TRANSITION_INTERPOLATOR
             addUpdateListener { animator ->
                 if (!disposed) apply(surface, GlowLegibilityPolicy.lerp(from, next, animator.animatedFraction))
             }
@@ -402,6 +427,7 @@ public class GlowFloatingChrome(
         /** 探测节奏上限：约 8 Hz。补偿本身有 [TRANSITION_MS] 过渡，更快的采样看不出区别。 */
         const val PROBE_INTERVAL_MS = 125L
         const val TRANSITION_MS = 240L
+        private val TRANSITION_INTERPOLATOR = DecelerateInterpolator()
         private const val NANOS_PER_MILLISECOND = 1_000_000L
         private const val TAG = "Lumen-GlowLegibility"
     }

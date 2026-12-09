@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,12 +34,10 @@ class SharedLensProgramContractTest {
     @Test fun activityChromeGlassUsesTheSharedProgramsAndRewritesItsParameters() {
         val liquid = liquidChrome.after("fun create(parameters: LiquidParameters, density: Float)").before("object LiquidChromeLensApi33")
         assertTrue(liquid.contains("LiquidChromeLensApi33.shared(LiquidChromeLensApi33.CHROME)"))
-        val liquidConfigure = liquid.indexOf("LiquidChromeLensApi33.configure(lens, parameters, density)")
-        assertTrue(liquidConfigure >= 0 && liquidConfigure < liquid.indexOf("LiquidChromeLensApi33.effect(lens"))
+        liquid.assertOrdered("LiquidChromeLensApi33.configure(lens, parameters, density)", "LiquidChromeLensApi33.effect(lens")
         val frosted = frostedChrome.after("fun create(density: Float)").before("object FrostedChromeLensApi33")
         assertTrue(frosted.contains("FrostedChromeLensApi33.shared(FrostedChromeLensApi33.CHROME)"))
-        val frostedConfigure = frosted.indexOf("FrostedChromeLensApi33.configure(lens, 1f)")
-        assertTrue(frostedConfigure >= 0 && frostedConfigure < frosted.indexOf("FrostedChromeLensApi33.effect(lens"))
+        frosted.assertOrdered("FrostedChromeLensApi33.configure(lens, 1f)", "FrostedChromeLensApi33.effect(lens")
         // configure 只写强度相关的 uniform：其余 uniform 在共享程序创建时写一次，任何使用方都不改。
         val configure = frostedChrome.after("fun configure(lens: Any, strength: Float)").before("fun effect(")
         for (name in listOf("rimStart", "luminanceGain", "luminanceBias")) assertTrue(name, !configure.contains("\"$name\""))
@@ -50,13 +49,20 @@ class SharedLensProgramContractTest {
 
     @Test fun chainRewritesThisSurfacesParametersBeforeEveryEffect() {
         val chain = capture.after("private fun chain(").before("override fun close()")
-        val liquid = chain.indexOf("LiquidChromeLensApi33.configure(lens, liquidParameters, density)")
-        assertTrue(liquid >= 0 && liquid < chain.indexOf("LiquidChromeLensApi33.effect(lens"))
-        val frosted = chain.indexOf("FrostedChromeLensApi33.configure(lens, lensStrength)")
-        assertTrue(frosted >= 0 && frosted < chain.indexOf("FrostedChromeLensApi33.effect(lens"))
+        chain.assertOrdered("LiquidChromeLensApi33.configure(lens, liquidParameters, density)", "LiquidChromeLensApi33.effect(lens")
+        chain.assertOrdered("FrostedChromeLensApi33.configure(lens, lensStrength)", "FrostedChromeLensApi33.effect(lens")
         // Prism 的 effect 自己写全形状与配方相关的 uniform。
         val prism = SourceContract.read("prism/PrismLensApi33.kt").after("fun effect(").before("RenderEffect.createChainEffect")
         for (name in listOf("size", "offset", "radius", "refractionHeight", "refractionAmount", "depthEffect", "dispersion"))
             assertTrue(name, prism.contains("setFloatUniform(\"$name\""))
+    }
+
+    @Test fun renderTargetBackdropReusesSharedZeroStrengthFrostedLens() {
+        val native = SourceContract.read("host/RenderTargetBackdropApi37.kt")
+        assertTrue(native.contains("FrostedChromeLensApi33.shared(FrostedChromeLensApi33.SURFACES)"))
+        val draw = native.after("if (nextWidth != width || nextHeight != height)").before("current.setBackdropRenderEffect")
+        draw.assertOrdered("FrostedChromeLensApi33.configure(lens!!, 0f)", "FrostedChromeLensApi33.effect(")
+        assertTrue(!native.contains("FrostedChromeLensApi33.create("))
+        assertTrue(!native.contains("ColorMatrixColorFilter"))
     }
 }

@@ -55,4 +55,13 @@ class LumenEnhancementPolicyTest {
             {LumenSurfaceLightOptions(altitude=0f)},{LumenMaterialRecipeOptions(saturation=3f)},
             {LumenSurfaceQualityOptions(maxBitmapPixels=Int.MAX_VALUE)},{LumenSurfaceDebugOptions(boundsOpacity=0f)}).forEach {assertThrows(IllegalArgumentException::class.java){it()}}
     }
+    @Test fun defaultSurfaceLightMatchesLiquidTopLeftConvention() {
+        val angle = LumenSurfaceLightOptions().angleDegrees
+        assertEquals(215f, angle, 0f)
+        val radians = Math.toRadians(angle.toDouble())
+        val liquidRadians = Math.toRadians(-145.0)
+        assertEquals(kotlin.math.cos(liquidRadians), kotlin.math.cos(radians), 1e-6)
+        assertEquals(kotlin.math.sin(liquidRadians), kotlin.math.sin(radians), 1e-6)
+        assertTrue(kotlin.math.cos(radians) < 0.0 && kotlin.math.sin(radians) < 0.0)
+    }
 }

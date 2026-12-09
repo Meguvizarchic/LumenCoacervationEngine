@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -12,6 +13,11 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import androidx.core.graphics.ColorUtils
+import com.lumen.coacervation.engine.host.LumenMaterialLegibility
+import com.lumen.coacervation.engine.host.LumenMaterialOpacityTarget
+import com.lumen.coacervation.engine.runtime.MaterialKind
+import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
+import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
 import kotlin.math.roundToInt
 
 /**
@@ -42,7 +48,7 @@ public class LiquidChoiceDrawable(
     private val outline: Int,
     private val checkbox: Boolean = false,
     private val thumb: Boolean = false
-) : Drawable() {
+) : Drawable(), LumenMaterialOpacityTarget {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -59,6 +65,9 @@ public class LiquidChoiceDrawable(
     private val rimGlowCache = LiquidControlGradientCache()
     private var visualState = LiquidControlStyle.resolve(true, false, false, false)
     private var drawableAlpha = 255
+    private var materialOpacity = 1f
+    private var materialLegibility = LumenMaterialLegibility.AUTO
+    private val material = MaterialOpacityFrame()
     private var radius = 0f
     private var rimRadius = 0f
     /**
@@ -169,12 +178,47 @@ public class LiquidChoiceDrawable(
         mark?.color = onAccent
         mark?.strokeWidth = 1.8f * density
     }
+    override fun setMaterialOpacity(value: Float) {
+        setMaterialOpacity(value, materialLegibility)
+    }
+
+    public fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
+        val next = MaterialOpacityPolicy.sanitize(value, materialOpacity)
+        if (next == materialOpacity && legibility == materialLegibility) return
+        materialOpacity = next
+        materialLegibility = legibility
+        MaterialOpacityPolicy.resolve(MaterialKind.PLAIN, next, legibility.carriesText(null), false, material)
+        invalidateSelf()
+    }
+
+    override fun materialOpacity(): Float = materialOpacity
+
+    override fun effectiveMaterialOpacity(): Float = material.effective
+
+    override fun getOutline(outline: Outline) {
+        if (rect.isEmpty) {
+            if (!bounds.isEmpty) {
+                outline.setRoundRect(bounds, if (checkbox) bounds.height() * 0.20f else bounds.height() / 2f)
+                outline.alpha = drawableAlpha / 255f
+            }
+            return
+        }
+        val left = rect.left.roundToInt()
+        val top = rect.top.roundToInt()
+        val right = rect.right.roundToInt().coerceAtLeast(left)
+        val bottom = rect.bottom.roundToInt().coerceAtLeast(top)
+        outline.setRoundRect(left, top, right, bottom, radius)
+        outline.alpha = drawableAlpha / 255f
+    }
+
     override fun draw(canvas: Canvas) {
         if (rect.isEmpty) return
         val alpha = drawableAlpha * LiquidControlStyle.opacity(visualState) / 255
-        fill.alpha = alpha
-        rim.alpha = alpha
-        edge.alpha = alpha * (if (visualState.emphasized) 150 else if (visualState.selected) 130
+        val fillAlpha = (alpha * material.fill).roundToInt().coerceIn(0, 255)
+        val edgeAlpha = (alpha * material.edge).roundToInt().coerceIn(0, 255)
+        fill.alpha = fillAlpha
+        rim.alpha = edgeAlpha
+        edge.alpha = edgeAlpha * (if (visualState.emphasized) 150 else if (visualState.selected) 130
             else if (lightTheme) UNCHECKED_EDGE_ALPHA_LIGHT else 46) / 255
         mark?.alpha = alpha
         canvas.drawRoundRect(rect, radius, radius, fill)

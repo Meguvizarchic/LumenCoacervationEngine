@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -49,6 +50,8 @@ import com.lumen.coacervation.engine.runtime.LumenSourceGraph
 import com.lumen.coacervation.engine.runtime.MaterialKind
 import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
+import com.lumen.coacervation.engine.runtime.isolate
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import java.util.IdentityHashMap
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
@@ -81,6 +84,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     private val retiredGraphics = LumenGraphicsCounters()
     private var closed = false
     public val isClosed: Boolean get() = closed
+    internal val hasSurfaceCapacity: Boolean get() = !closed && entries.size < options.maxSurfaces
     private var paused = false
     private var memoryReleased = false
     private var paletteGeneration = 0L
@@ -94,7 +98,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     private val recordingDepth: Int get() = recordingScrolls.depth
     private val applyDeferredScroll: (View) -> Unit = { host ->
         // A failed late geometry comparison must not replace the original source-recording exception.
-        runCatching { notifyScrollPositionChanged(host) }
+        isolate { notifyScrollPositionChanged(host) }
     }
     private var listener: LumenSurfaceListener? = null
     private var trimRegistered = false
@@ -157,8 +161,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
      */
     @JvmOverloads
     public fun ensure(view: View, surface: LumenSurfaceOptions = LumenSurfaceOptions(), source: View? = null): LumenSurfaceBinding =
-        reuse(view, surface, null, source, LumenSurfaceEnhancements.DEFAULT)
+        reuse(view, surface, null, source, null)
             ?: bindSource(view, surface, source?.let(::ViewContentSource), LumenSurfaceEnhancements.DEFAULT)
+
+    /** [ensure] 的增强配置版本，沿用时同步更新增强选项；语义同 [bind]。 */
+    public fun ensure(view: View, surface: LumenSurfaceOptions, source: View?, enhancements: LumenSurfaceEnhancements): LumenSurfaceBinding =
+        reuse(view, surface, null, source, enhancements)
+            ?: bindSource(view, surface, source?.let(::ViewContentSource), enhancements)
 
     /** [ensure] 的自定义来源版本，语义同 [bindSource]。 */
     @JvmOverloads
@@ -168,7 +177,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
 
     /** 可沿用时就地更新并返回原绑定；返回 null 表示需要重新绑定。来源判定与 [bindSource] 的分组规则一致。 */
     private fun reuse(view: View, surface: LumenSurfaceOptions, source: LumenContentSource?, sourceView: View?,
-        enhancements: LumenSurfaceEnhancements): LumenSurfaceBinding? {
+        enhancements: LumenSurfaceEnhancements?): LumenSurfaceBinding? {
         if (closed) return null
         checkMain()
         val entry = entries.firstOrNull { it.installsBackground && it.host.get() === view } ?: return null
@@ -184,7 +193,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         val installed = entry.config.enabled && options.enabled
         if (!sameSource || installed && view.background !== entry.drawable) return null
         updateEntry(entry, surface)
-        updateEntryEnhancements(entry, enhancements)
+        if (enhancements != null) updateEntryEnhancements(entry, enhancements)
         return entry.binding
     }
 
@@ -198,7 +207,9 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entries.firstOrNull { it.target === target }?.let(::remove)
         require(entries.size < options.maxSurfaces) { "Surface count exceeds session budget" }
         val group = source?.let { supplied ->
-            groups.firstOrNull { it.source === supplied } ?: Group(supplied).also(groups::add)
+            groups.firstOrNull { it.source === supplied || it.source.coordinateView === supplied.coordinateView &&
+                it.source is ViewContentSource && supplied is ViewContentSource }
+                ?: Group(supplied).also(groups::add)
         }
         val entry = Entry(nextId++, target.coordinateView, surface, group, target, false)
         entry.enhancements = enhancements
@@ -211,6 +222,22 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         registerTrim()
         target.coordinateView.addOnAttachStateChangeListener(entry)
         return entry.binding
+    }
+
+    /** Non-throwing counterpart of [bindTarget]: returns null when closed or when the session surface budget is full. */
+    @JvmOverloads
+    public fun tryBindTarget(
+        target: LumenSurfaceTarget,
+        surface: LumenSurfaceOptions = LumenSurfaceOptions(),
+        source: LumenContentSource? = null,
+        enhancements: LumenSurfaceEnhancements = LumenSurfaceEnhancements.DEFAULT
+    ): LumenSurfaceBinding? {
+        if (closed) return null
+        checkMain()
+        var replacing = false
+        for (i in 0 until entries.size) if (entries[i].target === target) { replacing = true; break }
+        if (!replacing && entries.size >= options.maxSurfaces) return null
+        return bindTarget(target, surface, source, enhancements)
     }
 
     /**
@@ -251,7 +278,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     internal fun updatePrism(id: Long, prism: PrismRecipe?, surface: LumenSurfaceOptions? = null) {
         if (closed) return
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return
+        val entry = entryOf(id) ?: return
         val surfaceChanged = surface != null && entry.config != surface
         if (!surfaceChanged && entry.prism == prism) return
         entry.prism = prism
@@ -262,17 +289,15 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     /** True when the binding's current GPU glass carries prism refraction. */
     internal fun prismLensActiveOf(id: Long): Boolean {
         if (closed) return false
-        for (entry in entries) if (entry.id == id) {
-            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && entry.stateBackend == LumenSurfaceBackend.GPU &&
-                entry.gpu?.prismLensActive == true
-        }
-        return false
+        val entry = entryOf(id) ?: return false
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && entry.stateBackend == LumenSurfaceBackend.GPU &&
+            entry.gpu?.prismLensActive == true
     }
 
     internal fun setRenderTargetBackdropEnabled(id: Long, enabled: Boolean) {
         if (closed) return
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return
+        val entry = entryOf(id) ?: return
         if (entry.nativeRequested == enabled) return
         entry.nativeRequested = enabled
         // Rebuild drops both backends and stale software frames. A native failure remains sticky.
@@ -282,15 +307,14 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     internal fun renderTargetBackdropState(id: Long): LumenRenderTargetBackdropState? {
         if (closed) return null
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return null
+        val entry = entryOf(id) ?: return null
         return LumenRenderTargetBackdropState(entry.nativeRequested, entry.nativeActive, entry.nativeFailed, entry.nativeDraws)
     }
 
     /** Backend of the binding's latest draw; allocation-free for per-frame reads. */
     internal fun backendOf(id: Long): LumenSurfaceBackend {
         if (closed) return LumenSurfaceBackend.STATIC
-        for (entry in entries) if (entry.id == id) return entry.stateBackend
-        return LumenSurfaceBackend.STATIC
+        return entryOf(id)?.stateBackend ?: LumenSurfaceBackend.STATIC
     }
 
     /** True while a source is being recorded; composite drawables must not draw their binding then. */
@@ -331,11 +355,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
      * Stores floats only; a backdrop weight of zero stops this binding's sampling until it rises again.
      */
     internal fun setMaterialWeights(id: Long, backdrop: Float, fill: Float, edge: Float, shadow: Float,
-        blur: Float = 1f, radiusBackdrop: Float = backdrop) {
+        blur: Float = 1f, radiusBackdrop: Float = backdrop,
+        refraction: Float = 1f, specular: Float = 1f, chromatic: Float = 1f, saturation: Float = 1f) {
         if (closed) return
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return
-        entry.applyMaterialWeights(backdrop, fill, edge, shadow, blur, radiusBackdrop)
+        val entry = entryOf(id) ?: return
+        entry.applyMaterialWeights(backdrop, fill, edge, shadow, blur, radiusBackdrop,
+            refraction, specular, chromatic, saturation)
     }
 
     /**
@@ -345,7 +371,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     internal fun setMaterialOpacity(id: Long, value: Float, legibility: LumenMaterialLegibility?) {
         if (closed) return
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return
+        val entry = entryOf(id) ?: return
         entry.requestWarm()
         val requested = MaterialOpacityPolicy.sanitize(value, entry.materialOpacity)
         val declared = legibility ?: entry.materialLegibility
@@ -357,26 +383,24 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     /** The host uses material opacity on this binding: compile its blur levels while idle (MATERIAL_OPACITY.md §14). */
     internal fun requestBlurWarm(id: Long) {
         if (closed) return
-        for (entry in entries) if (entry.id == id) { entry.requestWarm(); return }
+        entryOf(id)?.requestWarm()
     }
 
     internal fun materialOpacityOf(id: Long): Float {
         if (closed) return 1f
-        for (entry in entries) if (entry.id == id) return entry.materialOpacity
-        return 1f
+        return entryOf(id)?.materialOpacity ?: 1f
     }
 
     internal fun effectiveMaterialOpacityOf(id: Long): Float {
         if (closed) return 1f
-        for (entry in entries) if (entry.id == id) return entry.materialFrame.effective
-        return 1f
+        return entryOf(id)?.materialFrame?.effective ?: 1f
     }
 
     internal fun positionChanged(id: Long) {
         if (closed) return
         checkMain()
         memoryReleased = false
-        val entry = entries.firstOrNull { it.id == id } ?: return
+        val entry = entryOf(id) ?: return
         entry.group?.sampler?.invalidate()
         entry.invalidateFrame()
     }
@@ -518,31 +542,33 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     internal fun updateEnhancements(id: Long,value: LumenSurfaceEnhancements) {
         if(closed)return
         checkMain()
-        entries.firstOrNull {it.id==id}?.let { updateEntryEnhancements(it, value) }
+        entryOf(id)?.let { updateEntryEnhancements(it, value) }
     }
 
     private fun updateEntryEnhancements(it: Entry, value: LumenSurfaceEnhancements) {
         if(it.enhancements==value)return
         it.enhancements=value;it.graphics.enabled=value.debug.countersEnabled;it.graphics.timingEnabled=value.debug.timingEnabled
         it.group?.refreshCounterOptions();it.rebuild()
+        if (it.materialOpacity < 1f) it.resolveMaterialOpacity()
     }
 
     internal fun updatePress(id: Long,x: Float,y: Float,pressure: Float) {
         if(closed)return
         checkMain();require(x.isFinite()&&y.isFinite()&&kotlin.math.abs(x)<=8192f&&kotlin.math.abs(y)<=8192f&&pressure.isFinite()&&pressure in 0f..1f)
-        entries.firstOrNull {it.id==id}?.let {it.frame.touchX=x;it.frame.touchY=y;it.frame.pressure=pressure;it.invalidateFrame()}
+        entryOf(id)?.let {it.frame.touchX=x;it.frame.touchY=y;it.frame.pressure=pressure;it.invalidateFrame()}
     }
     internal fun updateShapes(id: Long,ax: Float,ay: Float,aw: Float,ah: Float,bx: Float,by: Float,bw: Float,bh: Float,second: Boolean) {
         if(closed)return
         checkMain();require(ax.isFinite()&&ay.isFinite()&&bx.isFinite()&&by.isFinite())
         require(aw.isFinite()&&ah.isFinite()&&bw.isFinite()&&bh.isFinite()&&aw>0f&&ah>0f&&bw>=0f&&bh>=0f)
         require(maxOf(aw,ah,bw,bh)<=8192f&&maxOf(kotlin.math.abs(ax),kotlin.math.abs(ay),kotlin.math.abs(bx),kotlin.math.abs(by))<=8192f)
-        entries.firstOrNull {it.id==id}?.let {
+        entryOf(id)?.let {
             val wasNodeCompatible=it.nodeCompatible()
             val f=it.frame;f.customShape=true;f.secondShape=second
             f.shapeA[0]=ax;f.shapeA[1]=ay;f.shapeA[2]=aw;f.shapeA[3]=ah
             f.shapeB[0]=bx;f.shapeB[1]=by;f.shapeB[2]=bw;f.shapeB[3]=bh
             if(wasNodeCompatible&&!it.nodeCompatible())it.releaseGpu()
+            if(it.installsBackground)it.host.get()?.invalidateOutline()
             it.invalidateFrame()
         }
     }
@@ -550,12 +576,12 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         if(closed)return
         checkMain();require(x.isFinite()&&y.isFinite()&&z.isFinite()&&z>=0f)
         val length=kotlin.math.sqrt(x*x+y*y+z*z);require(length.isFinite()&&length>1e-5f)
-        entries.firstOrNull {it.id==id}?.let {it.frame.lightOverride=true;it.frame.lightX=x/length;it.frame.lightY=y/length;it.frame.lightZ=z/length;it.invalidateFrame()}
+        entryOf(id)?.let {it.frame.lightOverride=true;it.frame.lightX=x/length;it.frame.lightY=y/length;it.frame.lightZ=z/length;it.invalidateFrame()}
     }
     internal fun clearShapes(id:Long){
         if(closed)return
         checkMain()
-        entries.firstOrNull {it.id==id}?.let {
+        entryOf(id)?.let {
             if(!it.frame.customShape)return
             val wasNodeCompatible=it.nodeCompatible()
             it.frame.customShape=false;it.frame.secondShape=false
@@ -563,29 +589,30 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                 it.releaseGpu();it.group?.dirty=true
                 it.group?.sampler?.unregister(it.target)
             }
+            if(it.installsBackground)it.host.get()?.invalidateOutline()
             it.resetState();it.invalidateFrame()
         }
     }
     internal fun frameTime(id: Long,now: Long,manual: Boolean) {
         if(closed)return
         checkMain();require(now>=0L)
-        entries.firstOrNull {it.id==id}?.let {it.frame.frameNanos=now;it.frame.manualClock=manual;it.invalidateFrame()}
+        entryOf(id)?.let {it.frame.frameNanos=now;it.frame.manualClock=manual;it.invalidateFrame()}
     }
     internal fun ripple(id: Long,x: Float,y: Float) {
         if(closed)return
         checkMain();require(x.isFinite()&&y.isFinite()&&kotlin.math.abs(x)<=8192f&&kotlin.math.abs(y)<=8192f)
-        entries.firstOrNull {it.id==id}?.let {
+        entryOf(id)?.let {
             val f=it.frame;val slot=f.rippleCursor;f.rippleCursor=(slot+1)%it.enhancements.press.maxRipples
             f.rippleX[slot]=x;f.rippleY[slot]=y;f.rippleBorn[slot]=if(f.manualClock)f.frameNanos else System.nanoTime();it.invalidateFrame()
         }
     }
-    internal fun clearTransient(id: Long) {if(closed)return;checkMain();entries.firstOrNull {it.id==id}?.let {it.frame.clearTransient();it.invalidateFrame()}}
+    internal fun clearTransient(id: Long) {if(closed)return;checkMain();entryOf(id)?.let {it.frame.clearTransient();it.invalidateFrame()}}
     internal fun qualityHint(id: Long,pressure: Float) {
         if(closed)return
         checkMain();require(pressure.isFinite()&&pressure in 0f..1f)
-        entries.firstOrNull {it.id==id}?.let {it.pressureHint=pressure;it.invalidateFrame()}
+        entryOf(id)?.let {it.pressureHint=pressure;it.invalidateFrame()}
     }
-    internal fun isBound(id: Long): Boolean {if(closed)return false;checkMain();return entries.any {it.id==id}}
+    internal fun isBound(id: Long): Boolean {if(closed)return false;checkMain();return entryOf(id)!=null}
 
     private fun sourceGraph(source: LumenContentSource,tracked: MutableList<LumenVersionedContentSource>): LumenSourceGraph.Result {
         tracked.clear()
@@ -602,13 +629,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             nodes[id]=LongArray(deps.size) {collect(deps[it])}
             return id
         }
-        return try { collect(source);if(exceeded)LumenSourceGraph.Result.BUDGET_EXCEEDED else LumenSourceGraph.validate(nodes) }catch(_:Throwable){LumenSourceGraph.Result.MISSING_DEPENDENCY}
+        return try { collect(source);if(exceeded)LumenSourceGraph.Result.BUDGET_EXCEEDED else LumenSourceGraph.validate(nodes) }catch(error:Throwable){rethrowIfFatal(error);LumenSourceGraph.Result.MISSING_DEPENDENCY}
     }
 
     internal fun regions(id: Long): LumenSurfaceSamplingRegions? {
         if(closed)return null
         checkMain()
-        val entry=entries.firstOrNull {it.id==id}?:return null
+        val entry=entryOf(id)?:return null
         val host=entry.host.get()?:return null
         val group=entry.group?:return null
         entry.updateRegions(host)
@@ -622,7 +649,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     internal fun state(id: Long): LumenSurfaceState? {
         if (closed) return null
         checkMain()
-        val entry = entries.firstOrNull { it.id == id } ?: return null
+        val entry = entryOf(id) ?: return null
         val effective = if (entry.stateBackend == LumenSurfaceBackend.STATIC) LumenSurfaceMaterial.STATIC else
             if (entry.stateBackend == LumenSurfaceBackend.GPU && Build.VERSION.SDK_INT >= 33 &&
                 entry.config.material == LumenSurfaceMaterial.LIQUID && entry.config.sampling.refractionEnabled &&
@@ -685,7 +712,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
 
     internal fun detach(id: Long) {
         if (closed) return
-        checkMain(); entries.firstOrNull { it.id == id }?.let(::remove)
+        checkMain(); entryOf(id)?.let(::remove)
     }
 
     private fun remove(entry: Entry) {
@@ -719,7 +746,9 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     }
 
     private fun registerTrim() {
-        if (options.registerMemoryCallbacks && entries.isNotEmpty() && !trimRegistered) {
+        // LumenMemoryPressureHub 已在 Application 上登记进程级系统 trim 回调时不再重复注册。
+        if (options.registerMemoryCallbacks && entries.isNotEmpty() && !trimRegistered &&
+            !LumenMemoryPressureHub.hasSystemCallbacks) {
             appContext.registerComponentCallbacks(trim); trimRegistered = true
         }
     }
@@ -791,14 +820,14 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         private val trackedSources=ArrayList<LumenVersionedContentSource>()
         var graphResult=sourceGraph(source,trackedSources)
         private var trackedEpochs=snapshotEpochs()
-        private fun snapshotEpochs()=LongArray(trackedSources.size){runCatching {trackedSources[it].sourceEpoch}.getOrDefault(-1L)}
+        private fun snapshotEpochs()=LongArray(trackedSources.size){isolate {trackedSources[it].sourceEpoch}.getOrDefault(-1L)}
         private fun dependenciesChanged(): Boolean {
-            for(i in 0 until trackedSources.size)if(runCatching {trackedSources[i].sourceEpoch}.getOrDefault(-1L)!=trackedEpochs[i])return true
+            for(i in 0 until trackedSources.size)if(isolate {trackedSources[i].sourceEpoch}.getOrDefault(-1L)!=trackedEpochs[i])return true
             return false
         }
-        var declaredEpoch=runCatching {(source as? LumenVersionedContentSource)?.sourceEpoch?:0L}.getOrDefault(0L)
+        var declaredEpoch=isolate {(source as? LumenVersionedContentSource)?.sourceEpoch?:0L}.getOrDefault(0L)
         private var initialRootVersion=LumenSourceObservation.NO_VERSION
-        var declaredVersion=runCatching {(source as? LumenVersionedContentSource)?.contentVersion?.also {initialRootVersion=it}?:0L}.getOrDefault(0L)
+        var declaredVersion=isolate {(source as? LumenVersionedContentSource)?.contentVersion?.also {initialRootVersion=it}?:0L}.getOrDefault(0L)
         var availability=readAvailability(source as? LumenVersionedContentSource,initialRootVersion)
         /** 汇总复用本次已读到的根版本：根的 contentVersion 可能遍历整棵可见子树，同一回调只读一次。 */
         private fun readAvailability(root: LumenVersionedContentSource?=null,rootVersion: Long=LumenSourceObservation.NO_VERSION): LumenSourceAvailability =
@@ -839,7 +868,10 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         private val sourceGlobalValues = FloatArray(9)
         private var sourceGlobalStamp = -1L
         private var sourceGlobalOk = false
-        init { source.coordinateView.addOnAttachStateChangeListener(this); observe() }
+        init {
+            source.coordinateView.addOnAttachStateChangeListener(this)
+            if (source.coordinateView.isAttachedToWindow) observe()
+        }
         private fun makeSampler() = LiveBackdropSampler(density, matrices, recordContent = { recordSource(source, it) }, sharedBudget = budget, counters = graphics,events=sampleEvents,
             observeSourceDirty = observesViewInvalidations).apply { bindSource(source.coordinateView) }
         fun refreshCounterOptions() {
@@ -848,18 +880,32 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         }
         fun replaceSampler() { retiredSoftware += sampler.recordings; sampler.close(); sampler = makeSampler(); dirty = true }
         private fun observe() {
-            val current = source.coordinateView.viewTreeObserver
-            if (observer === current) return
-            unobserve(); observer = current
+            if (closed) return
+            val view = source.coordinateView
+            if (!view.isAttachedToWindow) return
+            val current = view.viewTreeObserver
+            if (observer === current && current.isAlive) return
+            unobserve()
+            if (!current.isAlive) return
+            // 先移除再添加，杜绝浮动 VTO merge 遗留导致的双注册与泄漏。
+            current.removeOnPreDrawListener(this); current.removeOnScrollChangedListener(this); current.removeOnGlobalLayoutListener(this); current.removeOnWindowFocusChangeListener(this)
+            observer = current
             current.addOnPreDrawListener(this); current.addOnScrollChangedListener(this); current.addOnGlobalLayoutListener(this); current.addOnWindowFocusChangeListener(this)
         }
         private fun unobserve() {
             observer?.takeIf { it.isAlive }?.let {
                 it.removeOnPreDrawListener(this); it.removeOnScrollChangedListener(this); it.removeOnGlobalLayoutListener(this); it.removeOnWindowFocusChangeListener(this)
             }
+            source.coordinateView.viewTreeObserver.takeIf { it !== observer && it.isAlive }?.let {
+                it.removeOnPreDrawListener(this); it.removeOnScrollChangedListener(this); it.removeOnGlobalLayoutListener(this); it.removeOnWindowFocusChangeListener(this)
+            }
             observer = null
         }
-        override fun onWindowFocusChanged(hasFocus: Boolean) { dirty = true; entries.forEach { if (it.group === this) it.invalidateFrame() } }
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (closed) return
+            dirty = true
+            for (i in 0 until entries.size) if (entries[i].group === this) entries[i].invalidateFrame()
+        }
         override fun onScrollChanged() { markSourceContent() }
         fun invalidateScrollContent() {
             if (!dirty) {
@@ -881,9 +927,11 @@ public class LumenSurfaceSession @JvmOverloads constructor(
          * [notifyScrollPositionChanged]，那条作用域路径已经处理过，本方法只是不再漏掉它。
          */
         private fun markSourceContent() {
+            if (closed || paused || memoryReleased || !options.enabled) return
             val content = source.coordinateView
             val scrolled = content.scrollX != lastScrollX || content.scrollY != lastScrollY
             val changed = scrolled || content.isDirty
+            if (!changed && !sampler.hasEntries) return
             val resolved = matrices.localToScreen(content, sourcePositionValues)
             val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)
             if (resolved) sourcePosition.record(sourcePositionValues)
@@ -937,8 +985,9 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             }
             return if (sourceGlobalOk) sourceGlobalValues else null
         }
-        override fun onViewAttachedToWindow(v: View) { observe(); dirty = true; sampler.resume() }
+        override fun onViewAttachedToWindow(v: View) { if (closed) return; observe(); dirty = true; sampler.resume() }
         override fun onViewDetachedFromWindow(v: View) {
+            if (closed) return
             // A source Window disappearing invalidates all its targets, including Story dialog overlays.
             for (i in entries.size - 1 downTo 0) if (entries[i].group === this) remove(entries[i])
         }
@@ -960,7 +1009,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                         entries.forEach {if(it.group===this){it.releaseGpu();it.resetState()}}
                     }
                     if(declaredVersion!=version){declaredVersion=version;timeline.contentChanged();dirty=true;sampler.invalidate()}
-                }catch(_:Throwable){availability=LumenSourceAvailability.TEMPORARILY_UNAVAILABLE}
+                }catch(error:Throwable){rethrowIfFatal(error);availability=LumenSourceAvailability.TEMPORARILY_UNAVAILABLE}
             }
             if(dependenciesChanged()){
                 graphResult=sourceGraph(source,trackedSources);trackedEpochs=snapshotEpochs();timeline.sourceChanged()
@@ -1046,7 +1095,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                         }
                     }
                     else { budgetRejected = true; lastFailure = LumenSurfaceFailure.BUDGET_EXCEEDED }
-                } catch (_: Throwable) { failed = true; releaseGpu(); lastFailure = LumenSurfaceFailure.GPU_FAILED }
+                } catch (error: Throwable) { rethrowIfFatal(error, allowLinkageError = true); failed = true; releaseGpu(); lastFailure = LumenSurfaceFailure.GPU_FAILED }
             }
             return true
         }
@@ -1194,7 +1243,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         fun releaseNative() {
             // A vendor cleanup failure must not stop the binding's ordinary fallback or teardown.
             if (Build.VERSION.SDK_INT >= 37) {
-                try { nativeBackdrop?.close() } catch (_: Throwable) { nativeFailed = true }
+                try { nativeBackdrop?.close() } catch (error: Throwable) { rethrowIfFatal(error, allowLinkageError = true); nativeFailed = true }
             }
             nativeBackdrop = null
             nativeActive = false
@@ -1234,6 +1283,11 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         /** Radius fraction and its backdrop weight, for the GPU glass that switches blur levels (MATERIAL_OPACITY.md §13). */
         var materialBlur = 1f
         var materialRadiusBackdrop = 1f
+        /** Optical channel weights forwarded from [MaterialOpacityFrame] for direct/refraction shaders. */
+        var materialRefraction = 1f
+        var materialSpecular = 1f
+        var materialChromatic = 1f
+        var materialSaturation = 1f
         fun needsBackdrop(): Boolean = maxOf(materialBackdrop, materialRadiusBackdrop) > MaterialOpacityPolicy.SAMPLING_EPSILON
         /** False while the material opacity is moving; the software sample then keeps its full radius. */
         var materialSettled = true
@@ -1270,14 +1324,21 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         fun softwareBlurScale(): Float =
             if (!materialSettled || !appearance.sampling.blurEnabled) 1f else MaterialOpacityPolicy.settledBlurScale(materialBlur)
         fun applyMaterialWeights(backdrop: Float, fill: Float, edge: Float, shadow: Float, blur: Float = 1f,
-            radiusBackdrop: Float = backdrop) {
+            radiusBackdrop: Float = backdrop, refraction: Float = 1f, specular: Float = 1f,
+            chromatic: Float = 1f, saturation: Float = 1f) {
             val b = backdrop.coerceIn(0f, 1f); val f = fill.coerceIn(0f, 1f); val e = edge.coerceIn(0f, 1f); val s = shadow.coerceIn(0f, 1f)
             val r = blur.coerceIn(0f, 1f); val rb = radiusBackdrop.coerceIn(0f, 1f)
+            val ref = refraction.coerceIn(0f, 1f); val spec = specular.coerceIn(0f, 1f)
+            val chrom = chromatic.coerceIn(0f, 1f); val sat = saturation.coerceIn(0f, 1f)
             if (b == materialBackdrop && f == materialFill && e == materialEdge && s == materialShadow &&
-                r == materialBlur && rb == materialRadiusBackdrop) return
+                r == materialBlur && rb == materialRadiusBackdrop &&
+                ref == materialRefraction && spec == materialSpecular &&
+                chrom == materialChromatic && sat == materialSaturation) return
             val wasSampling = needsBackdrop()
             materialBackdrop = b; materialFill = f; materialEdge = e; materialShadow = s
             materialBlur = r; materialRadiusBackdrop = rb
+            materialRefraction = ref; materialSpecular = spec
+            materialChromatic = chrom; materialSaturation = sat
             markMaterialChanged()
             if (wasSampling && !needsBackdrop()) group?.sampler?.unregister(target)
             else if (!wasSampling && needsBackdrop()) group?.dirty = true
@@ -1292,7 +1353,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             val text = materialLegibility.carriesText(appearance.role)
             MaterialOpacityPolicy.resolve(kind, materialOpacity, text, enhancements.material.reduceTransparency, materialFrame)
             val f = materialFrame
-            applyMaterialWeights(f.backdrop, f.fill, f.edge, f.shadow, f.blurRadius, f.radiusBackdrop)
+            applyMaterialWeights(f.backdrop, f.fill, f.edge, f.shadow, f.blurRadius, f.radiusBackdrop,
+                f.refraction, f.specular, f.chromatic, f.saturation)
         }
         val drawable = SurfaceDrawable(this)
         fun invalidateFrame(){drawable.invalidateSelf();target.invalidate()}
@@ -1336,7 +1398,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             if (!closed && entries.contains(this)) {
                 val initial = eventFirst; eventFirst = false
                 try { listener?.onSurfaceState(id, stateBackend, stateFailure, initial) }
-                catch (_: Throwable) { lastFailure = LumenSurfaceFailure.CALLBACK_FAILED }
+                catch (error: Throwable) { rethrowIfFatal(error); lastFailure = LumenSurfaceFailure.CALLBACK_FAILED }
             }
         }
         fun install() {
@@ -1381,7 +1443,9 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             val keep=if(enhanced()&&appearance.sampling.enabled&&appearance.material!=LumenSurfaceMaterial.STATIC)direct else null
             if(keep!=null)direct=null
             releaseGpu();direct=keep;drawable.configure();resetState();group?.dirty=true
-            group?.sampler?.unregister(target);invalidateFrame()
+            group?.sampler?.unregister(target)
+            if (installsBackground) host.get()?.invalidateOutline()
+            invalidateFrame()
         }
         fun resetState(reason: LumenSurfaceFailure = LumenSurfaceFailure.FRAME_PENDING) {
             val dynamic = options.enabled && appearance.enabled && appearance.opacity > 0f && appearance.sampling.enabled &&
@@ -1439,7 +1503,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         override fun onViewDetachedFromWindow(v: View) { if (!closed) remove(this) }
     }
 
-    private inner class SurfaceDrawable(val entry: Entry) : Drawable() {
+    private inner class SurfaceDrawable(val entry: Entry) : Drawable(), MaterialOpacityDrawable {
+        override fun setMaterialOpacity(value: Float, legibility: LumenMaterialLegibility) {
+            this@LumenSurfaceSession.setMaterialOpacity(entry.id, value, legibility)
+        }
+        override fun materialOpacity(): Float = entry.materialOpacity
+        override fun effectiveMaterialOpacity(): Float = entry.materialFrame.effective
+
         private val nodeBounds = Rect()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -1450,6 +1520,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         private val gradientMatrix = Matrix()
         private val shapeA=Path();private val shapeB=Path();private val cornerValues=FloatArray(4);private val pathRadii=FloatArray(8)
         private val rawMatrix=Matrix();private val rawPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rawSnapshot = LiveBackdropSampler.RawSampleSnapshot()
         private val boundsPaint=Paint(Paint.ANTI_ALIAS_FLAG).apply {style=Paint.Style.STROKE}
         private var alphaValue = 255
         private var gradient: Shader? = null
@@ -1507,7 +1578,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             var backend = LumenSurfaceBackend.STATIC
             val alpha = c.opacity * alphaValue / 255f * entry.drawAlpha
             val backdropAlpha = alpha * c.backdropOpacity * entry.materialBackdrop
-            if (reason != LumenSurfaceFailure.NONE || !entry.nativeEligible(canvas.isHardwareAccelerated, alpha)) entry.leaveNative()
+            val nativeOk = reason == LumenSurfaceFailure.NONE && entry.nativeEligible(canvas.isHardwareAccelerated, alpha)
+            if (!nativeOk) entry.leaveNative()
             var visibleEffect = false
             var enhancedPainted=false
             var sampleGeometryReady = false
@@ -1534,36 +1606,40 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                             maxOf(bounds.width(),bounds.height())>options.maxGpuDimension||entry.enhancements.progressiveBlur.enabled&&bounds.height()/density>entry.enhancements.progressiveBlur.maxBandHeightDp)reason=LumenSurfaceFailure.BUDGET_EXCEEDED
                         else if(LumenSurfacePolicy.softwareAllowed(c.sampling)) {
                             group.sampler.registerRaw(entry.target,entry.rawSampling,entry.rawProfile)
-                            val clear=group.sampler.rawShader(entry.target)
-                            if(clear!=null){
+                            if(group.sampler.readRaw(entry.target,rawSnapshot)){
+                                val clear=rawSnapshot.clear!!
+                                val weak=rawSnapshot.weak?:clear
+                                val strong=rawSnapshot.strong?:clear
+                                val rawScale=rawSnapshot.scale;val rawMargin=rawSnapshot.margin
+                                val rawWidth=rawSnapshot.width;val rawHeight=rawSnapshot.height
+                                rawSnapshot.clear()
                                 if(Build.VERSION.SDK_INT>=33&&canvas.isHardwareAccelerated&&!entry.gpuFailed&&LumenSurfaceEffectFactory.plan(Build.VERSION.SDK_INT,c,true)==LumenSurfaceEffectFactory.Plan.DIRECT_BITMAP){
                                     try {
                                         val program=entry.direct?:LumenSurfaceEffectFactory.direct(entry.graphics).also {entry.direct=it}
                                         entry.frame.rtl=entry.target.layoutDirection==View.LAYOUT_DIRECTION_RTL
                                         updateNormalTransform(host)
                                         enhancedPainted=program.draw(canvas,rectangle,c,entry.enhancements,entry.frame,palette,density,clear,
-                                            group.sampler.rawShader(entry.target,1)?:clear,group.sampler.rawShader(entry.target,2)?:clear,
-                                            group.sampler.rawScale(entry.target),group.sampler.rawMargin(entry.target),group.sampler.rawWidth(entry.target),group.sampler.rawHeight(entry.target),alpha,detail,
+                                            weak,strong,
+                                            rawScale,rawMargin,rawWidth,rawHeight,alpha,detail,
                                             // The shader thins the blur itself, so it takes the radius-path weight.
                                             if(entry.appearance.sampling.blurEnabled)entry.materialRadiusBackdrop else entry.materialBackdrop,
                                             entry.materialFill,entry.materialEdge,entry.materialShadow,entry.materialBlur)
                                         if(enhancedPainted){entry.gpuPixels=execution;backend=LumenSurfaceBackend.GPU;gpuDraws++}
-                                    }catch(_:Throwable){entry.gpuFailed=true;entry.direct?.discard();entry.direct=null;reason=LumenSurfaceFailure.GPU_FAILED}
+                                    }catch(error:Throwable){rethrowIfFatal(error,allowLinkageError=true);entry.gpuFailed=true;entry.direct?.discard();entry.direct=null;reason=LumenSurfaceFailure.GPU_FAILED}
                                 }
                                 if(!enhancedPainted){
                                     configureEnhancedPath(c,host)
                                     canvas.clipPath(shapeA)
-                                    val source=group.sampler.rawShader(entry.target,2)?:clear
-                                    rawMatrix.setScale(group.sampler.rawScale(entry.target),group.sampler.rawScale(entry.target))
-                                    rawMatrix.postTranslate(-group.sampler.rawMargin(entry.target),-group.sampler.rawMargin(entry.target))
-                                    source.setLocalMatrix(rawMatrix);rawPaint.shader=source;rawPaint.alpha=(255*alpha*c.backdropOpacity*entry.materialBackdrop).roundToInt()
+                                    rawMatrix.setScale(rawScale,rawScale)
+                                    rawMatrix.postTranslate(-rawMargin,-rawMargin)
+                                    strong.setLocalMatrix(rawMatrix);rawPaint.shader=strong;rawPaint.alpha=(255*alpha*c.backdropOpacity*entry.materialBackdrop).roundToInt()
                                     canvas.drawRect(rectangle,rawPaint);backend=LumenSurfaceBackend.SOFTWARE;softwareDraws++
                                 }
                             } else reason=if(group.sampler.hasFailed)LumenSurfaceFailure.SOFTWARE_FAILED else if(group.sampler.budgetRejected)LumenSurfaceFailure.BUDGET_EXCEEDED else LumenSurfaceFailure.FRAME_PENDING
                         } else reason=LumenSurfaceFailure.GPU_UNAVAILABLE
                     }
                     else {
-                        if (reason == LumenSurfaceFailure.NONE && entry.nativeEligible(canvas.isHardwareAccelerated, alpha) &&
+                        if (reason == LumenSurfaceFailure.NONE && nativeOk &&
                             Build.VERSION.SDK_INT >= 37) {
                             val pad = (if (c.sampling.blurEnabled) c.sampling.blurRadiusDp * density * 2f else 0f).roundToInt() + 2
                             val width = bounds.width().toLong() + 2L * pad
@@ -1583,7 +1659,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                                     } else {
                                         entry.nativeFailed = true; entry.leaveNative()
                                     }
-                                } catch (_: Throwable) {
+                                } catch (error: Throwable) {
+                                    rethrowIfFatal(error, allowLinkageError = true)
                                     entry.nativeFailed = true; entry.leaveNative()
                                 }
                             }
@@ -1594,7 +1671,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                         if (backend != LumenSurfaceBackend.GPU && canvas.isHardwareAccelerated && LumenSurfacePolicy.gpuAllowed(Build.VERSION.SDK_INT, c.sampling.backend, true, entry.gpuFailed || group.failed) &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && group.capture?.recorded == true) {
                             try {
-                                if (entry.sourceToTarget(content, sampleMatrix)) {
+                                if (entry.sourceToTargetFromGroup(group, sampleMatrix)) {
                                     sampleGeometryReady = true
                                     // SurfaceCapture.draw pre-scales sampleMatrix in place; keep the pure relative map.
                                     sampleMatrix.getValues(scrollGeometryValues)
@@ -1634,7 +1711,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                                     backend = LumenSurfaceBackend.GPU; gpuDraws++; group.sampler.unregister(entry.target)
                                     }
                                 } else reason = LumenSurfaceFailure.INVALID_GEOMETRY
-                            } catch (_: Throwable) { entry.gpuFailed = true; entry.releaseGpu(); reason = LumenSurfaceFailure.GPU_FAILED }
+                            } catch (error: Throwable) { rethrowIfFatal(error, allowLinkageError = true); entry.gpuFailed = true; entry.releaseGpu(); reason = LumenSurfaceFailure.GPU_FAILED }
                         }
                         if (backend != LumenSurfaceBackend.GPU && LumenSurfacePolicy.softwareAllowed(c.sampling)) {
                             group.sampler.register(entry.target, c.sampling, preserveBackdropColors = entry.preserveBackdropColors)
@@ -1733,6 +1810,51 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             if(maxOf(kotlin.math.abs(values[4]*inverse),kotlin.math.abs(values[3]*inverse),kotlin.math.abs(values[1]*inverse),kotlin.math.abs(values[0]*inverse))>1000f)return
             normal[0]=values[4]*inverse;normal[1]=-values[3]*inverse;normal[2]=-values[1]*inverse;normal[3]=values[0]*inverse
         }
+        override fun getOutline(outline: Outline) {
+            if (bounds.isEmpty) { outline.setEmpty(); return }
+            val c = entry.appearance
+            val g = entry.enhancements.geometry
+            val f = entry.frame
+            val fused = g.fusionEnabled && f.secondShape && !entry.enhancements.material.reduceMotion
+            val outlineAlpha = (c.opacity * alphaValue / 255f * entry.drawAlpha).coerceIn(0f, 1f)
+            if (!g.cornersEnabled && !fused) {
+                if (f.customShape) {
+                    val left = f.shapeA[0].roundToInt()
+                    val top = f.shapeA[1].roundToInt()
+                    val right = (f.shapeA[0] + f.shapeA[2]).roundToInt().coerceAtLeast(left + 1)
+                    val bottom = (f.shapeA[1] + f.shapeA[3]).roundToInt().coerceAtLeast(top + 1)
+                    val radius = (c.radiusDp * density).coerceIn(0f, minOf(right - left, bottom - top) * 0.5f)
+                    outline.setRoundRect(left, top, right, bottom, radius)
+                } else {
+                    val radius = (c.radiusDp * density).coerceIn(0f, minOf(bounds.width(), bounds.height()) * 0.5f)
+                    outline.setRoundRect(bounds, radius)
+                }
+                outline.alpha = outlineAlpha
+                return
+            }
+            if (g.cornersEnabled && !fused && !f.customShape) {
+                val corners = g.corners
+                if (corners.topLeft == corners.topRight && corners.topRight == corners.bottomRight &&
+                    corners.bottomRight == corners.bottomLeft) {
+                    val radius = (corners.topLeft * density).coerceIn(0f, minOf(bounds.width(), bounds.height()) * 0.5f)
+                    outline.setRoundRect(bounds, radius)
+                    outline.alpha = outlineAlpha
+                    return
+                }
+            }
+            val host = entry.host.get() ?: run { outline.setEmpty(); return }
+            configureEnhancedPath(c, host)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                outline.setPath(shapeA)
+                outline.alpha = outlineAlpha
+            } else if (!fused) {
+                @Suppress("DEPRECATION")
+                outline.setConvexPath(shapeA)
+                outline.alpha = outlineAlpha
+            } else {
+                outline.setEmpty()
+            }
+        }
         override fun setAlpha(alpha: Int) { alphaValue = alpha.coerceIn(0, 255); invalidateSelf() }
         override fun getAlpha(): Int = alphaValue
         override fun setColorFilter(colorFilter: ColorFilter?) { fill.colorFilter = colorFilter; edge.colorFilter = colorFilter; invalidateSelf() }
@@ -1777,8 +1899,10 @@ public class LumenSurfaceBinding internal constructor(session: LumenSurfaceSessi
     override fun effectiveMaterialOpacity(): Float = session.get()?.effectiveMaterialOpacityOf(id) ?: 1f
     internal fun draw(canvas: Canvas, alpha: Float) { session.get()?.draw(id, canvas, alpha) }
     internal fun setMaterialWeights(backdrop: Float, fill: Float, edge: Float, shadow: Float, blur: Float = 1f,
-        radiusBackdrop: Float = backdrop) {
-        session.get()?.setMaterialWeights(id, backdrop, fill, edge, shadow, blur, radiusBackdrop)
+        radiusBackdrop: Float = backdrop, refraction: Float = 1f, specular: Float = 1f,
+        chromatic: Float = 1f, saturation: Float = 1f) {
+        session.get()?.setMaterialWeights(id, backdrop, fill, edge, shadow, blur, radiusBackdrop,
+            refraction, specular, chromatic, saturation)
     }
     internal fun requestBlurWarm() { session.get()?.requestBlurWarm(id) }
     internal fun lastBackend(): LumenSurfaceBackend = session.get()?.backendOf(id) ?: LumenSurfaceBackend.STATIC
