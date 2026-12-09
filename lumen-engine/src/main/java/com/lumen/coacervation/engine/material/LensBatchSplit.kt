@@ -25,6 +25,8 @@ internal object LensBatchSplit {
 
     /** 键（录制对象）按首次出现次序存放，引用相等即同一组。 */
     private var keys = arrayOfNulls<Any>(INITIAL_CAPACITY)
+    /** 上一批填进 [keys] 的键数：清引用时要连同上一批留下的旧槽位一起清。 */
+    private var filledKeys = 0
     /** 各键的累计开销。 */
     private var weights = LongArray(INITIAL_CAPACITY)
     /** 作业下标 → 键序号。 */
@@ -58,6 +60,10 @@ internal object LensBatchSplit {
     /** 同上，成本取自 [costs] 的前 `groups.size` 项（调用方可复用数组，不装箱）。结果与列表版本相同。 */
     fun secondHalf(groups: List<Any>, costs: LongArray, processors: Int): Boolean {
         offloadedCount = 0
+        // 缓冲是单例复用的：先把上一批的键引用清掉，否则早退路径（处理器不足、单组）
+        // 会把上一批的 Picture 一直钉在这里，releaseAll() 的 pictures.clear() 也排不掉。
+        for (key in 0 until filledKeys) keys[key] = null
+        filledKeys = 0
         val count = groups.size
         require(costs.size >= count)
         if (processors < MIN_PROCESSORS) return false
@@ -76,7 +82,13 @@ internal object LensBatchSplit {
             keyOf[index] = key
             weights[key] += costs[index]
         }
-        if (keyCount < 2) return false
+        // 记下本批实际填了多少键：退出路径据此清引用，起始清理也能清掉上一批更大的残留。
+        filledKeys = keyCount
+        if (keyCount < 2) {
+            for (key in 0 until filledKeys) keys[key] = null
+            filledKeys = 0
+            return false
+        }
         for (key in 0 until keyCount) {
             order[key] = key
             offloadedKeys[key] = false
@@ -107,10 +119,11 @@ internal object LensBatchSplit {
         var next = 0
         for (index in 0 until count) if (offloadedKeys[keyOf[index]]) offloaded[next++] = index
         offloadedCount = next
-        return true
         // 缓冲是复用的：不清掉本批的键，releaseAll() 的 pictures.clear() 就排不掉它们，
-        // 内存压力或挂起时要多等一次 secondHalf 才被覆盖。
-        for (key in 0 until keyCount) keys[key] = null
+        // 内存压力或挂起时要多等一次 secondHalf 才被覆盖。必须放在 return 之前。
+        for (key in 0 until filledKeys) keys[key] = null
+        filledKeys = 0
+        return true
     }
 
     /** 交给第二条线程的第 [position] 个作业下标（升序）。 */

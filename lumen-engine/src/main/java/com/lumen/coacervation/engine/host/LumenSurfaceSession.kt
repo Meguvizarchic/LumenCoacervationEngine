@@ -887,19 +887,20 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             val resolved = matrices.localToScreen(content, sourcePositionValues)
             val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)
             if (resolved) sourcePosition.record(sourcePositionValues)
+            if (changed) {
+                lastScrollX = content.scrollX; lastScrollY = content.scrollY
+                dirty = true; timeline.contentChanged(); sampler.invalidate()
+                return
+            }
             // 源自身没变时仍要看目标：目标重新布局、被祖先带着移动或单纯改尺寸时源既不变脏也不改 scrollX/Y，
             // 源侧快照拦不住，而软件采样的取样区与输出缓冲由目标几何决定，必须补回采样器重采（只重采、不重录）。
+            // 放在 changed 早退之后：滚动热路径上不必为每个目标白走一条祖先链。
             var targetsMoved = false
             if (resolved) {
                 for (i in 0 until entries.size) {
                     val entry = entries[i]
                     if (entry.group === this && entry.markTargetMoved(sourcePositionValues)) targetsMoved = true
                 }
-            }
-            if (changed) {
-                lastScrollX = content.scrollX; lastScrollY = content.scrollY
-                dirty = true; timeline.contentChanged(); sampler.invalidate()
-                return
             }
             if (!moved && !targetsMoved) return
             sampler.invalidate()

@@ -893,6 +893,9 @@ internal class LiveBackdropSampler(
     /** 批次回到主线程：把后台结果写进纹理。过期的批次/缓冲一律丢弃。 */
     private fun onBatchDone(token: Int, jobs: List<LensJob>, ok: Boolean) {
         inFlight = false
+        // 批次结束就放掉拆分缓冲：LensJob 强持位图与像素数组，留着会钉住一整批内存。
+        secondJobsScratch.clear()
+        firstJobsScratch.clear()
         jobs.forEach { counters?.softwareCompleted(it.processingNanos, token != batchToken || !isActive || !canPublish(it)) }
         val finished=System.nanoTime()
         jobs.forEach {events?.onCompleted(it.sourceEpoch,it.contentVersion,it.started,finished,
@@ -1030,6 +1033,10 @@ internal class LiveBackdropSampler(
         batchToken++
         mainHandler.removeCallbacks(trailingSample)
         trailingPosted = false
+        // 拆分缓冲里的 LensJob 强持 picture/sample/reference/pixels 等：不清掉，内存压力或挂起时
+        // 这些位图与数组会一直被钉住，pictures.clear() 与 entry.release() 都排不掉它们。
+        secondJobsScratch.clear()
+        firstJobsScratch.clear()
         val count = entries.orderSize
         for (index in 0 until count) entries.orderEntry(index).release()
         // 在飞作业各自持有它引用的录制，清池不影响它们。
