@@ -65,6 +65,9 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     /** 用户点选了一个**不同的**选项时回调（程序调用 [select] 不回调）。 */
     public var onSelect: ((index: Int) -> Unit)? = null
 
+    /** 用户点选后的选中框滑行动画落定（或无动画直接落位）时回调；被新一轮选择或脱离窗口取消时不回调。 */
+    public var onSelectSettled: ((index: Int) -> Unit)? = null
+
     /**
      * 各选项的高亮程度回调。用原始类型参数的接口而不是 `(Int, Float) -> Unit`：
      * 它在滑动的每一帧、每个选项上都会调用，函数类型会逐次装箱 Float，违反逐帧零分配（ENGINEERING_RULES §5）。
@@ -84,7 +87,35 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     private fun reportGeometry(){
         if(!hasRendered||selectedIndex<0||geometryListener==null)return
         if(!readTarget(selectedIndex,scratch))return
-        geometryListener?.onGeometry(rendered[0],rendered[1],rendered[2],rendered[3],scratch[0],scratch[1],scratch[2],scratch[3],animator?.isRunning==true)
+        val hasTransform = applyViewTransform(indicator, rendered, transformedIndicator)
+        val row = if (animator?.isRunning == true) null else options.getChildAt(selectedIndex)
+        applyViewTransform(row, scratch, transformedTarget)
+        geometryListener?.onGeometry(
+            transformedIndicator[0], transformedIndicator[1], transformedIndicator[2], transformedIndicator[3],
+            transformedTarget[0], transformedTarget[1], transformedTarget[2], transformedTarget[3],
+            animator?.isRunning == true || hasTransform
+        )
+    }
+
+    private fun applyViewTransform(view: View?, source: FloatArray, out: FloatArray): Boolean {
+        val tx = view?.translationX ?: 0f
+        val ty = view?.translationY ?: 0f
+        val sx = view?.scaleX ?: 1f
+        val sy = view?.scaleY ?: 1f
+        if (tx == 0f && ty == 0f && sx == 1f && sy == 1f) {
+            out[0] = source[0]
+            out[1] = source[1]
+            out[2] = source[2]
+            out[3] = source[3]
+            return false
+        }
+        val px = view!!.pivotX
+        val py = view.pivotY
+        out[0] = source[0] + tx + px * (1f - sx)
+        out[1] = source[1] + ty + py * (1f - sy)
+        out[2] = out[0] + (source[2] - source[0]) * sx
+        out[3] = out[1] + (source[3] - source[1]) * sy
+        return true
     }
 
     /**
@@ -105,15 +136,21 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     private val rendered = FloatArray(4)
     private val velocity = FloatArray(4)
     private val scratch = FloatArray(4)
+    private val transformedIndicator = FloatArray(4)
+    private val transformedTarget = FloatArray(4)
     private var hasRendered = false
     private var animator: ValueAnimator? = null
     private var fraction = 1f
     /** 各选项上次回调的高亮值；只在增删选项时重建。NaN 表示尚未回调。 */
     private var weights = FloatArray(0)
     private var observedTree: ViewTreeObserver? = null
+    private var pendingSettledIndex = -1
 
     private val followSelectedRow = ViewTreeObserver.OnPreDrawListener {
-        if (syncWithSelectedRowTransform()) refreshIndicatorPosition()
+        if (syncWithSelectedRowTransform()) {
+            refreshIndicatorPosition()
+            reportGeometry()
+        }
         true
     }
 
@@ -133,9 +170,11 @@ public class LumenSlidingSelection @JvmOverloads constructor(
         val index = options.childCount
         option.isClickable = true
         option.setOnClickListener {
-            if (index != selectedIndex) {
+            if (isEnabled && index != selectedIndex) {
+                pendingSettledIndex = index
                 select(index, animate = true)
                 onSelect?.invoke(index)
+                if (animator == null) deliverSettled(index)
             }
         }
         options.addView(option, params)
@@ -151,6 +190,7 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     public fun select(index: Int, animate: Boolean = true) {
         if (options.childCount == 0) return
         val next = index.coerceIn(0, options.childCount - 1)
+        if (pendingSettledIndex != next) pendingSettledIndex = -1
         selectedIndex = next
         for (i in 0 until options.childCount) options.getChildAt(i).isSelected = i == next
         val canAnimate = animate && hasRendered && isLaidOut && isAttachedToWindow &&
@@ -172,13 +212,26 @@ public class LumenSlidingSelection @JvmOverloads constructor(
             interpolator = LinearInterpolator()
             addUpdateListener { renderFrame(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
                     if (animator === animation) animator = null
                     reportGeometry()
+                    if (!cancelled && isAttachedToWindow) deliverSettled(next)
                 }
             })
             start()
         }
+    }
+
+    private fun deliverSettled(index: Int) {
+        if (pendingSettledIndex != index) return
+        pendingSettledIndex = -1
+        onSelectSettled?.invoke(index)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -199,6 +252,7 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        pendingSettledIndex = -1
         stopAnimation()
         stopObservingTree()
         super.onDetachedFromWindow()

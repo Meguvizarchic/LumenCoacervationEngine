@@ -19,6 +19,7 @@ public class LumenSensorLightController @JvmOverloads constructor(
     private val policy=GravityLightPolicy().apply {reset(options)}
     private var observer:ViewTreeObserver?=null
     private var started=false;private var closed=false;private var registered=false;private var failed=false
+    private var publishedTilted=false
     private var state=if(options.enabled)LumenSensorLightState.STOPPED else LumenSensorLightState.DISABLED
     private var events=0L;private var updates=0L;private var rejected=0L;private var registrations=0L
     private val raw=LumenGravityListener {x,y,z,now->
@@ -31,13 +32,26 @@ public class LumenSensorLightController @JvmOverloads constructor(
         val rotation=options.fixedRotation?:viewNow.display?.rotation?:0
         if(policy.update(x,y,z,rotation,now,options)){
             updates++
-            try{listener.onLight(policy.x,policy.y,policy.z)}catch(_:Exception){failed=true;unregister();state=LumenSensorLightState.CALLBACK_FAILED}
+            publishedTilted=true
+            try{listener.onLight(policy.x,policy.y,policy.z)}catch(_:Exception){failed=true;unregister();state=LumenSensorLightState.CALLBACK_FAILED;syncObserver()}
         }else rejected++
     }
-    init {checkMain();view.addOnAttachStateChangeListener(this);observe()}
-    public fun start(){if(closed)return;checkMain();started=true;failed=false;refresh()}
-    public fun stop(){if(closed)return;checkMain();started=false;unregister();state=if(options.enabled)LumenSensorLightState.STOPPED else LumenSensorLightState.DISABLED}
-    public fun update(value:LumenSensorLightOptions){if(closed)return;checkMain();if(options==value)return;unregister();options=value;failed=false;policy.reset(value);refresh()}
+    init {checkMain();view.addOnAttachStateChangeListener(this);syncObserver()}
+    public fun start(){if(closed)return;checkMain();started=true;failed=false;refresh();syncObserver()}
+    public fun stop(){
+        if(closed)return
+        checkMain()
+        started=false
+        unregister()
+        syncObserver()
+        policy.reset(options)
+        state=if(options.enabled)LumenSensorLightState.STOPPED else LumenSensorLightState.DISABLED
+        if(publishedTilted){
+            publishedTilted=false
+            try{listener.onLight(policy.x,policy.y,policy.z)}catch(_:Exception){failed=true;state=LumenSensorLightState.CALLBACK_FAILED;syncObserver()}
+        }
+    }
+    public fun update(value:LumenSensorLightOptions){if(closed)return;checkMain();if(options==value)return;unregister();options=value;failed=false;publishedTilted=false;policy.reset(value);refresh();syncObserver()}
     public fun diagnostics():LumenSensorLightDiagnostics {if(!closed)checkMain();return LumenSensorLightDiagnostics(state,input.sensorType,events,updates,rejected,registrations)}
     private fun refresh(){
         if(closed)return
@@ -56,17 +70,24 @@ public class LumenSensorLightController @JvmOverloads constructor(
         policy.reset(options)
         registered=try{input.start(options.sampleRateHz,options.allowAccelerometerFallback,raw)}catch(_:Exception){false}
         if(registered){registrations++;state=LumenSensorLightState.ACTIVE}
-        else{failed=true;state=if(input.sensorType==null)LumenSensorLightState.NO_SENSOR else LumenSensorLightState.REGISTER_FAILED}
+        else{failed=true;state=if(input.sensorType==null)LumenSensorLightState.NO_SENSOR else LumenSensorLightState.REGISTER_FAILED;syncObserver()}
     }
-    private fun unregister(){val wasRegistered=registered;registered=false;if(wasRegistered)try{input.stop()}catch(_:Exception){failed=true;state=LumenSensorLightState.REGISTER_FAILED}}
+    private fun unregister(){val wasRegistered=registered;registered=false;if(wasRegistered)try{input.stop()}catch(_:Exception){failed=true;state=LumenSensorLightState.REGISTER_FAILED;syncObserver()}}
+    private fun shouldObserve():Boolean=!closed&&started&&options.enabled&&!failed&&host.get()?.isAttachedToWindow==true
+    private fun syncObserver(){if(shouldObserve())observe()else unobserve()}
     private fun observe(){
+        if(!shouldObserve()){unobserve();return}
         val current=host.get()?.viewTreeObserver?:return
-        if(observer===current)return
-        unobserve();observer=current;current.addOnPreDrawListener(this);current.addOnWindowFocusChangeListener(this)
+        if(observer===current&&current.isAlive)return
+        unobserve()
+        if(!current.isAlive)return
+        current.removeOnPreDrawListener(this)
+        current.removeOnWindowFocusChangeListener(this)
+        observer=current;current.addOnPreDrawListener(this);current.addOnWindowFocusChangeListener(this)
     }
     private fun unobserve(){observer?.takeIf {it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)};observer=null}
-    override fun onPreDraw():Boolean {refresh();return true}
-    override fun onWindowFocusChanged(hasFocus:Boolean){refresh()}
+    override fun onPreDraw():Boolean {if(closed){unobserve();return true};refresh();return true}
+    override fun onWindowFocusChanged(hasFocus:Boolean){if(closed){unobserve();return};refresh()}
     override fun onViewAttachedToWindow(v:View){observe();refresh()}
     override fun onViewDetachedFromWindow(v:View){unregister();unobserve();state=LumenSensorLightState.HIDDEN}
     override fun close(){if(closed)return;checkMain();unregister();closed=true;state=LumenSensorLightState.CLOSED;unobserve();host.get()?.removeOnAttachStateChangeListener(this)}

@@ -21,8 +21,8 @@ internal class GravityLightPolicy {
         if(!gx.isFinite()||!gy.isFinite()||!gz.isFinite()||rotation !in 0..3||now<0L||last!=Long.MIN_VALUE&&now<=last)return false
         val length=sqrt(gx*gx+gy*gy+gz*gz);if(!length.isFinite()||length<.1f)return false
         val dx=gx/length;val dy=gy/length
-        val sx=when(rotation){0->dx;1->dy;2->-dx;else->-dy}
-        val sy=when(rotation){0->-dy;1->dx;2->dy;else->-dx}
+        val sx=when(rotation){0->dx;1->-dy;2->-dx;else->dy}
+        val sy=when(rotation){0->-dy;1->-dx;2->dy;else->dx}
         val dt=if(last==Long.MIN_VALUE)0f else ((now-last)/1_000_000_000f).coerceIn(0f,.25f);last=now
         val limit=sin(options.maximumTiltDegrees*PI/180.0).toFloat()
         val flat=dx*dx+dy*dy<options.flatThreshold*options.flatThreshold

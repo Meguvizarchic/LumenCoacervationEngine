@@ -24,13 +24,18 @@ public class CoverableRippleDrawable(
     mask: Drawable?
 ) : RippleDrawable(ColorStateList.valueOf(baseColor), content, mask) {
 
+    private var appliedAlpha = Color.alpha(baseColor)
+
     var coverOpacity = 0f
         set(value) {
             val clamped = if (value.isNaN()) 0f else value.coerceIn(0f, 1f)
             if (clamped == field) return
             field = clamped
-            val alpha = (Color.alpha(baseColor) * (1f - clamped)).roundToInt()
-            setColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(baseColor, alpha)))
+            val alpha = (Color.alpha(baseColor) * (1f - clamped)).roundToInt().coerceIn(0, 255)
+            if (alpha != appliedAlpha) {
+                appliedAlpha = alpha
+                setColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(baseColor, alpha)))
+            }
             // API 31+ 的涟漪动画在 RenderThread 上跑，已经开始的那一次不再读新颜色；
             // 表面盖过一半后直接清掉热点（setVisible(false) 走 clearHotspots），
             // 此时按钮已在玻璃下，清掉不会被读成跳变。完全放开后再恢复可见。

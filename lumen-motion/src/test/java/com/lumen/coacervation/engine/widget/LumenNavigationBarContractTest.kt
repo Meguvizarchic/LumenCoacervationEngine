@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.widget
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,8 +27,10 @@ class LumenNavigationBarContractTest {
         val move = bar.after("MotionEvent.ACTION_MOVE -> {").before("val factor = NavigationBarMotion.displacementScale")
         assertTrue(move.contains("requestAncestorsDisallowIntercept(true)"))
         // 补请求必须发生在 touchActive 判据之后：指针不匹配时走 cancelTouch，不能再把保护续上。
-        assertTrue(move.indexOf("if (!touchActive || event.getPointerId(0) != pointerId)") <
-            move.indexOf("requestAncestorsDisallowIntercept(true)"))
+        move.assertOrdered(
+            "if (!touchActive || event.getPointerId(0) != pointerId)",
+            "requestAncestorsDisallowIntercept(true)"
+        )
         // 多指/指针已作废的分支必须原样早退，不能吞掉页面滚动。
         val ignored = bar.after("if (ignorePointers && event.actionMasked != MotionEvent.ACTION_DOWN) {")
             .before("when (event.actionMasked) {")
@@ -35,9 +38,7 @@ class LumenNavigationBarContractTest {
         // 宿主回调（onUserInteraction / onVisualMovement）就发生在同一个 MOVE 里，
         // 而下一个事件的拦截判定在本方法返回之后：收尾前必须再立一次。
         val tail = bar.after("glowY = downLocalY + dy").before("MotionEvent.ACTION_UP -> {")
-        assertTrue(tail.contains("applyVisuals()"))
-        assertTrue(tail.contains("requestAncestorsDisallowIntercept(true)"))
-        assertTrue(tail.indexOf("applyVisuals()") < tail.indexOf("requestAncestorsDisallowIntercept(true)"))
+        tail.assertOrdered("applyVisuals()", "requestAncestorsDisallowIntercept(true)")
         // 收尾照常逐层放行，页面才能在手指离开底栏后重新接管。
         val up = bar.after("MotionEvent.ACTION_UP -> {").before("animatePress(0f)")
         assertTrue(up.contains("requestAncestorsDisallowIntercept(false)"))
@@ -46,5 +47,20 @@ class LumenNavigationBarContractTest {
         }
         // dispose 走 resetInteraction，脱离窗口同样收尾；两处都不许只放行直接父节点。
         assertFalse(bar.contains("parent?.requestDisallowInterceptTouchEvent"))
+    }
+
+    @Test fun glowSkipsIdleFramesDisableCancelsTouchAndColorsUpdateInPlace() {
+        assertTrue(bar.contains("TouchGlowOverlayView("))
+        assertTrue(bar.contains("glow.updateGesture("))
+        val overlay = MotionSource.file("TouchGlowOverlayView")
+        val update = MotionSource.functions(overlay, "updateGesture").single()
+        update.assertOrdered("if (press <= 0f && !state.shape.visible)", "reachablePileRoomFor(")
+        val setEnabled = MotionSource.functions(bar, "setEnabled").single()
+        assertTrue(setEnabled.contains("if (!enabled) cancelTouch()"))
+        assertTrue(setEnabled.contains("items[i].isEnabled = enabled"))
+        val updateColors = MotionSource.functions(bar, "updateColors").first()
+        assertTrue(updateColors.contains("rebuildTintSteps()"))
+        assertTrue(updateColors.contains("glow.updateColors(newColors)"))
+        assertTrue(updateColors.contains("applyVisuals(notifyPositionChanged = false)"))
     }
 }

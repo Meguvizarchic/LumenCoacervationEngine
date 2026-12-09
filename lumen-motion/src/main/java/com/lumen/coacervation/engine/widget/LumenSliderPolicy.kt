@@ -95,6 +95,7 @@ internal object LumenSliderPolicy {
     const val PRISM_SCALE_STIFFNESS = 250f
     const val PRISM_SCALE_X_DAMPING = .6f
     const val PRISM_SCALE_Y_DAMPING = .7f
+    const val MIN_DURATION_SCALE = 0.01f
 
     /** 横向判定的倾角：与底栏 `NavigationBarGesture` 相同的 1.15。 */
     const val HORIZONTAL_BIAS = 1.15f
@@ -318,6 +319,13 @@ internal object LumenSliderPolicy {
     }
 
     fun highlightAlpha(press: Float): Int = (HIGHLIGHT_ALPHA * press.coerceIn(0f, 1f) * 255f + .5f).toInt()
+
+    /** 按系统动画时长倍率缩放单帧步长：倍率越小动画越快，仅对原始帧时长做上限，避免低倍率锁死速度。 */
+    fun scaledFrameDt(rawDt: Float, durationScale: Float): Float {
+        if (!rawDt.isFinite() || rawDt <= 0f) return 0f
+        if (!durationScale.isFinite() || durationScale <= 0f) return 0f
+        return rawDt / durationScale.coerceAtLeast(MIN_DURATION_SCALE)
+    }
 
     // ---- Fluent ----
 

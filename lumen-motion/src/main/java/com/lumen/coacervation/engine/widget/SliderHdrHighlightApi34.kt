@@ -9,8 +9,8 @@ import androidx.annotation.RequiresApi
 
 /**
  * 滑块 HDR 高光的 API 34 隔离类（`ENGINEERING_RULES.md` §2）：读显示器当前 HDR/SDR 余量，
- * 并用 EXTENDED_SRGB 的 long 颜色构建超过 SDR 白的径向渐变。只在按下时、增益或半径变化时调用一次，
- * 不在逐帧路径上新建 Shader（§5）。窗口未处于 `COLOR_MODE_HDR` 时平台按 SDR 钳制，结果与 SDR 回退一致。
+ * 并用 LINEAR_EXTENDED_SRGB 的 long 颜色构建超过 SDR 白的径向渐变（线性亮度比直映射，避免 sRGB gamma 过曝）。
+ * 只在按下时、增益或半径变化时调用一次，不在逐帧路径上新建 Shader（§5）。窗口未处于 `COLOR_MODE_HDR` 时平台按 SDR 钳制，结果与 SDR 回退一致。
  */
 @RequiresApi(34)
 internal object SliderHdrHighlightApi34 {
@@ -18,7 +18,7 @@ internal object SliderHdrHighlightApi34 {
         if (display != null && display.isHdrSdrRatioAvailable) display.hdrSdrRatio else 1f
 
     fun shader(radius: Float, gain: Float): Shader {
-        val space = ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB)
+        val space = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
         return RadialGradient(
             0f, 0f, radius,
             longArrayOf(

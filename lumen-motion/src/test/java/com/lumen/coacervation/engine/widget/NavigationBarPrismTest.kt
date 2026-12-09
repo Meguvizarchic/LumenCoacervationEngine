@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.widget
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import org.junit.Assert.assertEquals
@@ -144,7 +145,23 @@ class NavigationBarPrismTest {
     /** Device lesson (API 31 emulator): ValueAnimator.start() updates synchronously, so the frame source must be published first. */
     @Test fun frameSourceIsPublishedBeforeItStarts() {
         val frames = MotionSource.file("LumenNavigationBar").after("private fun startPrismFrames() {").before("private fun stopPrismFrames()")
-        assertTrue(frames.indexOf("prismFrames = frames") in 0 until frames.indexOf("frames.start()"))
+        frames.assertOrdered("prismFrames = frames", "frames.start()")
+    }
+
+    @Test fun prismSharesShaderProcessWideAndRespectsAnimatorDurationScale() {
+        val renderer = MotionSource.file("PrismSelectionRenderer")
+        assertTrue(renderer.contains("var sharedShaderApi33: Any? = null"))
+        assertTrue(renderer.contains("var boundShaderMask: Bitmap? = null"))
+        assertTrue(renderer.after("fun configure(").before("fun setColor(").contains("sharedShaderApi33 ?:"))
+        assertTrue(renderer.after("fun draw(canvas: Canvas) {").before("/** Springs at their target")
+            .contains("boundShaderMask !== bitmap || boundShaderMatrix != barToMask"))
+        assertTrue(MotionSource.functions(renderer, "release").single()
+            .contains("if (boundShaderMask === mask) boundShaderMask = null"))
+        assertTrue(MotionSource.functions(renderer, "advanceSprings").single()
+            .contains("rawDt / durationScale.coerceAtLeast(MIN_DURATION_SCALE)"))
+        val applyPrism = MotionSource.functions(MotionSource.file("LumenNavigationBar"), "applyPrism").single()
+        assertTrue(applyPrism.contains("AnimatorDurationScale.current(context)"))
+        assertTrue(applyPrism.contains("durationScale = durationScale"))
     }
 
 }

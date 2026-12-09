@@ -42,6 +42,10 @@ class LumenSliderContractTest {
             assertTrue(hdr.contains(token))
         }
         assertTrue(hdr.contains("@RequiresApi(34)"))
+        assertTrue("HDR gain is a linear luminance ratio and must pack in LINEAR_EXTENDED_SRGB",
+            hdr.contains("ColorSpace.Named.LINEAR_EXTENDED_SRGB"))
+        assertFalse("sRGB gamma EXTENDED_SRGB over-exposes linear HDR gain",
+            hdr.contains("ColorSpace.Named.EXTENDED_SRGB"))
         // Every use is behind a lint-visible SDK check.
         Regex("SliderHdrHighlightApi34\\.").findAll(slider).forEach { match ->
             val before = slider.substring(maxOf(0, match.range.first - 200), match.range.first)
@@ -66,11 +70,32 @@ class LumenSliderContractTest {
     }
 
     @Test fun gestureYieldsToScrollingParentsUntilHorizontal() {
-        // DOWN must not lock the parent: only a decided horizontal drag disallows interception.
+        // DOWN must not lock the parent: only a decided horizontal drag disallows interception along the ancestor chain.
         val down = slider.substringAfter("MotionEvent.ACTION_DOWN ->").substringBefore("MotionEvent.ACTION_MOVE ->")
         assertFalse(down.contains("requestDisallowInterceptTouchEvent(true)"))
-        assertTrue(MotionSource.functions(slider, "startDrag").single().contains("requestDisallowInterceptTouchEvent(true)"))
+        assertFalse(down.contains("requestAncestorsDisallowIntercept(true)"))
+        assertTrue(MotionSource.functions(slider, "startDrag").single().contains("requestAncestorsDisallowIntercept(true)"))
+        assertTrue(MotionSource.functions(slider, "finishDrag").single().contains("requestAncestorsDisallowIntercept(false)"))
+        assertTrue(MotionSource.functions(slider, "cancelInteraction").single().contains("requestAncestorsDisallowIntercept(false)"))
+        assertFalse(slider.contains("parent?.requestDisallowInterceptTouchEvent"))
         assertTrue(slider.contains("shouldDelayChildPressedState()"))
+    }
+
+    @Test fun frameScalingDisableParityAndCancelSettlementArePreserved() {
+        val onFrame = MotionSource.functions(slider, "onFrame").single()
+        assertTrue(onFrame.contains("AnimatorDurationScale.current(context)"))
+        assertTrue(onFrame.contains("Policy.scaledFrameDt("))
+        val cancel = MotionSource.functions(slider, "cancelInteraction").single()
+        assertTrue(cancel.contains("stretch.atRest"))
+        assertTrue(cancel.contains("retargetInner()"))
+        assertTrue(cancel.contains("scheduleFrame()"))
+        val setEnabled = MotionSource.functions(slider, "setEnabled").single()
+        assertTrue(setEnabled.contains("syncThumbEnabled()"))
+        assertTrue(setEnabled.contains("cancelInteraction()"))
+        val syncThumb = MotionSource.functions(slider, "syncThumbEnabled").single()
+        assertTrue(syncThumb.contains("kind == SliderKind.FLUENT || kind == SliderKind.MICA"))
+        val capsule = MotionSource.functions(slider, "drawCapsule").single()
+        assertTrue(capsule.contains("FluentSliderTokens.accent("))
     }
 
     @Test fun prismLensNeverSamplesTheBackgroundAndControllersAreClosed() {

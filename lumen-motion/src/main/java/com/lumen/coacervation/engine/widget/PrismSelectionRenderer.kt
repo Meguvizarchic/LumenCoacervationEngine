@@ -51,9 +51,7 @@ internal class PrismSelectionRenderer(private val density: Float) {
     private var maskDirty = true
     private val barToMask = Matrix()
     private var shaderApi33: Any? = null
-    private var shaderFailed = false
     private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private var shaderBitmap: Bitmap? = null
     private val maskMatrix = Matrix()
     private var iconCopies: Array<Drawable?> = emptyArray()
     /** Geometry the mask was built from: item, icon and label bounds plus label scroll, per item. */
@@ -90,7 +88,9 @@ internal class PrismSelectionRenderer(private val density: Float) {
     // Motion state.
     private var springX = LumenSpring(1f, 1f, 0f, options.scaleXSpring.stiffness, options.scaleXSpring.dampingRatio)
     private var springY = LumenSpring(1f, 1f, 0f, options.scaleYSpring.stiffness, options.scaleYSpring.dampingRatio)
-    private var springStart = 0L
+    private var springElapsedSeconds = 0f
+    private var springLastTime = 0L
+    private var activeDurationScale = 1f
     private var targetScale = 1f
     private var atRest = true
     var jellyX = 1f
@@ -109,14 +109,15 @@ internal class PrismSelectionRenderer(private val density: Float) {
     fun configure(value: LumenPrismSelectionOptions, selectedColor: Int, pressTarget: Float) {
         val springsChanged = value.scaleXSpring != options.scaleXSpring || value.scaleYSpring != options.scaleYSpring
         options = value
-        // Compile once, outside draw. A driver failure only switches refraction off (ENGINEERING_RULES §6).
-        if (Build.VERSION.SDK_INT >= 33 && shaderApi33 == null && !shaderFailed) {
-            shaderApi33 = try { PrismSelectionShaderApi33() } catch (error: RuntimeException) {
-                shaderFailed = true
+        // Compile once per process, outside draw. A driver failure only switches refraction off (ENGINEERING_RULES §6).
+        if (Build.VERSION.SDK_INT >= 33 && shaderApi33 == null && !sharedShaderFailed) {
+            shaderApi33 = sharedShaderApi33 ?: try {
+                PrismSelectionShaderApi33().also { sharedShaderApi33 = it }
+            } catch (error: RuntimeException) {
+                sharedShaderFailed = true
                 Log.w(TAG, "prism selection shader unavailable", error)
                 null
             }
-            shaderBitmap = null
             maskDirty = true
         }
         setColor(selectedColor)
@@ -199,7 +200,11 @@ internal class PrismSelectionRenderer(private val density: Float) {
         barToMask.setScale(1f / scale, 1f / scale)
         val shader = shaderApi33
         if (Build.VERSION.SDK_INT >= 33 && shader is PrismSelectionShaderApi33) {
-            if (shaderBitmap !== bitmap) { shader.setMask(bitmap, barToMask); shaderBitmap = bitmap }
+            if (boundShaderMask !== bitmap || boundShaderMatrix != barToMask) {
+                shader.setMask(bitmap, barToMask)
+                boundShaderMask = bitmap
+                boundShaderMatrix.set(barToMask)
+            }
             shader.install(copyPaint)
         }
     }
@@ -278,17 +283,27 @@ internal class PrismSelectionRenderer(private val density: Float) {
     private fun retarget(scale: Float, force: Boolean) {
         if (!force && scale == targetScale) return
         val now = now()
-        advanceSprings(now)
+        advanceSprings(now, activeDurationScale)
         targetScale = scale
         springX = LumenSpring(jellyX, scale, jellyVelocityX, options.scaleXSpring.stiffness, options.scaleXSpring.dampingRatio)
         springY = LumenSpring(jellyY, scale, jellyVelocityY, options.scaleYSpring.stiffness, options.scaleYSpring.dampingRatio)
-        springStart = now
+        springElapsedSeconds = 0f
+        springLastTime = now
         atRest = false
     }
 
-    private fun advanceSprings(now: Long) {
+    private fun advanceSprings(now: Long, durationScale: Float) {
         if (atRest) return
-        val seconds = (now - springStart).coerceAtLeast(0L) / 1000f
+        if (!durationScale.isFinite() || durationScale <= 0f) {
+            snapToTarget()
+            return
+        }
+        if (springLastTime != 0L && now > springLastTime) {
+            val rawDt = ((now - springLastTime) / 1000f).coerceAtMost(MAX_FRAME_DT)
+            springElapsedSeconds += rawDt / durationScale.coerceAtLeast(MIN_DURATION_SCALE)
+        }
+        springLastTime = now
+        val seconds = springElapsedSeconds
         jellyX = springX.value(seconds)
         jellyY = springY.value(seconds)
         jellyVelocityX = springX.velocity(seconds)
@@ -301,17 +316,21 @@ internal class PrismSelectionRenderer(private val density: Float) {
      * [trackVelocity] (the user owns the indicator: scrub or rebound); [still] snaps everything (animations off).
      */
     fun layoutPill(left: Float, top: Float, width: Float, height: Float, logicalPosition: Float, press: Float,
-        count: Int, trackVelocity: Boolean, still: Boolean) {
+        count: Int, trackVelocity: Boolean, still: Boolean, durationScale: Float = 1f) {
+        val effectiveScale = if (durationScale.isFinite()) durationScale else 1f
+        activeDurationScale = effectiveScale
+        val snap = still || effectiveScale <= 0f
         val now = now()
-        if (still) snapToTarget() else advanceSprings(now)
-        if (still) {
+        if (snap) snapToTarget() else advanceSprings(now, effectiveScale)
+        if (snap) {
             velocity = 0f; lastPosition = logicalPosition; lastTime = now
         } else if (lastPosition.isNaN() || lastTime == 0L) {
             lastPosition = logicalPosition; lastTime = now
         } else if (now > lastTime) {
-            val dt = (now - lastTime) / 1000f
+            val dt = ((now - lastTime) / 1000f).coerceAtMost(MAX_FRAME_DT)
+            val scaledDt = dt / effectiveScale.coerceAtLeast(MIN_DURATION_SCALE)
             val target = if (trackVelocity) NavigationBarPrismPolicy.rangeVelocity((logicalPosition - lastPosition) / dt, count) else 0f
-            velocity = NavigationBarPrismPolicy.smooth(velocity, target, dt)
+            velocity = NavigationBarPrismPolicy.smooth(velocity, target, scaledDt)
             if (abs(velocity) < NavigationBarPrismPolicy.SETTLED_VELOCITY * 0.1f) velocity = 0f
             lastPosition = logicalPosition; lastTime = now
         }
@@ -360,6 +379,12 @@ internal class PrismSelectionRenderer(private val density: Float) {
         val magnification = NavigationBarPrismPolicy.lerp(1f, options.contentMagnification, p)
         val shader = shaderApi33
         if (Build.VERSION.SDK_INT >= 33 && shader is PrismSelectionShaderApi33) {
+            val bitmap = mask ?: return
+            if (boundShaderMask !== bitmap || boundShaderMatrix != barToMask) {
+                shader.setMask(bitmap, barToMask)
+                boundShaderMask = bitmap
+                boundShaderMatrix.set(barToMask)
+            }
             shader.configure(pill.centerX(), pill.centerY(), pill.width() / 2f, pill.height() / 2f, radius,
                 options.lensHeightDp * density * p, options.lensAmountDp * density * p, options.dispersion, magnification, color)
             canvas.drawRoundRect(pill, radius, radius, copyPaint)
@@ -395,22 +420,24 @@ internal class PrismSelectionRenderer(private val density: Float) {
     /** Springs at their target, no wobble; allocation-free. */
     fun snapToTarget() {
         jellyX = targetScale; jellyY = targetScale; jellyVelocityX = 0f; jellyVelocityY = 0f
+        springElapsedSeconds = 0f; springLastTime = 0L
         atRest = true
     }
 
     fun resetMotion() {
         targetScale = 1f
         jellyX = 1f; jellyY = 1f; jellyVelocityX = 0f; jellyVelocityY = 0f
+        springElapsedSeconds = 0f; springLastTime = 0L
         atRest = true
         velocity = 0f; lastPosition = Float.NaN; lastTime = 0L
     }
 
     fun release() {
+        if (boundShaderMask === mask) boundShaderMask = null
         mask = null
         shadow = null
         maskDirty = true
         shaderApi33 = null
-        shaderBitmap = null
         copyPaint.shader = null
         iconCopies = emptyArray()
         signature = IntArray(0)
@@ -420,5 +447,11 @@ internal class PrismSelectionRenderer(private val density: Float) {
 
     private companion object {
         const val TAG = "LumenNavigationBar"
+        const val MAX_FRAME_DT = 0.05f
+        const val MIN_DURATION_SCALE = 0.01f
+        var sharedShaderApi33: Any? = null
+        var sharedShaderFailed = false
+        var boundShaderMask: Bitmap? = null
+        val boundShaderMatrix = Matrix()
     }
 }

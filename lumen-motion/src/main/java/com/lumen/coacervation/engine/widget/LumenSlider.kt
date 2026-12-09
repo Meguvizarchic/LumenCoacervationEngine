@@ -48,6 +48,7 @@ import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
 import com.lumen.coacervation.engine.liquid.LiquidChoiceDrawable
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.model.SurfaceRole
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.widget.LumenSliderPolicy as Policy
 
 /**
@@ -125,7 +126,7 @@ public class LumenSlider @JvmOverloads constructor(
     private var innerValue = Policy.FLUENT_INNER_NORMAL
     private var innerFrom = Policy.FLUENT_INNER_NORMAL
     private var innerTo = Policy.FLUENT_INNER_NORMAL
-    private var innerStart = 0L
+    private var innerElapsedMs = 0f
     private var innerDuration = 0L
     private var hovered = false
     private var dragging = false
@@ -229,7 +230,8 @@ public class LumenSlider @JvmOverloads constructor(
         position.reset(positionTarget)
         press.reset(0f); pressTarget = 0f
         stretch.reset(0f); prismX.reset(1f); prismY.reset(1f)
-        innerFrom = innerTargetScale(); innerTo = innerFrom; innerValue = innerFrom; innerDuration = 0L
+        innerFrom = innerTargetScale(); innerTo = innerFrom; innerValue = innerFrom; innerElapsedMs = 0f; innerDuration = 0L
+        removeFrame()
         computeThumbSize()
         installMaterials()
         applyMaterialOpacity()
@@ -352,7 +354,14 @@ public class LumenSlider @JvmOverloads constructor(
                 fluent = LumenFluentControl(thumb, palette, fluentOptions())
             else -> installThumbBackground()
         }
+        syncThumbEnabled()
         resolveColors()
+    }
+
+    private fun syncThumbEnabled() {
+        // SKIN/PLAIN/PRISM 禁用态统一由 trackLayer.alpha / thumb.alpha 乘一次 DISABLED_ALPHA，
+        // 避免 LiquidChoiceDrawable 内部再次衰减造成 0.392 × 0.38 = 0.149 双重变暗。
+        thumb.isEnabled = if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) isEnabled else true
     }
 
     private fun prismOptions(): LumenPrismOptions =
@@ -565,7 +574,7 @@ public class LumenSlider @JvmOverloads constructor(
         press.reset(pressTarget)
         prismX.reset(prismScaleTarget(Policy.PRISM_PRESSED_SCALE_X))
         prismY.reset(prismScaleTarget(Policy.PRISM_PRESSED_SCALE_Y))
-        innerValue = innerTo; innerDuration = 0L
+        innerValue = innerTo; innerElapsedMs = 0f; innerDuration = 0L
     }
 
     private fun prismScaleTarget(pressed: Float): Float =
@@ -574,8 +583,16 @@ public class LumenSlider @JvmOverloads constructor(
     private fun onFrame(now: Long) {
         frameScheduled = false
         if (disposed || !configured) return
-        val dt = if (lastFrameNanos == 0L) DEFAULT_DT else ((now - lastFrameNanos) / 1e9f).coerceIn(0f, MAX_DT)
+        val durationScale = AnimatorDurationScale.current(context)
+        if (!durationScale.isFinite() || durationScale <= 0f) {
+            settleAll()
+            applyVisuals()
+            lastFrameNanos = 0L
+            return
+        }
+        val rawDt = if (lastFrameNanos == 0L) DEFAULT_DT else ((now - lastFrameNanos) / 1e9f).coerceIn(0f, MAX_DT)
         lastFrameNanos = now
+        val dt = Policy.scaledFrameDt(rawDt, durationScale)
         var moving = false
         if (!dragging) {
             position.advance(dt, positionTarget, Policy.POSITION_STIFFNESS, Policy.POSITION_DAMPING)
@@ -594,9 +611,10 @@ public class LumenSlider @JvmOverloads constructor(
             if (prismY.atRest(ty, PRESS_REST)) prismY.reset(ty) else moving = true
         }
         if (innerDuration > 0L) {
-            val t = ((now - innerStart) / 1e6f / innerDuration).coerceIn(0f, 1f)
+            innerElapsedMs += dt * 1000f
+            val t = (innerElapsedMs / innerDuration).coerceIn(0f, 1f)
             innerValue = innerFrom + (innerTo - innerFrom) * Policy.fastOutSlowIn(t)
-            if (t >= 1f) { innerValue = innerTo; innerDuration = 0L } else moving = true
+            if (t >= 1f) { innerValue = innerTo; innerElapsedMs = 0f; innerDuration = 0L } else moving = true
         }
         applyVisuals()
         if (moving) {
@@ -614,7 +632,7 @@ public class LumenSlider @JvmOverloads constructor(
         if (target == innerTo) return
         innerFrom = innerValue
         innerTo = target
-        innerStart = System.nanoTime()
+        innerElapsedMs = 0f
         innerDuration = Policy.fluentInnerDurationMs(isEnabled, pressedVisual, hovered)
         scheduleFrame()
     }
@@ -625,6 +643,7 @@ public class LumenSlider @JvmOverloads constructor(
         pressTarget = if (visual) 1f else 0f
         if (visual) trackLayer.prepareHighlight()
         thumb.isPressed = visual
+        if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) trackLayer.invalidate()
         retargetInner()
         scheduleFrame()
     }
@@ -773,7 +792,7 @@ public class LumenSlider @JvmOverloads constructor(
                 if (gesture.intent == SliderIntent.NONE) {
                     when (gesture.move(x - downX, event.getY(index) - downY, slop)) {
                         SliderIntent.DRAG -> startDrag(x)
-                        SliderIntent.YIELD -> { setPressVisual(false); parent?.requestDisallowInterceptTouchEvent(false) }
+                        SliderIntent.YIELD -> { setPressVisual(false); requestAncestorsDisallowIntercept(false) }
                         SliderIntent.NONE -> Unit
                     }
                 }
@@ -839,7 +858,7 @@ public class LumenSlider @JvmOverloads constructor(
 
     private fun startDrag(x: Float) {
         dragging = true
-        parent?.requestDisallowInterceptTouchEvent(true)
+        requestAncestorsDisallowIntercept(true)
         setPressVisual(true)
         // 相对拖动从越过 slop 的位置起算，不吃掉 slop 那一段，也不跳值。
         if (!absoluteDrag) {
@@ -874,7 +893,7 @@ public class LumenSlider @JvmOverloads constructor(
 
     private fun finishDrag(time: Long) {
         dragging = false
-        parent?.requestDisallowInterceptTouchEvent(false)
+        requestAncestorsDisallowIntercept(false)
         if (time - lastMoveTime > RELEASE_STALE_MS) velocity = 0f
         position.velocity = velocity
         positionTarget = Policy.fraction(value, range.from, range.to)
@@ -888,19 +907,33 @@ public class LumenSlider @JvmOverloads constructor(
     private fun cancelInteraction() {
         if (gesture.active) gesture.cancel()
         val wasDragging = dragging
+        val wasPressed = pressedVisual
         dragging = false
         pointerId = MotionEvent.INVALID_POINTER_ID
-        if (pressedVisual) {
+        if (wasPressed) {
             pressedVisual = false
             pressTarget = 0f
             thumb.isPressed = false
+            if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) trackLayer.invalidate()
         }
         if (wasDragging) {
-            parent?.requestDisallowInterceptTouchEvent(false)
+            requestAncestorsDisallowIntercept(false)
             positionTarget = Policy.fraction(value, range.from, range.to)
             slideListener?.onSlideFinished(this, value)
         }
         velocity = 0f
+        val needsSettle = wasDragging || wasPressed ||
+            !stretch.atRest(0f, STRETCH_REST_PX) ||
+            !press.atRest(pressTarget, PRESS_REST) ||
+            !position.atRest(positionTarget, POSITION_REST) ||
+            (kind == SliderKind.PRISM && (
+                !prismX.atRest(prismScaleTarget(Policy.PRISM_PRESSED_SCALE_X), PRESS_REST) ||
+                    !prismY.atRest(prismScaleTarget(Policy.PRISM_PRESSED_SCALE_Y), PRESS_REST)
+                ))
+        if (configured && !disposed) {
+            retargetInner()
+            if (needsSettle) scheduleFrame()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -914,9 +947,11 @@ public class LumenSlider @JvmOverloads constructor(
     override fun setEnabled(enabled: Boolean) {
         if (enabled == isEnabled) return
         super.setEnabled(enabled)
-        // 滑钮的材质（Fluent 单色描边、开关滑钮的禁用配色）按自己的 enabled 状态取令牌。
-        thumb.isEnabled = enabled
-        if (!enabled) cancelInteraction()
+        syncThumbEnabled()
+        if (!enabled) {
+            hovered = false
+            cancelInteraction()
+        }
         if (configured) {
             if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) {
                 (groove.background as? GradientDrawable)?.setColor(fluentTrackColor())
@@ -928,12 +963,16 @@ public class LumenSlider @JvmOverloads constructor(
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        val next = when (event.actionMasked) {
+        val next = if (!isEnabled) false else when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> true
             MotionEvent.ACTION_HOVER_EXIT -> false
             else -> hovered
         }
-        if (next != hovered) { hovered = next; retargetInner() }
+        if (next != hovered) {
+            hovered = next
+            if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) trackLayer.invalidate()
+            retargetInner()
+        }
         return super.onHoverEvent(event)
     }
 
@@ -1140,6 +1179,10 @@ public class LumenSlider @JvmOverloads constructor(
                     drawRect(grooveRect, groovePaint)
                 }
                 fillRect.set(if (isRtl) left else left - h, grooveRect.top, if (isRtl) right + h else right, grooveRect.bottom)
+                if (kind == SliderKind.FLUENT || kind == SliderKind.MICA) {
+                    fillPaint.shader = null
+                    fillPaint.color = FluentSliderTokens.accent(palette.primary, dark, this@LumenSlider.isEnabled, pressedVisual, hovered)
+                }
                 canvas.drawRoundRect(fillRect, r, r, fillPaint)
                 // 填充末端一个半高内不画刻度：那里是把手（或镜片）的位置。
                 drawTicks(canvas, left, right, dp(Policy.CAPSULE_TICK_DP) / 2f, includeEnds = false,

@@ -4,13 +4,8 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Outline
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
@@ -18,17 +13,14 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
-import com.lumen.coacervation.engine.touch.GlowConfig
 import com.lumen.coacervation.engine.host.LumenMaterialOpacity
 import com.lumen.coacervation.engine.host.LumenMaterialOpacityTarget
-import com.lumen.coacervation.engine.touch.GlowFrame
-import com.lumen.coacervation.engine.touch.GlowState
-import com.lumen.coacervation.engine.touch.TouchGlowRenderer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -41,6 +33,8 @@ private const val LANDING_KICK_DP_PER_SECOND = 275f
 private const val LANDING_TRAVEL_DP = 5f
 private const val LANDING_SQUASH_X = .07f
 private const val LANDING_SQUASH_Y = .05f
+private const val MIN_TOUCH_HEIGHT_DP = 48f
+private const val DISABLED_ALPHA = .38f
 
 /**
  * 分段档位选择器（来源工程里是日志详细度档位条）:与底部导航栏([LumenNavigationBar])共用同一套
@@ -93,11 +87,18 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
     private var landing = 0f
     private var landingVelocity = 0f
     private val thumb = View(context)
-    private val glow = GlowView(context)
     private val pills = ArrayList<TextView>(NavigationBarMotion.MAX_SEGMENTS)
+    private val glow = TouchGlowOverlayView(
+        context = context,
+        radiusPx = dp(48f),
+        maximumTravelPx = maximumTravel,
+        baseAlpha = SCRUB_GLOW_BASE_ALPHA,
+        focusTargets = pills,
+        focusInsetPx = dp(2f),
+        focusCornerPx = dp(10f),
+        clipBackgroundProvider = { background }
+    )
     private var renderedTint = IntArray(0)
-    private val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    private val plainTypeface = Typeface.DEFAULT
     private var renderedNearest = -1
     private val gesture = NavigationBarGesture()
     private var selected = 0
@@ -171,6 +172,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         }
         count = labels.size
         renderedTint = IntArray(count) { -1 }
+        renderedNearest = -1
         this.colors = colors
         this.onSelect = onSelect
         endScrubIfActive()
@@ -182,6 +184,8 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         if (materialOpacity < 1f) LumenMaterialOpacity.set(trackBackground, materialOpacity)
         thumb.background = thumbBackground
         thumb.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        val itemAlpha = if (isEnabled) 1f else DISABLED_ALPHA
+        thumb.alpha = itemAlpha
         removeAllViews()
         addView(thumb)
         addView(glow)
@@ -197,7 +201,9 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 text = labels[index]
                 isClickable = true
                 isFocusable = true
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                isEnabled = this@LumenSegmentScrubBar.isEnabled
+                alpha = itemAlpha
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
                 setOnFocusChangeListener { _, _ -> glow.invalidate() }
                 setOnClickListener {
                     if (this@LumenSegmentScrubBar.isEnabled && index != selected) submit(index)
@@ -227,6 +233,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         scrubVelocity = 0f
         landing = 0f
         landingVelocity = 0f
+        syncSelectionAccessibility(announce = false)
         applyVisuals()
     }
 
@@ -238,7 +245,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         val previous = selected
         selected = next
         pagerPosition = selected.toFloat()
-        for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
+        syncSelectionAccessibility(announce = false)
         // 触摸进行中（轻点或拖动松手）只同步语义：滑块由本控件的松手路径从当前位置连续滑过去，
         // 这里不能再把位置直接改到目标，否则松手时已经没有位移可走，滑块看起来是瞬移。
         if (touchActive) return
@@ -255,8 +262,31 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         onSelect?.invoke(index)
         selected = index
         pagerPosition = selected.toFloat()
-        for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
+        syncSelectionAccessibility(announce = selected != previous)
         if (!touchActive) reboundTo(pagerPosition, previous)
+    }
+
+    private fun syncSelectionAccessibility(announce: Boolean) {
+        for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
+        val current = pills.getOrNull(selected)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            stateDescription = current?.text
+        }
+        if (announce && isAttachedToWindow) {
+            current?.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+        }
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        if (enabled == isEnabled) return
+        super.setEnabled(enabled)
+        val itemAlpha = if (enabled) 1f else DISABLED_ALPHA
+        thumb.alpha = itemAlpha
+        for (i in 0 until pills.size) {
+            pills[i].isEnabled = enabled
+            pills[i].alpha = itemAlpha
+        }
+        if (!enabled) cancelTouch()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -275,7 +305,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
             )
             naturalHeight = maxOf(naturalHeight, pills[i].measuredHeight)
         }
-        val measuredH = resolveSize(naturalHeight, heightMeasureSpec)
+        val measuredH = resolveSize(maxOf(naturalHeight, dp(MIN_TOUCH_HEIGHT_DP).roundToInt()), heightMeasureSpec)
         setMeasuredDimension(measuredW, measuredH)
         for (i in 0 until count) {
             val pillWidth = ((i + 1) * available / count).roundToInt() - (i * available / count).roundToInt()
@@ -309,6 +339,11 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w != oldw || h != oldh) resetInteraction()
+    }
+
+    override fun onRtlPropertiesChanged(layoutDirection: Int) {
+        super.onRtlPropertiesChanged(layoutDirection)
+        if (count > 0 && width > 0) applyVisuals()
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean = count > 0
@@ -413,7 +448,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 if (target != null) {
                     selected = target
                     pagerPosition = selected.toFloat()
-                    for (i in 0 until count) pills.getOrNull(i)?.isSelected = i == selected
+                    syncSelectionAccessibility(announce = target != gestureSelected)
                 }
                 // 轻点当前档位不重复提交,仅保留按压回弹反馈。
                 touchActive = false
@@ -574,7 +609,12 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
         if (nearest != renderedNearest) {
             renderedNearest = nearest
             for (i in 0 until count) {
-                pills.getOrNull(i)?.typeface = if (i == nearest) boldTypeface else plainTypeface
+                val pill = pills.getOrNull(i) ?: continue
+                val bold = i == nearest
+                if (pill.paint.isFakeBoldText != bold) {
+                    pill.paint.isFakeBoldText = bold
+                    pill.invalidate()
+                }
             }
         }
         glow.updateGesture(
@@ -627,141 +667,6 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 return true
             }
             return super.onKeyUp(keyCode, event)
-        }
-    }
-
-    /**
-     * 触点径向高光。与底栏 `LumenNavigationBar.GlowView` **同一个实现**（共用
-     * [AdaptiveGlowPolicy] 几何与 [TouchGlowRenderer] 绘制），不再是复制品。
-     * 颜色在 configure 时才可知，因此 renderer 延后到 [updateColors] 创建。
-     */
-    private inner class GlowView(context: Context) : View(context) {
-        private val radius = dp(48f)
-        private val config = GlowConfig.create(
-            density = density,
-            maxTravelPx = maximumTravel,
-            travelEpsPx = dp(GlowConfig.TRAVEL_EPS_DP),
-            velocityRefPxPerSec = dp(GlowConfig.VELOCITY_REF_DP_PER_SEC),
-            edgeBandPx = dp(GlowConfig.EDGE_BAND_DP)
-        )
-        private val frame = GlowFrame()
-        private val state = GlowState()
-        private var renderer: TouchGlowRenderer? = null
-        private var lastUpdateNanos = 0L
-        private var lastOffsetX = 0f
-        private var lastOffsetY = 0f
-        private val screenLoc = IntArray(2)
-        private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val outline = Outline()
-        private val outlineRect = Rect()
-        private val clip = Path()
-        private var clipWidth = 0
-        private var clipHeight = 0
-        private var clipCorner = Float.NaN
-
-        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
-
-        /** 轨道背景声明的圆角；未声明（空 outline / RADIUS_UNDEFINED）时按胶囊（h/2）。 */
-        private fun trackCorner(): Float {
-            val track = this@LumenSegmentScrubBar.background
-            if (track != null) {
-                outline.setEmpty()
-                track.getOutline(outline)
-                if (outline.getRect(outlineRect) && outline.radius.isFinite() && outline.radius >= 0f) {
-                    return outline.radius.coerceAtMost(minOf(width, height) * .5f)
-                }
-            }
-            return height * .5f
-        }
-
-        private fun clipPath(corner: Float): Path {
-            if (clipWidth != width || clipHeight != height || clipCorner != corner) {
-                clipWidth = width; clipHeight = height; clipCorner = corner
-                clip.rewind()
-                clip.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), corner, corner, Path.Direction.CW)
-            }
-            return clip
-        }
-
-        /** configure 时刷新配色；shader 依赖的 highlight 色在构造期尚不可知。仅配置期调用。 */
-        fun updateColors(colors: NavigationBarColors) {
-            renderer = TouchGlowRenderer(colors.highlight, radius)
-            focusPaint.apply {
-                style = Paint.Style.STROKE
-                strokeWidth = dp(1.5f)
-                color = ColorUtils.setAlphaComponent(colors.selectedText, 160)
-            }
-        }
-
-        /** 每个 press/rebound 动画帧与每个 MOVE 调用一次；速度取渲染位移的差分估计。 */
-        fun updateGesture(
-            press: Float,
-            offsetX: Float,
-            offsetY: Float,
-            centerX: Float,
-            centerY: Float,
-            barWidth: Int,
-            barHeight: Int,
-            viewShiftX: Float = 0f,
-            viewShiftY: Float = 0f
-        ) {
-            val now = System.nanoTime()
-            val dt = if (lastUpdateNanos == 0L) GlowState.DEFAULT_DT_SECONDS
-            else ((now - lastUpdateNanos).coerceAtLeast(0L)) / 1_000_000_000f
-            lastUpdateNanos = now
-            val elapsed = dt.coerceAtLeast(GlowState.MIN_DT_SECONDS)
-            frame.press = press
-            frame.offsetX = offsetX
-            frame.offsetY = offsetY
-            frame.velocityX = (offsetX - lastOffsetX) / elapsed
-            frame.velocityY = (offsetY - lastOffsetY) / elapsed
-            lastOffsetX = offsetX
-            lastOffsetY = offsetY
-            // 触点换算到当前系：glowX/Y 是按下时刻坐标系，bar 自身已平移 viewShift——
-            // 与 TouchHighlight 同一修正，避免视图平移被重复计入越界量与 room。
-            val touchX = centerX - viewShiftX
-            val touchY = centerY - viewShiftY
-            frame.centerX = touchX
-            frame.centerY = touchY
-            frame.boundsWidth = barWidth.toFloat()
-            frame.boundsHeight = barHeight.toFloat()
-            frame.cornerRadius = trackCorner()
-            // 可触达空间：scrub 条贴近屏幕边缘时触点走不满 pileRefPx——
-            // 剩余空间交给策略层压缩满额行程，贴屏方向也能堆出完整"集中"。
-            // 取数口径（实时整数屏位 + 视图自身矩形）与另两处光晕共用 [reachablePileRoomFor]。
-            frame.pileRoomPx = reachablePileRoomFor(
-                screenLoc, touchX, touchY, barWidth.toFloat(), barHeight.toFloat()
-            )
-            state.update(frame, dt, radius, SCRUB_GLOW_BASE_ALPHA, config)
-            invalidate()
-        }
-
-        /** 只在不可见边界调用（resetInteraction）。 */
-        fun resetGestureState() {
-            lastUpdateNanos = 0L
-            lastOffsetX = 0f
-            lastOffsetY = 0f
-            state.reset()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val glowRenderer = renderer
-            if (glowRenderer != null && state.shape.visible && width > 0 && height > 0) {
-                // 越界堆积时光晕钉在轨道边缘，轮廓外的半边由这里裁掉。
-                val save = canvas.save()
-                canvas.clipPath(clipPath(trackCorner()))
-                glowRenderer.draw(canvas, state.shape)
-                canvas.restoreToCount(save)
-            }
-            for (i in 0 until pills.size) {
-                val pill = pills[i]
-                if (pill.hasFocus()) {
-                    canvas.drawRoundRect(
-                        pill.left + dp(2f), pill.top + dp(2f),
-                        pill.right - dp(2f), pill.bottom - dp(2f), dp(10f), dp(10f), focusPaint
-                    )
-                }
-            }
         }
     }
 }

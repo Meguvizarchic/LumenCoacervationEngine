@@ -26,7 +26,10 @@ public class LumenFusedSelection(
         override val excludesSurfaces: Boolean get()=true
         override fun drawContent(canvas: Canvas) {
             // The options layer is independent of both the legacy indicator and our overlay.
-            val saved=canvas.save();canvas.translate(selection.options.left.toFloat(),selection.options.top.toFloat())
+            val scrollX = selection.options.scrollX.toFloat()
+            val scrollY = selection.options.scrollY.toFloat()
+            val saved=canvas.save()
+            canvas.translate(selection.options.left.toFloat() - scrollX, selection.options.top.toFloat() - scrollY)
             try {selection.options.draw(canvas)}finally {canvas.restoreToCount(saved)}
         }
     }

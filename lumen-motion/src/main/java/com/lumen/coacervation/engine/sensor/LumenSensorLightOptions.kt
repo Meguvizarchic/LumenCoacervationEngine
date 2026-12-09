@@ -12,7 +12,7 @@ public data class LumenSensorLightOptions(
     val maximumAngularSpeedDegrees: Float = 180f,
     val changeThresholdDegrees: Float = .3f,
     val flatThreshold: Float = .025f,
-    val baseAngleDegrees: Float = 145f,
+    val baseAngleDegrees: Float = 215f,
     val baseAltitude: Float = .65f,
     val invertX: Boolean = false,
     val invertY: Boolean = false,

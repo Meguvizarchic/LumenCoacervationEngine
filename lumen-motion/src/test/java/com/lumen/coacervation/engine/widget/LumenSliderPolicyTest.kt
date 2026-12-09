@@ -219,6 +219,17 @@ class LumenSliderPolicyTest {
         assertEquals(102, p.scaleAlpha(0xCC000000.toInt(), .5f) ushr 24)
     }
 
+    @Test fun scaledFrameDtRespectsAnimatorDurationScaleAndGuardsFloor() {
+        assertEquals(.016f, p.scaledFrameDt(.016f, 1f), 1e-6f)
+        assertEquals(.008f, p.scaledFrameDt(.016f, 2f), 1e-6f)
+        assertEquals(.032f, p.scaledFrameDt(.016f, .5f), 1e-6f)
+        assertEquals(0f, p.scaledFrameDt(.016f, 0f), 0f)
+        assertEquals(0f, p.scaledFrameDt(.016f, -1f), 0f)
+        assertEquals(0f, p.scaledFrameDt(.016f, Float.NaN), 0f)
+        assertEquals(0f, p.scaledFrameDt(0f, 1f), 0f)
+        assertEquals(.016f / LumenSliderPolicy.MIN_DURATION_SCALE, p.scaledFrameDt(.016f, 1e-5f), 1e-4f)
+    }
+
     @Test fun optionsAndRangesRejectInvalidValues() {
         assertThrows(IllegalArgumentException::class.java) { LumenSliderRange(1f, 1f) }
         assertThrows(IllegalArgumentException::class.java) { LumenSliderRange(0f, Float.NaN) }

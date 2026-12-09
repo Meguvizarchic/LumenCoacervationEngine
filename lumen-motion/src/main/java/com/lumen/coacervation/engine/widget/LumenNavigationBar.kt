@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Outline
-import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -26,12 +25,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import com.lumen.coacervation.engine.glow.GlowLegibilityPolicy
-import com.lumen.coacervation.engine.touch.GlowConfig
 import com.lumen.coacervation.engine.host.LumenMaterialOpacity
 import com.lumen.coacervation.engine.host.LumenMaterialOpacityTarget
-import com.lumen.coacervation.engine.touch.GlowFrame
-import com.lumen.coacervation.engine.touch.GlowState
-import com.lumen.coacervation.engine.touch.TouchGlowRenderer
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -41,6 +37,7 @@ private const val NAVIGATION_GLOW_BASE_ALPHA = 72
 /** 可读性补偿的标签光晕：固定半径，alpha 随补偿量线性增长到此上限。 */
 private const val LABEL_HALO_DP = 3f
 private const val LABEL_HALO_ALPHA = 0.55f
+private const val DISABLED_ALPHA = .38f
 
 public enum class NavigationBarSurface { BAR, SELECTION }
 public data class NavigationBarColors(val text: Int, val selectedText: Int, val highlight: Int)
@@ -56,12 +53,13 @@ public class LumenNavigationBar(
     context: Context,
     titles: List<CharSequence>,
     icons: IntArray,
-    private val colors: NavigationBarColors,
+    colors: NavigationBarColors,
     backgroundFactory: (NavigationBarSurface, Float) -> Drawable,
     private val onSelect: (Int) -> Unit,
     private val onUserInteraction: () -> Unit,
     private val onVisualMovement: () -> Unit
 ) : FrameLayout(context), LumenMaterialOpacityTarget {
+    private var colors: NavigationBarColors = colors
     private val count = titles.size.also {
         require(it in 1..NavigationBarMotion.MAX_ITEMS && icons.size == it) {
             "LumenNavigationBar supports 1..${NavigationBarMotion.MAX_ITEMS} items with one icon each"
@@ -88,7 +86,16 @@ public class LumenNavigationBar(
     /** Last target handed to [animatePress]; prism springs retarget to it when options change mid-press. */
     private var pressTarget = 0f
     private var appliedRestAlpha = 255
-    private val glow = GlowView(context)
+    private val glow = TouchGlowOverlayView(
+        context = context,
+        radiusPx = dp(64f),
+        maximumTravelPx = maximumTravel,
+        baseAlpha = NAVIGATION_GLOW_BASE_ALPHA,
+        focusTargets = items,
+        focusInsetPx = dp(3f),
+        focusCornerPx = dp(18f),
+        initialColors = colors
+    )
     private val gesture = NavigationBarGesture()
     private var selected = 0
     private var pagerPosition = 0f
@@ -229,6 +236,41 @@ public class LumenNavigationBar(
 
     val isPrismSelectionEnabled: Boolean get() = prism != null
 
+    /** 动态切换配色（常规/选中前景、触点高光与焦点环），保留选中态、棱镜状态与手势，不重建控件。 */
+    public fun updateColors(newColors: NavigationBarColors) {
+        if (disposed || colors == newColors) return
+        colors = newColors
+        rebuildTintSteps()
+        glow.updateColors(newColors)
+        applyVisuals(notifyPositionChanged = false)
+        invalidate()
+    }
+
+    private fun rebuildTintSteps() {
+        val amount = legibilityStep / 32f
+        val text = if (legibilityStep == 0) colors.text else GlowLegibilityPolicy.foreground(colors.text, amount)
+        val selectedText = if (legibilityStep == 0) colors.selectedText else GlowLegibilityPolicy.foreground(
+            colors.selectedText, amount, GlowLegibilityPolicy.ACCENT_FOREGROUND_PUSH
+        )
+        for (i in tintSteps.indices) {
+            tintSteps[i] = ColorStateList.valueOf(ColorUtils.blendARGB(text, selectedText, i / 32f))
+        }
+        renderedTint.fill(-1)
+        // The copy is a coverage mask: a colour change needs only the new paint colour and one re-record.
+        prism?.let { it.setColor(tintSteps[tintSteps.size - 1].defaultColor); invalidate() }
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        if (enabled == isEnabled) return
+        super.setEnabled(enabled)
+        val itemAlpha = if (enabled) 1f else DISABLED_ALPHA
+        for (i in 0 until items.size) {
+            items[i].isEnabled = enabled
+            items[i].alpha = itemAlpha
+        }
+        if (!enabled) cancelTouch()
+    }
+
     /** Continuous pager progress is authoritative except while the user owns a scrub preview. */
     fun setPageProgress(value: Float, notifyPositionChanged: Boolean = true) {
         if (disposed) return
@@ -298,6 +340,14 @@ public class LumenNavigationBar(
         super.onSizeChanged(w, h, oldw, oldh)
         if (w != oldw || h != oldh) resetInteraction()
         invalidateOutline()
+    }
+
+    override fun onRtlPropertiesChanged(layoutDirection: Int) {
+        super.onRtlPropertiesChanged(layoutDirection)
+        if (!disposed && width > 0 && height > 0) {
+            prism?.invalidateMask()
+            applyVisuals(notifyPositionChanged = false)
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -567,11 +617,13 @@ public class LumenNavigationBar(
     private fun applyPrism(renderer: PrismSelectionRenderer, lensX: Float): Boolean {
         val left = renderer.pill.left; val top = renderer.pill.top; val right = renderer.pill.right; val bottom = renderer.pill.bottom
         val progress = renderer.progress
+        val durationScale = AnimatorDurationScale.current(context)
         renderer.layoutPill(selection.left + lensX, selection.top.toFloat(), selection.width.toFloat(), selection.height.toFloat(),
             displayedPosition, press, count,
             // Only the user's own motion squashes the pill: scrubbing or the rebound after it, not pager swipes.
             trackVelocity = (touchActive && gesture.intent == NavigationBarIntent.SCRUB) || indicatorSettling,
-            still = !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled())
+            still = !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled() || durationScale <= 0f,
+            durationScale = durationScale)
         if (renderer.pill.left != left || renderer.pill.top != top || renderer.pill.right != right ||
             renderer.pill.bottom != bottom || renderer.progress != progress) invalidate()
         var moved = false
@@ -629,16 +681,7 @@ public class LumenNavigationBar(
         if (step == legibilityStep) return
         legibilityStep = step
         val amount = step / 32f
-        val text = GlowLegibilityPolicy.foreground(colors.text, amount)
-        val selectedText = GlowLegibilityPolicy.foreground(
-            colors.selectedText, amount, GlowLegibilityPolicy.ACCENT_FOREGROUND_PUSH
-        )
-        for (i in tintSteps.indices) {
-            tintSteps[i] = ColorStateList.valueOf(ColorUtils.blendARGB(text, selectedText, i / 32f))
-        }
-        renderedTint.fill(-1)
-        // The copy is a coverage mask: a colour change needs only the new paint colour and one re-record.
-        prism?.let { it.setColor(tintSteps[tintSteps.size - 1].defaultColor); invalidate() }
+        rebuildTintSteps()
         // 光晕半径固定、只调 alpha：半径逐帧变会让文字阴影的模糊核反复重建。
         val halo = ColorUtils.setAlphaComponent(haloColor, (LABEL_HALO_ALPHA * amount * 255f).roundToInt())
         for (label in labelViews) {
@@ -703,98 +746,6 @@ public class LumenNavigationBar(
         override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
             if (keyCode == KeyEvent.KEYCODE_SPACE && !event.isCanceled) return performClick()
             return super.onKeyUp(keyCode, event)
-        }
-    }
-
-    /**
-     * 触点高光：跟随手指的椭圆光晕，几何由 [AdaptiveGlowPolicy] 逐帧算出（见同名文件顶部的
-     * 连续域规则），绘制由 [TouchGlowRenderer] 完成（shader 只建一次，每帧只写 localMatrix
-     * 与 paint.alpha）。速度取渲染位移的差分估计——拖动、回弹、打断三条路径同一定义，
-     * 避免"哪个信号新鲜用哪个"的模式切换。reset 只发生在 press == 0 的不可见边界。
-     */
-    private inner class GlowView(context: Context) : View(context) {
-        private val radius = dp(64f)
-        private val renderer = TouchGlowRenderer(colors.highlight, radius)
-        private val config = GlowConfig.create(
-            density = density,
-            maxTravelPx = maximumTravel,
-            travelEpsPx = dp(GlowConfig.TRAVEL_EPS_DP),
-            velocityRefPxPerSec = dp(GlowConfig.VELOCITY_REF_DP_PER_SEC),
-            edgeBandPx = dp(GlowConfig.EDGE_BAND_DP),
-            continuousEdgePile = true
-        )
-        private val frame = GlowFrame()
-        private val state = GlowState()
-        private var lastUpdateNanos = 0L
-        private var lastOffsetX = 0f
-        private var lastOffsetY = 0f
-        private val screenLoc = IntArray(2)
-        private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(1.5f)
-            color = ColorUtils.setAlphaComponent(colors.selectedText, 160)
-        }
-
-        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
-
-        /** 每个 press/rebound 动画帧与每个 MOVE 调用一次；由 applyVisuals 驱动，不新增时钟。 */
-        fun updateGesture(
-            press: Float,
-            offsetX: Float,
-            offsetY: Float,
-            centerX: Float,
-            centerY: Float,
-            barWidth: Int,
-            barHeight: Int,
-            viewShiftX: Float = 0f,
-            viewShiftY: Float = 0f
-        ) {
-            val now = System.nanoTime()
-            val dt = if (lastUpdateNanos == 0L) GlowState.DEFAULT_DT_SECONDS
-            else ((now - lastUpdateNanos).coerceAtLeast(0L)) / 1_000_000_000f
-            lastUpdateNanos = now
-            val elapsed = dt.coerceAtLeast(GlowState.MIN_DT_SECONDS)
-            frame.press = press
-            frame.offsetX = offsetX
-            frame.offsetY = offsetY
-            frame.velocityX = (offsetX - lastOffsetX) / elapsed
-            frame.velocityY = (offsetY - lastOffsetY) / elapsed
-            lastOffsetX = offsetX
-            lastOffsetY = offsetY
-            // 触点换算到当前系：glowX/Y 是按下时刻坐标系，bar 自身已平移 viewShift——
-            // 与 TouchHighlight 同一修正，避免视图平移被重复计入越界量与 room。
-            val touchX = centerX - viewShiftX
-            val touchY = centerY - viewShiftY
-            frame.centerX = touchX
-            frame.centerY = touchY
-            frame.boundsWidth = barWidth.toFloat()
-            frame.boundsHeight = barHeight.toFloat()
-            frame.cornerRadius = barHeight / 2f // 与 outline 的胶囊圆角一致，边缘距离因此精确
-            // 可触达空间：底栏两侧/下缘贴近屏幕边缘时触点走不满 pileRefPx——
-            // 剩余空间交给策略层压缩满额行程，贴屏边缘方向也能堆出完整"集中"。
-            // 取数口径（实时整数屏位 + 视图自身矩形）与另两处光晕共用 [reachablePileRoomFor]。
-            frame.pileRoomPx = reachablePileRoomFor(
-                screenLoc, touchX, touchY, barWidth.toFloat(), barHeight.toFloat()
-            )
-            state.update(frame, dt, radius, NAVIGATION_GLOW_BASE_ALPHA, config)
-            invalidate()
-        }
-
-        /** 只在不可见边界调用（resetInteraction / dispose）。 */
-        fun resetGestureState() {
-            lastUpdateNanos = 0L
-            lastOffsetX = 0f
-            lastOffsetY = 0f
-            state.reset()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            renderer.draw(canvas, state.shape)
-            for (i in 0 until items.size) {
-                val item = items[i]
-                if (item.hasFocus()) canvas.drawRoundRect(item.left + dp(3f), item.top + dp(3f),
-                    item.right - dp(3f), item.bottom - dp(3f), dp(18f), dp(18f), focusPaint)
-            }
         }
     }
 }
