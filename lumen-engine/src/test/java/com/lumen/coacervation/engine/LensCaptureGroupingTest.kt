@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.material.LensCaptureGrouping
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
@@ -15,9 +16,13 @@ import com.lumen.coacervation.engine.contract.before
  */
 class LensCaptureGroupingTest {
 
-    private fun groups(count: Int, pairs: Set<Pair<Int, Int>>) =
-        LensCaptureGrouping.group(count) { a, b -> (a to b) in pairs || (b to a) in pairs }
-            .map(IntArray::toList)
+    /** 结果留在可复用缓冲里：读成普通列表再断言，断言强度与旧的 `List<IntArray>` 版本一致。 */
+    private fun groups(count: Int, pairs: Set<Pair<Int, Int>>): List<List<Int>> {
+        val groupCount = LensCaptureGrouping.group(count) { a, b -> (a to b) in pairs || (b to a) in pairs }
+        return List(groupCount) { group ->
+            List(LensCaptureGrouping.groupSize(group)) { position -> LensCaptureGrouping.member(group, position) }
+        }
+    }
 
     @Test fun overlappingSurfacesShareOneRecordingAndDisjointOnesStayAlone() {
         // 0 = 顶栏，1..3 = 圆按钮（都叠在顶栏上），4 = 底栏。
@@ -40,6 +45,16 @@ class LensCaptureGroupingTest {
     @Test fun degenerateInputs() {
         assertEquals(emptyList<List<Int>>(), groups(0, emptySet()))
         assertEquals(listOf(listOf(0)), groups(1, emptySet()))
+    }
+
+    /** 缓冲复用不得带上一批的残留：同一输入连算两批、换一批更大的再算回来，结果都与首次逐位相同。 */
+    @Test fun reusedBuffersNeverLeakStateBetweenBatches() {
+        val expected = groups(5, setOf(0 to 1, 0 to 2, 0 to 3))
+        assertEquals(expected, groups(5, setOf(0 to 1, 0 to 2, 0 to 3)))
+        // 先跑一批更大的（触发缓冲扩容），再回到小批次。
+        assertEquals(listOf(listOf(0, 1), listOf(2, 3), listOf(4, 5), listOf(6, 7), listOf(8, 9)),
+            groups(10, setOf(0 to 1, 2 to 3, 4 to 5, 6 to 7, 8 to 9)))
+        assertEquals(expected, groups(5, setOf(0 to 1, 0 to 2, 0 to 3)))
     }
 
     private fun source(relative: String): String {
@@ -65,11 +80,17 @@ class LensCaptureGroupingTest {
             scope.contains("finally") && scope.contains("memo.clear()") && scope.contains("memoActive = false"))
         val grouped = sampler.after("private fun capture(").before("private fun job(")
         assertTrue("单成员组必须保持带完整变换录制（与合并前逐字节相同）",
-            grouped.contains("if (members.size == 1)") && grouped.contains("recording.concat(entry.sourceToTarget)"))
+            grouped.contains("if (memberCount == 1)") && grouped.contains("recording.concat(entry.sourceToTarget)"))
         assertTrue("多成员组的回放变换必须与单成员录制同一次序，最后平移回组原点",
             grouped.indexOf("entry.replay.setScale(") < grouped.indexOf("entry.replay.preConcat(entry.sourceToTarget)") &&
                 grouped.indexOf("entry.replay.preConcat(entry.sourceToTarget)") <
                 grouped.indexOf("entry.replay.preTranslate(originX.toFloat(), originY.toFloat())"))
+        // 分组结果留在复用缓冲里：按下标读，且重叠判定不得每批新分配闭包。
+        assertTrue("分组结果必须按下标读，不每批分配 List<IntArray>",
+            grouped.contains("LensCaptureGrouping.groupSize(index)") && grouped.contains("LensCaptureGrouping.member(index, position)"))
+        assertFalse("分组不得回到每批 withIndex/map", grouped.contains("withIndex()"))
+        assertTrue("重叠判定必须复用同一个闭包", sampler.contains("LensCaptureGrouping.group(plans.size, planOverlaps)"))
+        assertTrue(sampler.contains("private val planOverlaps = { a: Int, b: Int ->"))
     }
 
     /**
@@ -82,7 +103,10 @@ class LensCaptureGroupingTest {
         assertTrue(done.contains("if (!dirty && isInside(job.view, source)) ignoreSelfInflictedDirty = true"))
         val preDraw = sampler.after("private fun onPreDraw()").before("private fun collectJobs(")
         assertTrue(preDraw.contains("val contentChanged = dirty || !selfInflicted && content.isDirty"))
-        assertTrue(preDraw.contains("if (contentChanged) entries.values.forEach { it.cadence.invalidate() }"))
-        assertTrue(preDraw.contains("if (!entries.values.any { it.cadence.pending }) return"))
+        // 每帧 pre-draw 都要走一遍全部条目：按下标遍历冻结的快照，不许再取 HashMap 的迭代器。
+        assertTrue(preDraw.contains("for (index in 0 until count) entries.orderEntry(index).cadence.invalidate()"))
+        assertTrue(preDraw.contains("if (entries.orderEntry(index).cadence.pending) { pending = true; break }"))
+        assertTrue(preDraw.contains("if (!pending) return"))
+        assertFalse("pre-draw 不得再从 HashMap.values 取迭代器", preDraw.contains("entries.values"))
     }
 }

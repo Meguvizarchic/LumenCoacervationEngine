@@ -48,7 +48,13 @@ public class GlowFloatingChrome(
 
     private val density = target.resources.displayMetrics.density
     private val surfaces = ArrayList<Surface>(2)
-    private val edgeViews: Map<GlowScrollEdge, GlowScrollEdgeView>
+    /**
+     * 溶解层按枚举顺序排成两条平行数组：全局布局/滚动/引擎换代都会走一遍全部溶解层，
+     * 取 Map 的迭代器就是每次一次分配（见 [contentInvalidated] 的同款约定：按下标遍历）。
+     * 下标 i 处 `edgeKinds[i]` 与 `edgeViews[i]` 一一对应，遍历次序与旧的 `edgeViews` 映射完全相同。
+     */
+    private val edgeKinds: Array<GlowScrollEdge> = GlowScrollEdge.values()
+    private val edgeViews: Array<GlowScrollEdgeView>
     private val probe = GlowContentProbe(::onSamples)
     private var probedSurfaces: List<Surface> = emptyList()
     private var probeFailed = false
@@ -102,8 +108,8 @@ public class GlowFloatingChrome(
 
     init {
         val tailPx = GlowScrollEdgePolicy.TAIL_DP * density
-        edgeViews = GlowScrollEdge.values().associateWith { edge ->
-            GlowScrollEdgeView(target.context, edge, tailPx, engine).also { view ->
+        edgeViews = Array(edgeKinds.size) { index ->
+            GlowScrollEdgeView(target.context, edgeKinds[index], tailPx, engine).also { view ->
                 target.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
         }
@@ -165,7 +171,8 @@ public class GlowFloatingChrome(
         if (lastEngine !== glow) clearBackdrops(lastEngine)
         target.onContentInvalidated = null
         target.contentCaptureEnabled = false
-        for (view in edgeViews.values) {
+        for (i in edgeViews.indices) {
+            val view = edgeViews[i]
             if (view.parent === target) target.removeView(view)
         }
         surfaces.clear()
@@ -196,7 +203,9 @@ public class GlowFloatingChrome(
     /** 栏的位置（含平移）换算到 [target] 局部坐标，同步给溶解层。返回栏相对内容的几何是否真的变了。 */
     private fun updateGeometry(): Boolean {
         var changed = false
-        for (surface in surfaces) {
+        // 全局布局/栏自身布局都会走到这里：按下标遍历，不分配迭代器。
+        for (i in 0 until surfaces.size) {
+            val surface = surfaces[i]
             val host = surface.host
             val valid = host.parent === target.parent && host.width > 0 && host.height > 0 && host.isShown
             if (!valid) {
@@ -215,10 +224,13 @@ public class GlowFloatingChrome(
         }
         // 同一条边上叠着几条栏（顶栏 + 标签栏）时，溶解层按它们的并集算；来源工程每条边只有一条栏，
         // 逐条写会让最后一条覆盖前面的。
-        for ((edge, view) in edgeViews) {
+        for (i in edgeViews.indices) {
+            val edge = edgeKinds[i]
+            val view = edgeViews[i]
             var top = Float.NaN
             var bottom = Float.NaN
-            for (surface in surfaces) {
+            for (j in 0 until surfaces.size) {
+                val surface = surfaces[j]
                 if (surface.edge != edge || !surface.regionValid) continue
                 top = if (top.isNaN()) surface.region.top else minOf(top, surface.region.top)
                 bottom = if (bottom.isNaN()) surface.region.bottom else maxOf(bottom, surface.region.bottom)
@@ -230,7 +242,7 @@ public class GlowFloatingChrome(
 
     private fun updateCoverage() {
         val dissolve = engine()?.wantsScrollEdgeDissolve == true
-        for ((edge, view) in edgeViews) view.coverage = if (dissolve) coverage(edge) else 0f
+        for (i in edgeViews.indices) edgeViews[i].coverage = if (dissolve) coverage(edgeKinds[i]) else 0f
     }
 
     /**
@@ -265,7 +277,7 @@ public class GlowFloatingChrome(
                 apply(surface, GlowLegibility.NEUTRAL, force = true)
             }
         }
-        edgeViews.values.forEach(View::invalidate)
+        for (i in edgeViews.indices) edgeViews[i].invalidate()
         updateCoverage()
         requestProbe()
     }

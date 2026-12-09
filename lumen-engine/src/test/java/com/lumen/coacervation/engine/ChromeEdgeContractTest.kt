@@ -21,10 +21,14 @@ class ChromeEdgeContractTest {
 
     @Test fun barsSharingAnEdgeDissolveAsOneUnion() {
         val geometry = chrome.after("private fun updateGeometry(): Boolean").before("private fun updateCoverage()")
-        assertTrue(geometry.contains("for ((edge, view) in edgeViews) {"))
+        // 溶解层按下标遍历（全局布局/滚动每次都会走到这里，不分配 Map 迭代器）；两条边按枚举次序排成平行数组。
+        assertTrue(geometry.contains("for (i in edgeViews.indices) {"))
+        assertTrue(geometry.contains("val edge = edgeKinds[i]"))
+        assertTrue(geometry.contains("val view = edgeViews[i]"))
         assertTrue(geometry.contains("minOf(top, surface.region.top)"))
         assertTrue(geometry.contains("maxOf(bottom, surface.region.bottom)"))
         // 逐条栏直接写溶解层会让最后一条覆盖前面的。
         assertFalse(geometry.contains("edgeViews[surface.edge]?.setCapsule"))
+        assertFalse("不得回到 Map 迭代", geometry.contains("in edgeViews)"))
     }
 }

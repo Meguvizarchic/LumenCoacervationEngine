@@ -187,21 +187,50 @@ internal class LiveBackdropSampler(
         private val lookup = Lookup()
         private val data = HashMap<Any, Entry>()
         private var traversalDepth = 0
+        /**
+         * 条目集合的结构版本 + 按下标遍历用的快照：pre-draw 每帧都要走一遍全部条目，
+         * 取 `HashMap.values/entries` 的迭代器就是每帧一次分配。快照只在集合真的变了
+         * （登记/摘掉/被回收队列清掉）之后重建一次，重建时按 HashMap **当前**的遍历顺序写，
+         * 顺序与原来的迭代器逐位相同；遍历期间（[beginTraversal] 之后）快照冻结，
+         * 等价于旧迭代器"遍历中改集合即失败"的语义，遍历中摘掉的条目不会让下标错位。
+         */
+        private var structureVersion = 0
+        private var snapshotVersion = -1
+        private val order = ArrayList<Entry>()
+        private val orderKeys = ArrayList<Any>()
 
-        fun beginTraversal() { drain(); traversalDepth++ }
+        fun beginTraversal() { drain(); syncOrder(); traversalDepth++ }
         fun endTraversal() { traversalDepth--; drain() }
 
         private fun drain() {
             if (traversalDepth > 0) return
             while (true) {
                 val key = queue.poll() ?: return
-                data.remove(key)?.release()
+                val removed = data.remove(key) ?: continue
+                structureVersion++
+                removed.release()
             }
         }
 
+        private fun syncOrder(): Int {
+            if (snapshotVersion != structureVersion && traversalDepth == 0) {
+                order.clear()
+                orderKeys.clear()
+                for (mapEntry in data.entries) {
+                    orderKeys += mapEntry.key
+                    order += mapEntry.value
+                }
+                snapshotVersion = structureVersion
+            }
+            return order.size
+        }
+
+        /** 快照里的条目数（结构变了先重建一次）；遍历期间保持冻结。 */
+        val orderSize: Int get() { drain(); return syncOrder() }
+        fun orderEntry(index: Int): Entry = order[index]
+        fun orderKey(index: Int): Any = orderKeys[index]
+
         val size: Int get() { drain(); return data.size }
-        val values: Collection<Entry> get() { drain(); return data.values }
-        val entries: MutableSet<MutableMap.MutableEntry<Any, Entry>> get() { drain(); return data.entries }
         fun isEmpty(): Boolean { drain(); return data.isEmpty() }
         operator fun get(target: LumenSurfaceTarget): Entry? {
             drain()
@@ -212,23 +241,31 @@ internal class LiveBackdropSampler(
         operator fun set(target: LumenSurfaceTarget, entry: Entry) {
             drain()
             data[Key(target, queue)] = entry
+            structureVersion++
         }
         fun remove(target: LumenSurfaceTarget): Entry? {
             drain()
             lookup.target = target
-            return try { data.remove(lookup) } finally { lookup.target = null }
+            return try {
+                data.remove(lookup)?.also { structureVersion++ }
+            } finally { lookup.target = null }
+        }
+        /** 按快照里的键原样摘掉一条（键是弱引用，目标可能已经没了）。 */
+        fun removeKey(key: Any) {
+            drain()
+            if (data.remove(key) != null) structureVersion++
         }
         fun target(key: Any): LumenSurfaceTarget? = (key as Key).get()
         fun anyTarget(predicate: (LumenSurfaceTarget) -> Boolean): Boolean {
-            drain()
-            for (key in data.keys) if (target(key)?.let(predicate) == true) return true
+            val count = orderSize
+            for (index in 0 until count) if (target(orderKey(index))?.let(predicate) == true) return true
             return false
         }
         fun forEachTarget(action: (LumenSurfaceTarget) -> Unit) {
-            drain()
-            for (key in data.keys) target(key)?.let(action)
+            val count = orderSize
+            for (index in 0 until count) target(orderKey(index))?.let(action)
         }
-        fun clear() { data.clear(); drain() }
+        fun clear() { data.clear(); structureVersion++; drain() }
     }
 
     /**
@@ -281,6 +318,19 @@ internal class LiveBackdropSampler(
     private val planViewScratch = ArrayList<LumenSurfaceTarget>()
     private val splitGroups = ArrayList<Any>()
     private var splitCosts = LongArray(8)
+    /** 拆分后两半的作业列表：批次单飞（[inFlight]）保证下一批不会在它们还在后台时改写。 */
+    private val secondJobsScratch = ArrayList<LensJob>(4)
+    private val firstJobsScratch = ArrayList<LensJob>(4)
+    /**
+     * 分组用的重叠判定。读的就是 [planScratch]（[capture] 的 `plans` 恒为它），所以提成字段：
+     * 写成内联闭包每批都要为捕获的 `plans` 分配一个函数对象。
+     */
+    private val planOverlaps = { a: Int, b: Int ->
+        val first = planScratch[a]
+        val second = planScratch[b]
+        first.contentBoundsValid && second.contentBoundsValid &&
+            RectF.intersects(first.contentBounds, second.contentBounds)
+    }
     private val viewTargets = WeakHashMap<View, ViewSurfaceTarget>()
     private val roots = WeakHashMap<View, ViewTreeObserver.OnPreDrawListener>()
     /** 内容层的全局矩阵，每批只取一次，所有表面共用。 */
@@ -341,7 +391,12 @@ internal class LiveBackdropSampler(
         private set
     var recordings: Long = 0
         private set
-    val allocatedBytes: Long get() = entries.values.sumOf { it.allocatedBytes }
+    val allocatedBytes: Long
+        get() {
+            var total = 0L
+            for (index in 0 until entries.orderSize) total += entries.orderEntry(index).allocatedBytes
+            return total
+        }
 
     val isActive: Boolean get() = !closed && !failed && !suspended && source != null
 
@@ -437,12 +492,12 @@ internal class LiveBackdropSampler(
         var jobs: ArrayList<LensJob>? = null
         entries.beginTraversal()
         try {
-            val iterator = entries.entries.iterator()
-            while (iterator.hasNext()) {
-                val (key, entry) = iterator.next()
+            val count = entries.orderSize
+            for (index in 0 until count) {
+                val entry = entries.orderEntry(index)
                 if (!entry.reblurPending) continue
                 entry.reblurPending = false
-                val view = entries.target(key) ?: continue
+                val view = entries.target(entries.orderKey(index)) ?: continue
                 val reference = entry.reference
                 if (!view.isAttachedToWindow || reference == null || !canReblur(entry)) {
                     entry.cadence.invalidate(); continue
@@ -500,9 +555,17 @@ internal class LiveBackdropSampler(
         val selfInflicted = ignoreSelfInflictedDirty
         ignoreSelfInflictedDirty = false
         val contentChanged = dirty || !selfInflicted && content.isDirty && observeSourceDirty
-        if (contentChanged) entries.values.forEach { it.cadence.invalidate() }
+        if (contentChanged) {
+            val count = entries.orderSize
+            for (index in 0 until count) entries.orderEntry(index).cadence.invalidate()
+        }
         dirty = false
-        if (!entries.values.any { it.cadence.pending }) return
+        val count = entries.orderSize
+        var pending = false
+        for (index in 0 until count) {
+            if (entries.orderEntry(index).cadence.pending) { pending = true; break }
+        }
+        if (!pending) return
         // 上一批还在后台：保持 dirty，批次回来时会拉起下一趟 traversal 续采。
         if (inFlight) return
         // Each surface owns its interval. A 0ms surface must not speed up a 1000ms one.
@@ -520,21 +583,30 @@ internal class LiveBackdropSampler(
         val measure = counters?.timingEnabled == true
         splitGroups.clear()
         if (splitCosts.size < jobs.size) splitCosts = LongArray(jobs.size)
-        for (index in jobs.indices) {
+        for (index in 0 until jobs.size) {
             val job = jobs[index]
             splitGroups += job.picture
             splitCosts[index] = job.sampleWidth.toLong() * job.sampleHeight
         }
-        val second = LensBatchSplit.secondHalf(splitGroups, splitCosts, LensBatchSplit.deviceProcessors)
+        val split = LensBatchSplit.secondHalf(splitGroups, splitCosts, LensBatchSplit.deviceProcessors)
         splitGroups.clear()
-        if (second == null) {
+        if (!split) {
             worker.execute {
                 val ok = runCatching { jobs.forEach { process(it, measure) } }.isSuccess
                 mainHandler.post { onBatchDone(token, jobs, ok) }
             }
         } else {
-            val secondJobs = second.map(jobs::get)
-            val firstJobs = jobs.filterIndexed { index, _ -> index !in second }
+            // 两半各自按下标从同一份 jobs 里取：离载下标已升序，不再为每批分配列表或装箱下标。
+            val secondJobs = secondJobsScratch.apply { clear() }
+            val firstJobs = firstJobsScratch.apply { clear() }
+            var next = 0
+            val offloadedCount = LensBatchSplit.offloadedCount
+            for (index in 0 until jobs.size) {
+                if (next < offloadedCount && LensBatchSplit.offloadedIndex(next) == index) {
+                    secondJobs += jobs[index]
+                    next++
+                } else firstJobs += jobs[index]
+            }
             val remaining = AtomicInteger(2)
             val failed = AtomicBoolean(false)
             val half = { part: List<LensJob> ->
@@ -564,11 +636,12 @@ internal class LiveBackdropSampler(
         val planViews = planViewScratch.apply { clear() }
         entries.beginTraversal()
         try {
-            val iterator = entries.entries.iterator()
-            while (iterator.hasNext()) {
-                val (key, entry) = iterator.next()
-                val view = entries.target(key)
-                if (view == null || !view.isAttachedToWindow) { entry.release(); iterator.remove(); continue }
+            // 按下标遍历冻结的条目快照（次序与 HashMap 迭代器逐位相同），遍历中摘掉的条目不影响下标。
+            val count = entries.orderSize
+            for (index in 0 until count) {
+                val entry = entries.orderEntry(index)
+                val view = entries.target(entries.orderKey(index))
+                if (view == null || !view.isAttachedToWindow) { entry.release(); entries.removeKey(entries.orderKey(index)); continue }
                 if (!view.isShown || view.coordinateView.rootView !== content.rootView) { entry.valid = false; entry.cadence.discardPending(); continue }
                 if (entry.cadence.remainingMs(now, entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS) > 0L) continue
                 val prepared = try { prepare(view, entry, contentGlobalValid) } catch (_: Throwable) { return null }
@@ -591,7 +664,9 @@ internal class LiveBackdropSampler(
     private fun schedulePendingSample(now: Long) {
         if (!isActive || inFlight) return
         var delay = if (dirty) 0L else Long.MAX_VALUE
-        entries.values.forEach { entry ->
+        val count = entries.orderSize
+        for (index in 0 until count) {
+            val entry = entries.orderEntry(index)
             delay = minOf(delay, entry.cadence.remainingMs(now, entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS))
         }
         if (delay != Long.MAX_VALUE) scheduleTrailingSample(delay)
@@ -665,7 +740,9 @@ internal class LiveBackdropSampler(
                 entry.strongShader=BitmapShader(entry.strongTexture!!,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
             }
             val memoBytes = sampleWidth.toLong() * sampleHeight * 4L
-            if (entries.values.sumOf { it.memoBytes } + memoBytes <= ModernMaterialPolicy.LIVE_SAMPLE_MEMO_BYTES) {
+            var memoInUse = 0L
+            for (index in 0 until entries.orderSize) memoInUse += entries.orderEntry(index).memoBytes
+            if (memoInUse + memoBytes <= ModernMaterialPolicy.LIVE_SAMPLE_MEMO_BYTES) {
                 entry.reference = createBitmap(sampleWidth, sampleHeight, Bitmap.Config.ARGB_8888)
                 entry.referenceCanvas = Canvas(entry.reference!!)
                 entry.memoBytes = memoBytes
@@ -699,17 +776,18 @@ internal class LiveBackdropSampler(
      *   再平移回组原点。录制区是每个成员采样区的超集（外扩 [CLUSTER_PAD_PX]），不会少录任何东西。
      */
     private fun capture(content: View, plans: List<Entry>, views: List<LumenSurfaceTarget>): List<LensJob> {
-        val groups = LensCaptureGrouping.group(plans.size) { a, b ->
-            plans[a].contentBoundsValid && plans[b].contentBoundsValid &&
-                RectF.intersects(plans[a].contentBounds, plans[b].contentBounds)
-        }
+        // plans 恒为 planScratch：重叠判定读的就是它（见 [planOverlaps]），不每批为闭包分配。
+        check(plans === planScratch) { "capture expects the reused plan scratch; overlap detection reads it directly" }
+        val groups = LensCaptureGrouping.group(plans.size, planOverlaps)
         val jobs = ArrayList<LensJob>(plans.size)
-        for ((index, members) in groups.withIndex()) {
+        for (index in 0 until groups) {
             while (pictures.size <= index) pictures += Picture()
             val picture = pictures[index]
             val requested=System.nanoTime()
-            if (members.size == 1) {
-                val entry = plans[members[0]]
+            val memberCount = LensCaptureGrouping.groupSize(index)
+            if (memberCount == 1) {
+                val member = LensCaptureGrouping.member(index, 0)
+                val entry = plans[member]
                 val scale = entry.scale
                 val margin = entry.margin
                 val recording = picture.beginRecording(entry.sampleWidth, entry.sampleHeight)
@@ -725,15 +803,15 @@ internal class LiveBackdropSampler(
                     picture.endRecording()
                 }
                 entry.recordedBounds.set(entry.contentBounds)
-                jobs += job(views[members[0]], entry, picture, replay = null,started=requested)
+                jobs += job(views[member], entry, picture, replay = null,started=requested)
                 continue
             }
             var left = Float.POSITIVE_INFINITY
             var top = Float.POSITIVE_INFINITY
             var right = Float.NEGATIVE_INFINITY
             var bottom = Float.NEGATIVE_INFINITY
-            for (member in members) {
-                val bounds = plans[member].contentBounds
+            for (position in 0 until memberCount) {
+                val bounds = plans[LensCaptureGrouping.member(index, position)].contentBounds
                 left = minOf(left, bounds.left); top = minOf(top, bounds.top)
                 right = maxOf(right, bounds.right); bottom = maxOf(bottom, bounds.bottom)
             }
@@ -750,7 +828,8 @@ internal class LiveBackdropSampler(
             } finally {
                 picture.endRecording()
             }
-            for (member in members) {
+            for (position in 0 until memberCount) {
+                val member = LensCaptureGrouping.member(index, position)
                 val entry = plans[member]
                 val reach = (entry.margin * entry.scale).toFloat()
                 // 与单成员录制相同的变换次序（scale → translate → concat），最后平移回组原点。
@@ -851,7 +930,10 @@ internal class LiveBackdropSampler(
         // 批次在飞期间又有位移：上面的 invalidate 通常已经拉起下一趟 pre-draw；这里兜底，
         // 保证即使本批结果全被丢弃，停下来的那一帧也一定会被补采。
         schedulePendingSample(System.nanoTime())
-        if (entries.values.any { it.reblurPending }) scheduleReblur()
+        val count = entries.orderSize
+        for (index in 0 until count) {
+            if (entries.orderEntry(index).reblurPending) { scheduleReblur(); break }
+        }
     }
 
     /** 刚发布的这次回放成为下一批的比对基准：两块采样位图交换，下一批回放写进另一块。 */
@@ -948,7 +1030,8 @@ internal class LiveBackdropSampler(
         batchToken++
         mainHandler.removeCallbacks(trailingSample)
         trailingPosted = false
-        entries.values.forEach(Entry::release)
+        val count = entries.orderSize
+        for (index in 0 until count) entries.orderEntry(index).release()
         // 在飞作业各自持有它引用的录制，清池不影响它们。
         pictures.clear()
         paint.shader = null
