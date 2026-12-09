@@ -38,9 +38,11 @@ class GesturePhysicsHardeningContractTest {
         assertTrue(frame.contains("MotionTimeDomain.wallDurationMs(settleDeadlineMillis, durationScale)"))
 
         val hit = MotionSource.functions(controller, "hitTarget").single()
-        for (control in listOf("LumenSlider", "LumenNavigationBar", "LumenSegmentScrubBar", "LumenSlidingSelection", "LumenMorphTile")) {
+        for (control in listOf("LumenSlider", "LumenNavigationBar", "LumenSegmentScrubBar", "LumenMorphTile")) {
             assertTrue("missing auto-exclusion for $control", hit.contains("view is $control"))
         }
+        assertFalse("LumenSlidingSelection options must remain eligible for elastic drag/portal",
+            hit.contains("view is LumenSlidingSelection"))
     }
 
     @Test fun overflowPortalShortCircuitsContainedClipBeforeValidGeometryCheck() {

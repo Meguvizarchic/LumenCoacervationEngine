@@ -38,7 +38,6 @@ import com.lumen.coacervation.engine.touch.TouchGlowRenderer
 import com.lumen.coacervation.engine.widget.LumenNavigationBar
 import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
 import com.lumen.coacervation.engine.widget.LumenSlider
-import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import com.lumen.coacervation.engine.widget.reachablePileRoomFor
 import java.lang.ref.WeakReference
 
@@ -1067,10 +1066,10 @@ public class ElasticInteractionController(
             view.isContextClickable || view is EditText ||
             (!gestureOwner && (view is AbsSeekBar ||
                 // 引擎自带的滑块、分节导航与形变磁贴等自管按住拖动控件不参与长按弹性，宿主无需打 EXCLUDED_TAG。
+                // LumenSlidingSelection 的子选项需要允许长按弹性与溢出传送门（选中框跟随行位移缩放），不列入排除。
                 view is LumenSlider ||
                 view is LumenNavigationBar ||
                 view is LumenSegmentScrubBar ||
-                view is LumenSlidingSelection ||
                 view is LumenMorphTile ||
                 // Switch rows keep their native press/toggle semantics; the whole row
                 // (track and text alike) opts out of the elastic hold-and-drag gesture.

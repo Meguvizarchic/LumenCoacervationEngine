@@ -38,9 +38,12 @@ class LumenComposeContractTest {
         assertTrue("positionChanged must deduplicate unchanged backdrop geometry", state.contains("fun positionChanged(location: LayoutCoordinates) {\n        coordinates = location\n        if (picture == null || !syncGeometry(location)) return\n        contentVersion++; changed()"))
     }
 
-    @Test fun elasticModifierChecksConsumedDownSpringsOnCancelAndHoistsFrameLambda() {
+    @Test fun elasticModifierPreservesClickableDownSpringsOnCancelAndHoistsFrameLambda() {
         val elastic = source("LumenElasticModifier.kt")
-        assertTrue(elastic.contains("if (!change.isConsumed) begin(change)"))
+        assertTrue(elastic.contains("if (!change.previousPressed && change.pressed)"))
+        assertFalse("DOWN must not skip begin(change) when inner clickable already consumed DOWN",
+            elastic.contains("if (!change.isConsumed) begin(change)"))
+        assertTrue(elastic.contains("if (change.isConsumed) {\n            releaseMotion()"))
         assertTrue(elastic.contains("onCancelPointerInput() = releaseMotion()"))
         assertTrue(elastic.contains("if (withFrameNanos(frameCallback)) break"))
         val loop = elastic.substringAfter("while (isActive && isAttached && enabled && generation == animationGeneration)")

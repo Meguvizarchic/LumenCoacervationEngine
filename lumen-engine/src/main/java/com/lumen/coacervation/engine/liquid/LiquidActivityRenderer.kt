@@ -763,6 +763,15 @@ internal class LiquidActivityRenderer(
             refreshRate.enterIdle()
             return
         }
+        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE &&
+            !realtimeCaptureSuspended &&
+            !windowObscured
+        ) {
+            performanceController?.start(refreshRate.frameIntervalNanos)
+            // start() 读取当前热状态；相同的首个监听回调会被协调器去重，需在此同步采样预算。
+            onThermalStatusChanged(performanceController?.currentThermalStatus
+                ?: LiquidPerformancePolicy.THERMAL_STATUS_NONE)
+        }
         startRealtimeCaptureIfReady(boundRoot)
     }
 

@@ -169,7 +169,9 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         }
         consumedInMain = false
         if (!change.previousPressed && change.pressed) {
-            if (!change.isConsumed) begin(change)
+            // Compose clickable/combinedClickable 在 Main pass 先于外层修饰符消费 DOWN；
+            // 按下必须无条件登记，与子/父拖动手势的让位由 MOVE 及 Final pass 的 isConsumed 裁决。
+            begin(change)
             return
         }
         if (pointerId != change.id.value) return

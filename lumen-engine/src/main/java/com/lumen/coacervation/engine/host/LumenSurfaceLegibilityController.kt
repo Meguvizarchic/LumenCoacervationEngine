@@ -13,6 +13,7 @@ import com.lumen.coacervation.engine.glow.GlowContentSample
 import com.lumen.coacervation.engine.glow.GlowLegibilityPolicy
 import com.lumen.coacervation.engine.glow.GlowSurfaceOptics
 import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -53,7 +54,8 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
         }
     }
 
-    private val entries = ArrayList<Entry>(4)
+    private val entries = WeakHashMap<View, Entry>()
+    private val orderedEntries = ArrayList<Entry>(4)
     private val visibleViews = ArrayList<View>(4)
     private val visibleEntries = ArrayList<Entry>(4)
     private val probeRegions = ArrayList<RectF>(4)
@@ -90,7 +92,7 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
             entry.sampleDirty = true
         }
         pending.clear()
-        for (i in 0 until entries.size) entries[i].viewRef.get()?.postInvalidateOnAnimation()
+        for (i in 0 until orderedEntries.size) orderedEntries[i].viewRef.get()?.postInvalidateOnAnimation()
     }
     private val preDraw = ViewTreeObserver.OnPreDrawListener { frame(); true }
 
@@ -105,42 +107,54 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
             removeEntry(view)
             return
         }
-        var found = -1
-        for (i in entries.size - 1 downTo 0) {
-            val host = entries[i].viewRef.get()
-            if (host == null) entries.removeAt(i)
-            else if (host === view) found = i
-        }
-        if (found < 0) {
-            entries.add(Entry(view, binding, options, surfaceColor, ceiling))
+        val previous = entries[view]
+        if (previous == null) {
+            val created = Entry(view, binding, options, surfaceColor, ceiling)
+            entries[view] = created
+            orderedEntries.add(created)
             return
         }
-        val previous = entries[found]
         if (previous.binding !== binding || previous.options.tintOpacity != options.tintOpacity || previous.options.color != options.color) {
-            entries[found] = Entry(view, binding, options, surfaceColor, ceiling)
+            val created = Entry(view, binding, options, surfaceColor, ceiling)
+            entries[view] = created
+            var replaced = false
+            for (i in orderedEntries.size - 1 downTo 0) {
+                val item = orderedEntries[i]
+                if (item === previous || item.viewRef.get() == null) {
+                    if (item === previous && !replaced) {
+                        orderedEntries[i] = created
+                        replaced = true
+                    } else {
+                        orderedEntries.removeAt(i)
+                    }
+                }
+            }
+            if (!replaced) orderedEntries.add(created)
         } else {
             previous.refreshOptions(options, surfaceColor, ceiling)
         }
     }
 
     private fun removeEntry(view: View) {
-        for (i in entries.size - 1 downTo 0) {
-            val host = entries[i].viewRef.get()
-            if (host == null || host === view) entries.removeAt(i)
+        val removed = entries.remove(view)
+        for (i in orderedEntries.size - 1 downTo 0) {
+            val item = orderedEntries[i]
+            val host = item.viewRef.get()
+            if (host == null || host === view || item === removed) orderedEntries.removeAt(i)
         }
     }
 
     private fun frame() {
-        if (closed || !source.isAttachedToWindow || !source.isShown || !source.hasWindowFocus()) return
-        if (entries.isEmpty()) return
+        if (closed || !source.isAttachedToWindow || !source.isShown || source.windowVisibility != View.VISIBLE) return
+        if (orderedEntries.isEmpty()) return
         val now = SystemClock.uptimeMillis()
         visibleViews.clear()
         visibleEntries.clear()
-        for (i in entries.size - 1 downTo 0) {
-            val entry = entries[i]
+        for (i in orderedEntries.size - 1 downTo 0) {
+            val entry = orderedEntries[i]
             val view = entry.viewRef.get()
             if (view == null) {
-                entries.removeAt(i)
+                orderedEntries.removeAt(i)
                 continue
             }
             if (view.isAttachedToWindow && view.isShown && view.alpha > 0f && entry.binding.isBound) {
@@ -213,10 +227,11 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
         visibleEntries.clear()
         probeRegions.clear()
         probeSampled.clear()
-        for (i in 0 until entries.size) {
-            val entry = entries[i]
+        for (i in 0 until orderedEntries.size) {
+            val entry = orderedEntries[i]
             if (entry.binding.isBound) entry.binding.update(entry.options)
         }
+        orderedEntries.clear()
         entries.clear()
     }
 }

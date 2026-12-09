@@ -85,10 +85,12 @@ class ConsistencyHardeningContractTest {
         assertTrue(bounds.contains("LinearGradient("))
     }
 
-    @Test fun legibilityControllersRespectWindowFocusAndAvoidPerFrameCollectionAllocations() {
+    @Test fun legibilityControllersRespectWindowVisibilityAndAvoidPerFrameCollectionAllocations() {
         val controller = SourceContract.read("host/LumenSurfaceLegibilityController.kt")
+        assertTrue(controller.contains("WeakHashMap<View, Entry>()"))
+        assertTrue(controller.contains("orderedEntries = ArrayList<Entry>"))
         val frame = controller.after("private fun frame()").before("override fun close()")
-        assertTrue(frame.contains("!source.hasWindowFocus()"))
+        assertTrue(frame.contains("source.windowVisibility != View.VISIBLE"))
         assertTrue(frame.contains("mapping.withAncestorMemo"))
         assertFalse(frame.contains(".filter"))
         assertFalse(frame.contains("ArrayList<"))
