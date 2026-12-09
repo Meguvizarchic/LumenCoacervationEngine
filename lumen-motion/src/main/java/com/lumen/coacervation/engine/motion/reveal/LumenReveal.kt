@@ -176,7 +176,7 @@ public class LumenReveal @JvmOverloads constructor(
                 if (plan == null || !plan.running || abs(plan.expectedRemaining - remaining) > 2) {
                     plan?.cancel()
                     if (plan == null) stopFling(scrollView)
-                    relative = RelativeScroll(scrollView, remaining).also { it.start() }
+                    relative = RelativeScroll(scrollView, remaining, owns, wake).also { it.start() }
                 }
                 return@OnPreDrawListener true
             }
@@ -492,7 +492,13 @@ public class LumenReveal @JvmOverloads constructor(
     }
 
     /** 按剩余距离推进的一段滚动：逐帧 scrollBy，容器自己决定能不能再滚（到底即停）。 */
-    private class RelativeScroll(private val host: View, private val total: Int) {
+    private class RelativeScroll(
+        private val host: View,
+        private val total: Int,
+        private val owns: () -> Boolean,
+        private val wake: () -> Unit
+    ) {
+        private var active = true
         private var applied = 0
         private var animator: ValueAnimator? = null
         val running: Boolean get() = animator?.isRunning == true
@@ -501,23 +507,35 @@ public class LumenReveal @JvmOverloads constructor(
 
         fun start() {
             if (!ValueAnimator.areAnimatorsEnabled()) {
-                host.scrollBy(0, total)
+                if (active && owns()) host.scrollBy(0, total)
                 applied = total
+                wake()
                 return
             }
-            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            val animation = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = SCROLL_DURATION_MS
                 interpolator = DecelerateInterpolator()
                 addUpdateListener {
-                    val next = (total * it.animatedFraction).toInt()
-                    host.scrollBy(0, next - applied)
-                    applied = next
+                    if (active && owns()) {
+                        val next = (total * it.animatedFraction).toInt()
+                        host.scrollBy(0, next - applied)
+                        applied = next
+                    }
                 }
-                start()
+                addListener(object : AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (active && !cancelled && owns()) wake()
+                    }
+                })
             }
+            animator = animation
+            animation.start()
         }
 
         fun cancel() {
+            active = false
             animator?.cancel()
             animator = null
         }

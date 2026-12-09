@@ -20,6 +20,8 @@ import android.widget.TextView
 import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
 import com.lumen.coacervation.engine.model.LumenEffectTuning
 import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -86,6 +88,11 @@ public class LumenMorphTile @JvmOverloads constructor(
     private var iconCollapsedCenterX = 0f
     private var shapeWidth = 0f
     private var edgeGradient: LinearGradient? = null
+    private var cachedPathLeft = Float.NaN
+    private var cachedPathWidth = Float.NaN
+    private var cachedPathHeight = Float.NaN
+    private var cachedPathRadius = Float.NaN
+    private var cachedPathSmoothing = Float.NaN
     private val rtl: Boolean get() = layoutDirection == LAYOUT_DIRECTION_RTL
 
     private val frameCallback = Choreographer.FrameCallback { animateFrame(it) }
@@ -132,10 +139,13 @@ public class LumenMorphTile @JvmOverloads constructor(
 
     /** 展开/收起；`animate=false` 或关闭形变时直接落到目标。 */
     public fun setExpanded(expanded: Boolean, animate: Boolean = true) {
-        if (this.expanded == expanded) return
+        val target = if (expanded) 1f else 0f
+        if (this.expanded == expanded && abs(targetProgress - target) < 1e-4f &&
+            ((animate && (atRest() || framePosted)) || (!animate && atRest()))) return
         this.expanded = expanded
-        targetProgress = if (expanded) 1f else 0f
-        if (!animate || !options.enabled || !ValueAnimator.areAnimatorsEnabled()) {
+        targetProgress = target
+        val durationScale = AnimatorDurationScale.current(context)
+        if (!animate || !options.enabled || !ValueAnimator.areAnimatorsEnabled() || durationScale <= 0f) {
             snapTo(targetProgress)
             return
         }
@@ -201,14 +211,7 @@ public class LumenMorphTile @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (width <= 0 || height <= 0) return
-        if (shapeWidth <= 0f) return
-        val radius = LumenMorphPolicy.radiusPx(
-            cornerAxis.value, options.collapsedRadiusDp * density, options.expandedRadiusDp * density)
-        val clampedRadius = radius.coerceIn(0f, min(shapeWidth, height.toFloat()) / 2f)
-        val shapeLeft = if (rtl) width - shapeWidth else 0f
-        buildSmoothRect(path, shapeLeft, 0f, shapeLeft + shapeWidth, height.toFloat(),
-            clampedRadius, options.cornerSmoothing)
+        if (!ensureShapePath()) return
 
         fillPaint.color = fillColor
         canvas.drawPath(path, fillPaint)
@@ -238,14 +241,41 @@ public class LumenMorphTile @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         val save = canvas.save()
-        canvas.clipPath(path)
+        if (ensureShapePath()) canvas.clipPath(path)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(save)
     }
 
+    private fun ensureShapePath(): Boolean {
+        if (width <= 0 || height <= 0 || shapeWidth <= 0f) return false
+        val radius = LumenMorphPolicy.radiusPx(
+            cornerAxis.value, options.collapsedRadiusDp * density, options.expandedRadiusDp * density)
+        val clampedRadius = radius.coerceIn(0f, min(shapeWidth, height.toFloat()) / 2f)
+        val shapeLeft = if (rtl) width - shapeWidth else 0f
+        val h = height.toFloat()
+        if (cachedPathLeft != shapeLeft || cachedPathWidth != shapeWidth ||
+            cachedPathHeight != h || cachedPathRadius != clampedRadius ||
+            cachedPathSmoothing != options.cornerSmoothing) {
+            buildSmoothRect(path, shapeLeft, 0f, shapeLeft + shapeWidth, h,
+                clampedRadius, options.cornerSmoothing)
+            cachedPathLeft = shapeLeft
+            cachedPathWidth = shapeWidth
+            cachedPathHeight = h
+            cachedPathRadius = clampedRadius
+            cachedPathSmoothing = options.cornerSmoothing
+        }
+        return true
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (options.enabled && !atRest()) startFrames()
+        if (options.enabled && !atRest()) {
+            if (!ValueAnimator.areAnimatorsEnabled() || AnimatorDurationScale.current(context) <= 0f) {
+                snapTo(targetProgress)
+            } else {
+                startFrames()
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -256,7 +286,11 @@ public class LumenMorphTile @JvmOverloads constructor(
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (visibility == VISIBLE && isAttachedToWindow && options.enabled && !atRest()) {
-            startFrames()
+            if (!ValueAnimator.areAnimatorsEnabled() || AnimatorDurationScale.current(context) <= 0f) {
+                snapTo(targetProgress)
+            } else {
+                startFrames()
+            }
         } else if (visibility != VISIBLE) {
             stopFrames()
         }
@@ -285,20 +319,29 @@ public class LumenMorphTile @JvmOverloads constructor(
     private fun animateFrame(timeNanos: Long) {
         framePosted = false
         if (!isAttachedToWindow || visibility != VISIBLE) return
-        val seconds = if (lastFrameNanos == 0L) 1f / 120f else
+        val durationScale = AnimatorDurationScale.current(context)
+        if (!options.enabled || !ValueAnimator.areAnimatorsEnabled() || durationScale <= 0f) {
+            snapTo(targetProgress)
+            return
+        }
+        val rawDt = if (lastFrameNanos == 0L) 1f / 120f else
             ((timeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000.0).toFloat().coerceAtMost(.05f)
         lastFrameNanos = timeNanos
+        val seconds = rawDt / durationScale.coerceAtLeast(.01f)
         widthAxis.advance(seconds, targetProgress,
             options.widthSpring.stiffness, options.widthSpring.dampingRatio)
         cornerAxis.advance(seconds, targetProgress,
             options.cornerSpring.stiffness, options.cornerSpring.dampingRatio)
         contentAxis.advance(seconds, targetProgress,
             options.contentSpring.stiffness, options.contentSpring.dampingRatio)
-        applyProgress()
-        invalidate()
         if (atRest()) {
+            widthAxis.reset(targetProgress)
+            cornerAxis.reset(targetProgress)
+            contentAxis.reset(targetProgress)
             lastFrameNanos = 0L
+            applyProgress()
         } else {
+            applyProgress()
             framePosted = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }

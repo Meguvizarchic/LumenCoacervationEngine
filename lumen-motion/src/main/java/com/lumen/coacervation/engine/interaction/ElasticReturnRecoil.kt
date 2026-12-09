@@ -422,7 +422,12 @@ internal class ElasticReturnRecoil private constructor(
     override fun press(progress: Float) {
         if (stopped || released) return
         val view = reference.get()
-        if (view == null || !alive(view)) {
+        if (view == null) {
+            stop()
+            return
+        }
+        val durationScale = AnimatorDurationScale.current(view.context)
+        if (!alive(view, durationScale)) {
             stop()
             return
         }
@@ -602,7 +607,12 @@ internal class ElasticReturnRecoil private constructor(
         pressRampPosted = false
         if (stopped) return
         val view = reference.get()
-        if (view == null || !alive(view)) {
+        if (view == null) {
+            stop()
+            return
+        }
+        val durationScale = AnimatorDurationScale.current(view.context)
+        if (!alive(view, durationScale)) {
             stop()
             return
         }
@@ -627,8 +637,10 @@ internal class ElasticReturnRecoil private constructor(
             }
             return
         }
-        val seconds = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f) /
-            (AnimatorDurationScale.current(view.context) * LumenRecoilConfig.durationScale)
+        val rawDt = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f)
+            .coerceAtMost(MAX_FRAME_STEP_SECONDS)
+        val scaledDuration = (durationScale * LumenRecoilConfig.durationScale).coerceAtLeast(.01f)
+        val seconds = rawDt / scaledDuration
         lastFrameNanos = frameTimeNanos
         if (!step(seconds)) {
             stop()
@@ -642,12 +654,15 @@ internal class ElasticReturnRecoil private constructor(
      * 控件本身还在、还是我们在写：任何一条不成立才退出。重排不算退出理由；
      * 位移被别的层（分节行折叠）写过也不算——那份位移按增量叠在我们的姿态上。
      */
-    private fun alive(view: View): Boolean =
+    private fun alive(
+        view: View,
+        durationScale: Float = AnimatorDurationScale.current(view.context)
+    ): Boolean =
         view.isAttachedToWindow && view.isShown &&
             view.parent === parent.get() &&
             ElasticViewTransforms.leases.owns(view, lease) &&
             ElasticViewTransforms.scalesMatch(view, lease.writtenScaleX, lease.writtenScaleY) &&
-            ValueAnimator.areAnimatorsEnabled() && AnimatorDurationScale.current(view.context) > 0f
+            ValueAnimator.areAnimatorsEnabled() && durationScale > 0f
 
     /** 平移是否仍是"我们的姿态 + 登记过的分层位移"；绝对平移动画会让它不成立。 */
     private fun translationHolds(view: View): Boolean =
@@ -925,6 +940,8 @@ internal class ElasticReturnRecoil private constructor(
         private const val PRESS_RATE_LIMIT = 60f
         /** 一次按压最多推进的进度：慢帧把整个窗口一步跨完时，姿态也至少分两帧长出来。 */
         private const val PRESS_STEP_LIMIT = .5f
+        /** 单帧原始墙钟间隔上限（秒），避免长卡顿配合极小缩放比使物理时间步一次跨过超时门限。 */
+        private const val MAX_FRAME_STEP_SECONDS = .05f
 
         fun start(view: View, landing: ReturnRecoilLanding,
                   spring: LumenSpringSpec = ReturnRecoilPolicy.LANDING_SPRING,

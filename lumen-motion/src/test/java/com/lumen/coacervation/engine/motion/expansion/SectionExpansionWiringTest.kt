@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.motion.expansion
 
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.contract.MotionSource
 import org.junit.Assert.assertFalse
@@ -94,10 +95,11 @@ class SectionExpansionWiringTest {
         val controller = source("SectionExpansionController.kt")
         val frameBody = controller.after("override fun onPreDraw(): Boolean")
             .before("private fun applyScrollFollow()")
-        assertTrue("先落地本帧位移，再通知皮肤读取位置",
-            frameBody.contains("for (notify in positionNotifications) notify()") &&
-                frameBody.indexOf("offsets.commit()") <
-                frameBody.indexOf("for (notify in positionNotifications) notify()"))
+        frameBody.assertOrdered(
+            "offsets.commit()",
+            "for (notify in positionNotifications) notify()",
+            "先落地本帧位移，再通知皮肤读取位置"
+        )
         assertTrue("同帧退休分节也要提交最后一次位置，不能只通知仍在运行的分节",
             frameBody.contains("for (controller in retired) positionNotifications.add(controller.notifyPositionChanged)"))
     }
@@ -116,8 +118,11 @@ class SectionExpansionWiringTest {
                 .contains("retiring = false"))
         val preDraw = controller.after("override fun onPreDraw(): Boolean")
             .before("private fun applyScrollFollow()")
-        assertTrue("必须先移除退休贡献，再读取剩余控制器的布局高度",
-            preDraw.indexOf("controller.resetOffsets()") < preDraw.indexOf("val measuredHeight = controller.content.height"))
+        preDraw.assertOrdered(
+            "controller.resetOffsets()",
+            "val measuredHeight = controller.content.height",
+            "必须先移除退休贡献，再读取剩余控制器的布局高度"
+        )
     }
 
     @Test fun controllerDrivesCardClipAndSiblingGlideFromOneProgress() {
@@ -152,9 +157,11 @@ class SectionExpansionWiringTest {
             capture != "MISSING")
         assertTrue("祖先链上自己画东西的层必须进裁剪层列表",
             capture.contains("parent.background != null") && capture.contains("clipLayer(parent, rowModels.size)"))
-        assertTrue("高度不是 wrap 的层不会变矮，必须在加它之前断链——裁它等于凭空切内容",
-            capture.indexOf("ViewGroup.LayoutParams.WRAP_CONTENT") <
-                capture.indexOf("if (parent !== card && parent.background != null)"))
+        capture.assertOrdered(
+            "ViewGroup.LayoutParams.WRAP_CONTENT",
+            "if (parent !== card && parent.background != null)",
+            "高度不是 wrap 的层不会变矮，必须在加它之前断链——裁它等于凭空切内容"
+        )
         assertTrue("兄弟收集要从 content 起步，卡内位于 content 之后的控件同样要滑行",
             capture.contains("var node: View? = content"))
 
@@ -303,5 +310,48 @@ class SectionExpansionWiringTest {
         assertTrue("无动画直达与卸载必须立刻还原，不能留着半截形变",
             controller.after("private fun snapTo(").before("private fun teardown(")
                 .contains("cancelRecoil()"))
+    }
+
+    @Test fun lowDurationScaleAdvancesFullSpeedAndPendingSetupGuardsDoublePreDrawAndDetach() {
+        val controller = source("SectionExpansionController.kt")
+        val doFrame = MotionSource.code(MotionSource.functions(controller, "doFrame").single())
+        doFrame.assertOrdered(
+            ".coerceAtMost(MAX_FRAME_STEP_SECONDS)",
+            "while (remaining > 0f && !atRest)",
+            "必须先截断原始墙钟 dt 再除以 durationScale，并切片送入 spring.step 避免 3x 锁死"
+        )
+        assertTrue("必须切片送入 spring.step 避免 3x 锁死", doFrame.contains("spring.step(slice)"))
+
+        val baselineFrames = stepSliced(durationScale = 1f)
+        val fastFrames = stepSliced(durationScale = 0.1f)
+        assertTrue("0.1x 动画倍率应在约 1/10 帧数内收敛，不能被 0.05s 单步钳位锁死在 3x（$baselineFrames vs $fastFrames）",
+            fastFrames * 5 <= baselineFrames)
+
+        val begin = MotionSource.code(MotionSource.functions(controller, "beginExpandSetup").single())
+        val teardown = MotionSource.code(MotionSource.functions(controller, "teardown").single())
+        assertTrue("仅当本轮新建 MotionFrame 时才补画首帧，防止已有共享帧在同轮 onPreDraw 跑两次",
+            begin.contains("val createdFrame = frame == null && frames[card.rootView] == null") &&
+                begin.contains("if (createdFrame) frame?.onPreDraw()"))
+        assertTrue("等待首帧布局期间离窗必须解除 pendingSetup 并收尾",
+            begin.contains("pendingDetachListener = detachListener") &&
+                teardown.contains("pendingDetachListener = null"))
+    }
+
+    private fun stepSliced(durationScale: Float): Int {
+        val spring = ExpansionMotionPolicy.Spring(target = 1f)
+        spring.adoptTravel(600f, 3f)
+        var frames = 0
+        while (frames < 600) {
+            frames++
+            var remaining = (1f / 60f) / durationScale
+            var atRest = false
+            while (remaining > 0f && !atRest) {
+                val slice = minOf(remaining, ExpansionMotionPolicy.MAX_STEP_SECONDS)
+                atRest = spring.step(slice)
+                remaining -= slice
+            }
+            if (atRest) break
+        }
+        return frames
     }
 }

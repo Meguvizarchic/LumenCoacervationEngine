@@ -42,6 +42,7 @@ internal class ElasticOverflowPortal private constructor(
 ) : Drawable() {
     private var attached = false
     private var failed = false
+    private var drewOverflow = false
     private val clipProbe = Rect()
     private val outlineProbe = Outline()
     private val nativeRectangle = RectF()
@@ -103,27 +104,51 @@ internal class ElasticOverflowPortal private constructor(
             }
         }
         attached = false
+        drewOverflow = false
+    }
+
+    private fun isContainedInNativeClip(): Boolean {
+        if (!rectangularNativeClip) return false
+        val w = baselineCrop?.right ?: source.width
+        val h = baselineCrop?.bottom ?: source.height
+        val cropLeft = baselineCrop?.left ?: 0
+        val cropTop = baselineCrop?.top ?: 0
+        if (w <= cropLeft || h <= cropTop) return false
+        val scaleX = source.scaleX
+        val scaleY = source.scaleY
+        val x = sourceLeft + source.translationX + source.pivotX * (1f - scaleX)
+        val y = sourceTop + source.translationY + source.pivotY * (1f - scaleY)
+        return nativeRectangle.contains(
+            x + cropLeft * scaleX,
+            y + cropTop * scaleY,
+            x + w * scaleX,
+            y + h * scaleY
+        )
+    }
+
+    /** 仅当实际越出原生裁剪区或刚退回边界内需清理上一帧溢出绘制时才触发宿主 overlay 重绘。 */
+    fun invalidateIfOverflowing() {
+        if (!attached || failed) return
+        if (drewOverflow || !isContainedInNativeClip()) invalidateSelf()
     }
 
     override fun draw(canvas: Canvas) {
         if (!attached || failed) return
-        if (!geometryValid()) { fail(); return }
-        if (rectangularNativeClip) {
-            val scaleX = source.scaleX
-            val scaleY = source.scaleY
-            val x = sourceLeft + source.translationX + source.pivotX * (1f - scaleX)
-            val y = sourceTop + source.translationY + source.pivotY * (1f - scaleY)
+        if (isContainedInNativeClip()) {
             // Older Canvas backends can retain a conservative nonempty clip after DIFFERENCE.
             // A fully contained source has no overflow to record, irrespective of that result.
-            if (nativeRectangle.contains(x + (baselineCrop?.left ?: 0) * scaleX,
-                    y + (baselineCrop?.top ?: 0) * scaleY,
-                    x + (baselineCrop?.right ?: source.width) * scaleX,
-                    y + (baselineCrop?.bottom ?: source.height) * scaleY)) return
+            drewOverflow = false
+            return
         }
+        if (!geometryValid()) { fail(); return }
         val saved = canvas.save()
         try {
             if (!canvas.clipRect(0f, 0f, host.width.toFloat(), host.height.toFloat()) ||
-                !canvas.clipOutPath(nativeClip)) return
+                !canvas.clipOutPath(nativeClip)) {
+                drewOverflow = false
+                return
+            }
+            drewOverflow = true
             canvas.translate(sourceLeft + source.translationX, sourceTop + source.translationY)
             canvas.scale(source.scaleX, source.scaleY, source.pivotX, source.pivotY)
             val hasSource = if (baselineCrop != null) canvas.clipRect(baselineCrop)

@@ -37,6 +37,7 @@ import com.lumen.coacervation.engine.motion.MotionRect
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
 import java.lang.ref.WeakReference
+import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -132,6 +133,12 @@ public class LumenModalPresenter @JvmOverloads constructor(
     /** 当前最上层的弹窗。覆盖式子面板关闭后交还给被盖住的父面板。 */
     public var activeDialog: Dialog? = null
         private set
+
+    /** 活跃弹窗栈（含被子面板盖住的父面板）：非覆盖打开或 onDestroy 时一并收尾，防止 WindowLeaked。 */
+    private val dialogStack = ArrayDeque<Dialog>()
+    private val containers = WeakHashMap<Dialog, View>()
+    private val backdropBlurs = WeakHashMap<Dialog, ModalBackdropBlur>()
+    private val closingPlainDialogs = Collections.newSetFromMap(WeakHashMap<Dialog, Boolean>())
 
     /**
      * 弹窗 → 锚点收起入口。签名是 `(interactiveCommit, afterClose) -> handled`：`afterClose` 为空时用弹窗自己的
@@ -258,19 +265,50 @@ public class LumenModalPresenter @JvmOverloads constructor(
     @JvmOverloads
     public fun dismiss(dialog: Dialog, container: View, onDismissed: () -> Unit = {}) {
         if (anchoredClosers[dialog]?.invoke(false, onDismissed) == true) return
+        if (!closingPlainDialogs.add(dialog)) return
+        container.animate().cancel()
+        scrims[dialog]?.animate()?.cancel()
+        val blur = backdropBlurs[dialog]
+        val finishExit = {
+            blur?.apply(0f)
+            dismissAfterFinalFrame(dialog) {
+                closingPlainDialogs.remove(dialog)
+                onDismissed()
+            }
+        }
+        if (!ValueAnimator.areAnimatorsEnabled() || !container.isAttachedToWindow || !dialog.isShowing) {
+            container.scaleX = 0.92f
+            container.scaleY = 0.92f
+            container.alpha = 0f
+            scrims[dialog]?.alpha = 0f
+            blur?.apply(0f)
+            lumen.notifyPositionChanged()
+            finishExit()
+            return
+        }
         container.animate()
             .scaleX(0.92f).scaleY(0.92f).alpha(0f)
             .setDuration(180L)
             .setInterpolator(emphasizedAccelerate)
-            // 背板压暗层随卡片淡出；缩放会移动卡片里的玻璃表面，逐帧通知引擎按新位置重新采样。
+            // 背板压暗层与背景模糊随卡片淡出；缩放会移动卡片里的玻璃表面，逐帧通知引擎按新位置重新采样。
             .setUpdateListener {
+                blur?.apply(container.alpha)
                 scrims[dialog]?.alpha = container.alpha
                 lumen.notifyPositionChanged()
             }
             .setListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
-                    dialog.dismiss()
-                    onDismissed()
+                    if (cancelled) {
+                        closingPlainDialogs.remove(dialog)
+                        return
+                    }
+                    finishExit()
                 }
             })
             .start()
@@ -280,8 +318,21 @@ public class LumenModalPresenter @JvmOverloads constructor(
     public fun onDestroy() {
         presentationGeneration++
         subPanelRecoilAnchors.clear()
+        activeDialog?.let { containers.remove(it)?.animate()?.cancel() }
         activeDialog?.dismiss()
         activeDialog = null
+        dismissDialogs()
+    }
+
+    private fun dismissDialogs() {
+        closingPlainDialogs.clear()
+        while (dialogStack.isNotEmpty()) {
+            val stacked = dialogStack.removeLast()
+            containers.remove(stacked)?.animate()?.cancel()
+            scrims.remove(stacked)?.animate()?.cancel()
+            backdropBlurs.remove(stacked)
+            if (stacked.isShowing) runCatching { stacked.dismiss() }
+        }
     }
 
     /**
@@ -379,7 +430,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         anchorCornerRadiusPx: Float = Float.NaN,
         titleView: TextView? = null
     ) {
-        var recoilGeneration = ++presentationGeneration
+        val recoilGeneration = ++presentationGeneration
         val capturedRecoilAnchor = subPanelRecoilAnchors.remove(dialog)
         val returnRecoilAnchor = anchor?.let { WeakReference(it) } ?: capturedRecoilAnchor
         elastic?.clear()
@@ -389,15 +440,98 @@ public class LumenModalPresenter @JvmOverloads constructor(
         // 子面板要盖在父面板上，父面板就不能被硬关；关闭时再把它还回 activeDialog。
         val cover = coverBounds?.takeIf { it.isValid && anchorStyle == ModalAnchorStyle.CONTAINER }
         val coveredParent = if (cover != null) activeDialog?.takeIf { it.isShowing } else null
-        if (cover == null) activeDialog?.dismiss()
+        if (cover == null) {
+            activeDialog?.let { containers.remove(it)?.animate()?.cancel() }
+            activeDialog?.dismiss()
+            dismissDialogs()
+        }
         styleContent(container)
         LumenPanelScroll.prepare(container) { target ->
             lumen.installStretch(target) { dialog.isShowing && !activity.isFinishing && !activity.isDestroyed }
         }
         val density = density
         val cornerRadiusPx = style.cornerRadiusDp * density
+        val surfaceColor = lumen.palette.surface
+        val scrim = createModalScrim(cover)
+        val coveredContent = resolveCoveredContent(cover, coveredParent)
+        val backdropBlur = createModalBackdropBlur(dialog, cover, density)
+        val root = ModalCardRoot(activity)
+        val windowFrame = buildWindowFrame(scrim, root)
+        scrim?.let { scrims[dialog] = it }
+        val context = ModalPresentationContext(
+            dialog = dialog,
+            container = container,
+            density = density,
+            cornerRadiusPx = cornerRadiusPx,
+            surfaceColor = surfaceColor,
+            cover = cover,
+            coveredParent = coveredParent,
+            coveredContent = coveredContent,
+            scrim = scrim,
+            backdropBlur = backdropBlur,
+            root = root,
+            windowFrame = windowFrame,
+            returnRecoilAnchor = returnRecoilAnchor,
+            recoilGeneration = recoilGeneration,
+            onExpanded = onExpanded,
+            onBackDismiss = onBackDismiss
+        )
+        // 静态来源矩形只服务"来源在另一张弹窗里"：气泡要拿来源 ImageView 做图案交接，拿不到 View 就没有气泡可言。
+        val capturedAnchorBounds = anchorBounds
+            ?.takeIf { anchor == null && anchorStyle == ModalAnchorStyle.CONTAINER && it.isValid }
+        val resolvedAnchor = anchor?.takeIf {
+            it.isAttachedToWindow && it.width > 0 && it.height > 0 &&
+                (anchorStyle == ModalAnchorStyle.BUBBLE || ValueAnimator.areAnimatorsEnabled())
+        }?.let(::anchorBounds)
+            ?: capturedAnchorBounds?.takeIf { ValueAnimator.areAnimatorsEnabled() }
+        if (anchorStyle == ModalAnchorStyle.BUBBLE && resolvedAnchor != null) {
+            val initialPlacement = computeInitialBubblePlacement(resolvedAnchor, cornerRadiusPx, density)
+            if (initialPlacement != null) {
+                presentBubbleModal(context, anchor, resolvedAnchor, initialPlacement)
+                return
+            }
+        }
+        if (resolvedAnchor != null) {
+            presentContainerModal(
+                context = context,
+                preferredWidth = preferredWidth,
+                anchor = anchor,
+                capturedAnchorBounds = capturedAnchorBounds,
+                anchorCornerRadiusPx = anchorCornerRadiusPx,
+                cornerMode = cornerMode,
+                titleView = titleView
+            )
+        } else {
+            presentPlainModal(context, preferredWidth)
+        }
+    }
+
+    /** 单次呈现共享的窗口层、背板压暗、模糊与落地回弹上下文；仅在呈现期存活，零每帧分配。 */
+    private inner class ModalPresentationContext(
+        val dialog: Dialog,
+        val container: LinearLayout,
+        val density: Float,
+        val cornerRadiusPx: Float,
+        val surfaceColor: Int,
+        val cover: MotionRect?,
+        val coveredParent: Dialog?,
+        val coveredContent: View?,
+        val scrim: View?,
+        val backdropBlur: ModalBackdropBlur?,
+        val root: ModalCardRoot,
+        val windowFrame: FrameLayout,
+        val returnRecoilAnchor: WeakReference<View>?,
+        var recoilGeneration: Long,
+        val onExpanded: () -> Unit,
+        val onBackDismiss: () -> Unit
+    ) {
         // 由 dismiss 传进来的一次性收尾回调；为空时用弹窗自己的 onBackDismiss。每次弹窗独立一份，不能提到字段上。
         val pendingAnchoredAfterClose = AtomicReference<(() -> Unit)?>(null)
+
+        fun notifyExpanded() {
+            if (dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) onExpanded()
+        }
+
         fun startReturnRecoil(landing: ReturnRecoilLanding): ElasticReturnRecoil? {
             val source = returnRecoilAnchor?.get() ?: return null
             if (presentationGeneration != recoilGeneration || activity.isFinishing || activity.isDestroyed ||
@@ -407,145 +541,47 @@ public class LumenModalPresenter @JvmOverloads constructor(
                 lumen.notifyPositionChanged(view)
             })?.also { it.pressTextsIn(source) }
         }
-        // 静态来源矩形只服务"来源在另一张弹窗里"：气泡要拿来源 ImageView 做图案交接，拿不到 View 就没有气泡可言。
-        val capturedAnchorBounds = anchorBounds
-            ?.takeIf { anchor == null && anchorStyle == ModalAnchorStyle.CONTAINER && it.isValid }
-        // 实时 View 永远优先：退场和旋转必须每次重新解析，缓存来源会让旋转后用上陈旧矩形。
-        fun resolveAnchorOnScreen(): MotionRect? = anchor?.let(::anchorBounds) ?: capturedAnchorBounds
-        val resolvedAnchor = anchor?.takeIf {
-            it.isAttachedToWindow && it.width > 0 && it.height > 0 &&
-                (anchorStyle == ModalAnchorStyle.BUBBLE || ValueAnimator.areAnimatorsEnabled())
-        }?.let(::anchorBounds)
-            ?: capturedAnchorBounds?.takeIf { ValueAnimator.areAnimatorsEnabled() }
-        fun placeBubble(target: MotionRect, width: Float, height: Float) =
-            BubblePlacementSpec.place(
-                anchor = target,
-                windowWidth = width,
-                windowHeight = height,
-                desiredWidth = style.bubbleWidthDp * density,
-                maxWidthPx = style.bubbleWidthDp * density,
-                sideMarginPx = style.bubbleSideMarginDp * density,
-                edgeMarginPx = style.bubbleEdgeMarginDp * density,
-                gapPx = style.bubbleGapDp * density,
-                tailHeightPx = style.bubbleTailHeightDp * density,
-                tailHalfWidthPx = style.bubbleTailHalfWidthDp * density,
-                cornerRadiusPx = cornerRadiusPx
-            )
-        val bubblePlacement = if (anchorStyle == ModalAnchorStyle.BUBBLE && resolvedAnchor != null) {
-            // 用 Activity 窗口而不是整块屏幕：分屏、自由窗口、折叠屏里窗口比屏幕小，还可能不在屏幕原点（§15.3）。
-            // 首次摆位之后，updateBubbleGeometry 会在首帧前按弹窗根的真实坐标再算一次。
-            val decor = activity.window.decorView
-            val decorOrigin = IntArray(2).also(decor::getLocationOnScreen)
-            val windowWidth = decor.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
-            val windowHeight = decor.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
-            placeBubble(
-                MotionRect(resolvedAnchor.left - decorOrigin[0], resolvedAnchor.top - decorOrigin[1],
-                    resolvedAnchor.right - decorOrigin[0], resolvedAnchor.bottom - decorOrigin[1]),
-                windowWidth.toFloat(), windowHeight.toFloat()
-            )
-        } else {
-            null
-        }
-        val originalPaddingTop = container.paddingTop
-        val originalPaddingBottom = container.paddingBottom
-        val modalBackground = container.background
-        fun applyBubbleSurface(placement: BubblePlacement) {
-            // 小角占掉整体高度的一条，内容要让开，否则文字会压在尖上。
-            val tailPadding = (style.bubbleTailHeightDp * density).toInt()
-            container.setPadding(
-                container.paddingLeft,
-                originalPaddingTop + if (placement.tailEdge == BubbleTailEdge.TOP) tailPadding else 0,
-                container.paddingRight,
-                originalPaddingBottom + if (placement.tailEdge == BubbleTailEdge.BOTTOM) tailPadding else 0
-            )
-            // 材质背景移交独立表面；正文保持原生尺寸。
-            container.background = null
-        }
-        if (bubblePlacement != null) {
-            applyBubbleSurface(bubblePlacement)
-            // 小角那条只在 container 的 padding 里，不在画出来的表面里；记下来，子面板才能按可见表面对齐。
-            val tailPadding = (style.bubbleTailHeightDp * density).toInt()
-            surfaceInsets[dialog] = Rect(
-                0,
-                if (bubblePlacement.tailEdge == BubbleTailEdge.TOP) tailPadding else 0,
-                0,
-                if (bubblePlacement.tailEdge == BubbleTailEdge.BOTTOM) tailPadding else 0
-            )
-            container.scaleX = 1f
-            container.scaleY = 1f
-            container.elevation = 0f
-        }
-        val surfaceColor = lumen.palette.surface
-        val bubbleLayer = if (bubblePlacement != null) {
-            BubblePanelLayer(activity, container, anchor as? ImageView,
-                modalBackground ?: lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
-                lumen.modalBackground(surfaceColor, 0f), surfaceColor,
-                cornerRadiusPx, style.bubbleTailHeightDp * density,
-                style.bubbleTailHalfWidthDp * density).apply { setPlacement(bubblePlacement) }
-        } else null
-        val morphLayer = resolvedAnchor?.takeIf { bubblePlacement == null }
-            ?.let {
-                IconAnchoredMotionLayer(
-                    activity,
-                    // 所有锚点弹窗都把卡片表面托管给持久表面 View：形变首尾与落定画的是同一个 Drawable，
-                    // 落定瞬间不再有 drawable 交接。覆盖式面板沿用此路径。
-                    surfaceBackground = modalBackground ?: lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
-                    fallbackColor = surfaceColor,
-                    surfaceRadiusPx = cornerRadiusPx,
-                    surfaceElevation = if (cover == null) container.elevation else 0f
-                ).also { layer ->
-                    if (layer.usesPersistentSurface) {
-                        // 填充、描边与投影始终归承载表面；正文只负责内容动画。
-                        container.background = null
-                        container.elevation = 0f
-                    }
-                }
-            }
+    }
+
+    private fun createModalScrim(cover: MotionRect?): View? {
         // 窗口内压暗层：盖在卡片之下、整窗铺开，随卡片/形变进度同步淡入淡出——平台 dim（FLAG_DIM_BEHIND）
         // 不可动画，且会硬切在自绘的形变/气泡入场之前。叠在父面板上的子面板不再加一层：父面板那层还在。
-        val scrim = if (cover == null) View(activity).apply {
+        return if (cover == null) View(activity).apply {
             setBackgroundColor(scrimColor())
             alpha = 0f
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = false
         } else null
-        val root = ModalCardRoot(activity).apply {
-            val cardParams = if (bubblePlacement != null) {
-                FrameLayout.LayoutParams(bubblePlacement.width.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    // 几何来自物理屏幕坐标，不能在 RTL 下再次镜像。
-                    gravity = Gravity.TOP or Gravity.LEFT
-                    leftMargin = bubblePlacement.left.toInt()
-                    topMargin = bubblePlacement.top.toInt()
-                }
-            } else if (cover != null) {
-                // 真正的 margin 要等 root 拿到屏幕位置才算得准，见 applyCoverPlacement()。
-                FrameLayout.LayoutParams(cover.width.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-                    .apply { gravity = Gravity.TOP or Gravity.LEFT }
-            } else {
-                FrameLayout.LayoutParams(
-                    preferredWidth ?: ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.CENTER
-                    val margin = (style.centeredMarginDp * density).toInt()
-                    setMargins(margin, 0, margin, 0)
-                }
-            }
-            if (bubbleLayer != null) {
-                bubbleLayer.setContentLayoutParams(cardParams)
-                addView(bubbleLayer, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            } else if (morphLayer != null) {
-                // 承载层必须全屏：outline 要从来源一路长到屏幕中央的卡片，折叠端矩形本来就落在卡片之外。
-                morphLayer.addView(container, cardParams)
-                addView(morphLayer, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            } else {
-                addView(container, cardParams)
-            }
+    }
+
+    /**
+     * 被盖住的父面板：形变末段让它的**卡片层**淡出，终态只剩子面板那一条描边（两条半透明描边重合会叠成更亮的
+     * 一条）。绝不能淡整张 decorView——父面板的压暗层就在那张 decorView 里，而子面板按"父面板那层还在"
+     * 的前提故意没有自己的压暗层，一起淡没就是全屏变亮。父面板窗口层的孩子是 [scrim, root]，取非 scrim 的那个。
+     */
+    private fun resolveCoveredContent(cover: MotionRect?, coveredParent: Dialog?): View? {
+        if (cover == null) return null
+        return coveredParent?.let { parent ->
+            val parentScrim = scrims[parent]
+            val parentRoot = parentScrim?.parent as? ViewGroup
+            val cardLayer = if (parentRoot == null) null else (0 until parentRoot.childCount)
+                .map(parentRoot::getChildAt)
+                .firstOrNull { it !== parentScrim }
+            cardLayer ?: parent.window?.decorView
         }
-        // 窗口铺满整屏，压暗层在最外层盖住状态栏与导航栏；root 按系统栏内缩，卡片、气泡、覆盖式面板仍以 root
-        // 为坐标原点。来源工程原来窗口避开系统栏，打开面板后状态栏一条不被压暗。
+    }
+
+    /** 背景浅毛玻璃：跟着弹窗自己的进度渐进。子面板不再叠一层（父面板那层还在）。 */
+    private fun createModalBackdropBlur(dialog: Dialog, cover: MotionRect?, density: Float): ModalBackdropBlur? =
+        if (cover != null) null else ModalBackdropBlur.createOrNull(
+            window = dialog.window,
+            userEnabled = style.backdropBlur,
+            materialYouSkin = !lumen.isLiquidEffective,
+            density = density
+        )
+
+    /** 窗口铺满整屏，压暗层在最外层盖住状态栏与导航栏；root 按系统栏内缩，卡片、气泡、覆盖式面板仍以 root 为原点。 */
+    private fun buildWindowFrame(scrim: View?, root: ModalCardRoot): FrameLayout {
         val windowFrame = FrameLayout(activity).apply {
             scrim?.let {
                 addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -564,140 +600,188 @@ public class LumenModalPresenter @JvmOverloads constructor(
             }
             insets
         }
-        // 子面板贴到父面板矩形上。两张 Dialog 的窗口原点不保证相同（状态栏、adjustPan），每次都拿 root 的屏幕位置换算。
-        val coverLocation = IntArray(2)
-        fun applyCoverPlacement(): Boolean {
-            val target = cover ?: return false
-            if (root.width <= 0 || root.height <= 0) return false
-            root.getLocationOnScreen(coverLocation)
-            val params = container.layoutParams as? FrameLayout.LayoutParams ?: return false
-            val left = (target.left - coverLocation[0]).toInt()
-            val top = (target.top - coverLocation[1]).toInt()
-            val width = target.width.toInt()
-            // 高度必须**算出来写死**，不能用 WRAP_CONTENT + minimumHeight：后者在 FrameLayout 里会被剩余空间
-            // 撑到窗口底部。先按目标宽度量一次自然高度，取"父面板高度"与"内容高度"的较大值。
-            container.measure(
-                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            )
-            val height = maxOf(target.height.toInt(), container.measuredHeight)
-            var changed = false
-            if (params.width != width) { params.width = width; changed = true }
-            if (params.height != height) { params.height = height; changed = true }
-            if (params.leftMargin != left) { params.leftMargin = left; changed = true }
-            if (params.topMargin != top) { params.topMargin = top; changed = true }
-            if (changed) container.requestLayout()
-            return changed
+        return windowFrame
+    }
+
+    @Suppress("RtlHardcoded")
+    private fun buildCardLayoutParams(
+        cover: MotionRect?,
+        preferredWidth: Int?,
+        density: Float
+    ): FrameLayout.LayoutParams = if (cover != null) {
+        // 真正的 margin 要等 root 拿到屏幕位置才算得准，见 applyCoverPlacement()。
+        FrameLayout.LayoutParams(cover.width.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { gravity = Gravity.TOP or Gravity.LEFT }
+    } else {
+        FrameLayout.LayoutParams(
+            preferredWidth ?: ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER
+            val margin = (style.centeredMarginDp * density).toInt()
+            setMargins(margin, 0, margin, 0)
         }
-        var currentBubblePlacement = bubblePlacement
-        var bubbleAnchor = resolvedAnchor
-        fun notifyExpanded() {
-            if (dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) onExpanded()
-        }
-        // 被盖住的父面板：形变末段让它的**卡片层**淡出，终态只剩子面板那一条描边（两条半透明描边重合会叠成更亮的
-        // 一条）。绝不能淡整张 decorView——父面板的压暗层就在那张 decorView 里，而子面板按"父面板那层还在"
-        // 的前提故意没有自己的压暗层，一起淡没就是全屏变亮。父面板窗口层的孩子是 [scrim, root]，取非 scrim 的那个。
-        val coveredContent = if (cover != null) coveredParent?.let { parent ->
-            val parentScrim = scrims[parent]
-            val parentRoot = parentScrim?.parent as? ViewGroup
-            val cardLayer = if (parentRoot == null) null else (0 until parentRoot.childCount)
-                .map(parentRoot::getChildAt)
-                .firstOrNull { it !== parentScrim }
-            cardLayer ?: parent.window?.decorView
-        } else null
-        // 背景浅毛玻璃：跟着弹窗自己的进度渐进。子面板不再叠一层（父面板那层还在）。
-        val backdropBlur = if (cover != null) null else ModalBackdropBlur.createOrNull(
-            window = dialog.window,
-            userEnabled = style.backdropBlur,
-            materialYouSkin = !lumen.isLiquidEffective,
-            density = density
+    }
+
+    private fun placeBubble(
+        target: MotionRect,
+        width: Float,
+        height: Float,
+        cornerRadiusPx: Float,
+        density: Float
+    ): BubblePlacement? = BubblePlacementSpec.place(
+        anchor = target,
+        windowWidth = width,
+        windowHeight = height,
+        desiredWidth = style.bubbleWidthDp * density,
+        maxWidthPx = style.bubbleWidthDp * density,
+        sideMarginPx = style.bubbleSideMarginDp * density,
+        edgeMarginPx = style.bubbleEdgeMarginDp * density,
+        gapPx = style.bubbleGapDp * density,
+        tailHeightPx = style.bubbleTailHeightDp * density,
+        tailHalfWidthPx = style.bubbleTailHalfWidthDp * density,
+        cornerRadiusPx = cornerRadiusPx
+    )
+
+    private fun computeInitialBubblePlacement(
+        resolvedAnchor: MotionRect,
+        cornerRadiusPx: Float,
+        density: Float
+    ): BubblePlacement? {
+        // 用 Activity 窗口而不是整块屏幕：分屏、自由窗口、折叠屏里窗口比屏幕小，还可能不在屏幕原点（§15.3）。
+        // 首次摆位之后，updateBubbleGeometry 会在首帧前按弹窗根的真实坐标再算一次。
+        val decor = activity.window.decorView
+        val decorOrigin = IntArray(2).also(decor::getLocationOnScreen)
+        val windowWidth = decor.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+        val windowHeight = decor.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
+        return placeBubble(
+            MotionRect(resolvedAnchor.left - decorOrigin[0], resolvedAnchor.top - decorOrigin[1],
+                resolvedAnchor.right - decorOrigin[0], resolvedAnchor.bottom - decorOrigin[1]),
+            windowWidth.toFloat(),
+            windowHeight.toFloat(),
+            cornerRadiusPx,
+            density
         )
-        scrim?.let { scrims[dialog] = it }
-        val bubbleController = if (bubbleLayer != null) {
-            BubbleMotionController(
-                layer = bubbleLayer,
-                onFrame = { progress ->
-                    backdropBlur?.apply(progress)
-                    scrim?.alpha = progress
-                    coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
-                },
-                onExpanded = ::notifyExpanded,
-                onContentMoved = { lumen.notifyPositionChanged() },
-                onClosed = {
-                    dismissAfterFinalFrame(dialog) {
-                        (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
-                    }
-                }
-            ).also { it.onReturnRecoil = ::startReturnRecoil }
-        } else {
-            null
+    }
+
+    /** 子面板贴到父面板矩形上。两张 Dialog 的窗口原点不保证相同（状态栏、adjustPan），每次拿 root 屏位换算。 */
+    private fun applyCoverPlacement(
+        cover: MotionRect?,
+        root: View,
+        container: View,
+        coverLocation: IntArray
+    ): Boolean {
+        val target = cover ?: return false
+        if (root.width <= 0 || root.height <= 0) return false
+        root.getLocationOnScreen(coverLocation)
+        val params = container.layoutParams as? FrameLayout.LayoutParams ?: return false
+        val left = (target.left - coverLocation[0]).toInt()
+        val top = (target.top - coverLocation[1]).toInt()
+        val width = target.width.toInt()
+        // 高度必须**算出来写死**，不能用 WRAP_CONTENT + minimumHeight：后者在 FrameLayout 里会被剩余空间
+        // 撑到窗口底部。先按目标宽度量一次自然高度，取"父面板高度"与"内容高度"的较大值。
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val height = maxOf(target.height.toInt(), container.measuredHeight)
+        var changed = false
+        if (params.width != width) { params.width = width; changed = true }
+        if (params.height != height) { params.height = height; changed = true }
+        if (params.leftMargin != left) { params.leftMargin = left; changed = true }
+        if (params.topMargin != top) { params.topMargin = top; changed = true }
+        if (changed) container.requestLayout()
+        return changed
+    }
+
+    @Suppress("RtlHardcoded")
+    private fun presentBubbleModal(
+        context: ModalPresentationContext,
+        anchor: View?,
+        resolvedAnchor: MotionRect,
+        initialPlacement: BubblePlacement
+    ) {
+        val dialog = context.dialog
+        val container = context.container
+        val root = context.root
+        val density = context.density
+        val cornerRadiusPx = context.cornerRadiusPx
+        val surfaceColor = context.surfaceColor
+        val backdropBlur = context.backdropBlur
+        val scrim = context.scrim
+        val coveredContent = context.coveredContent
+        val originalPaddingTop = container.paddingTop
+        val originalPaddingBottom = container.paddingBottom
+        val modalBackground = container.background
+        fun applyBubbleSurface(placement: BubblePlacement) {
+            // 小角占掉整体高度的一条，内容要让开，否则文字会压在尖上。
+            val tailPadding = (style.bubbleTailHeightDp * density).toInt()
+            container.setPadding(
+                container.paddingLeft,
+                originalPaddingTop + if (placement.tailEdge == BubbleTailEdge.TOP) tailPadding else 0,
+                container.paddingRight,
+                originalPaddingBottom + if (placement.tailEdge == BubbleTailEdge.BOTTOM) tailPadding else 0
+            )
+            // 材质背景移交独立表面；正文保持原生尺寸。
+            container.background = null
         }
-        val titleMotion = if (morphLayer != null) {
-            ModalTitleMotion.create(anchor, titleView ?: (container.getChildAt(0) as? TextView), root)
-                ?.also { title ->
-                    // 承载层带 elevation 后 Z>0，会把 Z=0 的兄弟盖到表面之下；飞行标题只抬 Z 序（空 outline，
-                    // 自身不投影），保持在面板之上。
-                    title.elevation = morphLayer.elevation + 1f
-                    root.addView(title, FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                }
-        } else null
-        val morphController = if (morphLayer != null && resolvedAnchor != null) {
-            // 形变不缩放卡片（缩放会把文字压扁），只驱动 outline + alpha，因此先抹掉缩放入场准备的 0.85。
-            container.scaleX = 1f
-            container.scaleY = 1f
-            IconAnchoredMotionController(
-                layer = morphLayer,
-                content = container,
-                // 必须和卡片用**同一种**背景（MODAL），不能用 MOTION_SURFACE：后者是为全屏容器形变准备的半透明
-                // "运动表面"，用在这里会让飞入过程变成一团能透看底页的鬼影。
-                surfaceDrawable = lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
-                resolveGeometry = {
-                    resolveAnchorOnScreen()?.let { currentAnchor ->
-                        val liveAnchor = anchor?.takeIf { it.isAttachedToWindow }
-                        resolveIconAnchoredGeometry(morphLayer, container, currentAnchor,
-                            liveAnchor?.declaredCornerRadius() ?: anchorCornerRadiusPx, cornerMode)
-                    }
-                },
-                titleMotion = titleMotion,
-                onFrame = { progress ->
-                    backdropBlur?.apply(progress)
-                    scrim?.alpha = progress
-                    coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
-                    // 父面板在子面板当前覆盖的区域里按子面板不透明度让位：外轮廓不回缩、开头不露底、结尾不叠亮。
-                    (coveredContent as? ModalCardRoot)?.excludeMotionSurface(morphLayer, morphLayer.alpha)
-                },
-                onExpanded = ::notifyExpanded,
-                onContentMoved = { lumen.notifyPositionChanged() },
-                onClosed = {
-                    dismissAfterFinalFrame(dialog) {
-                        (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
-                    }
-                }
-            ).also { it.onReturnRecoil = ::startReturnRecoil }
-        } else {
-            null
+        applyBubbleSurface(initialPlacement)
+        // 小角那条只在 container 的 padding 里，不在画出来的表面里；记下来，子面板才能按可见表面对齐。
+        val tailPadding = (style.bubbleTailHeightDp * density).toInt()
+        surfaceInsets[dialog] = Rect(
+            0,
+            if (initialPlacement.tailEdge == BubbleTailEdge.TOP) tailPadding else 0,
+            0,
+            if (initialPlacement.tailEdge == BubbleTailEdge.BOTTOM) tailPadding else 0
+        )
+        container.scaleX = 1f
+        container.scaleY = 1f
+        container.elevation = 0f
+        val bubbleLayer = BubblePanelLayer(
+            activity,
+            container,
+            anchor as? ImageView,
+            modalBackground ?: lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
+            lumen.modalBackground(surfaceColor, 0f),
+            surfaceColor,
+            cornerRadiusPx,
+            style.bubbleTailHeightDp * density,
+            style.bubbleTailHalfWidthDp * density
+        ).apply { setPlacement(initialPlacement) }
+        val cardParams = FrameLayout.LayoutParams(initialPlacement.width.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            // 几何来自物理屏幕坐标，不能在 RTL 下再次镜像。
+            gravity = Gravity.TOP or Gravity.LEFT
+            leftMargin = initialPlacement.left.toInt()
+            topMargin = initialPlacement.top.toInt()
         }
-        // 登记收起入口：所有 dismiss() 由此自动走对应的收起动画。
-        val anchoredCloser: ((Boolean, (() -> Unit)?) -> Boolean)? = when {
-            bubbleController != null -> { interactive, after ->
-                // 关闭按钮后紧接返回键不能覆盖第一次关闭的业务回调。
-                if (!bubbleController.isClosing) {
-                    recoilGeneration = presentationGeneration
-                    pendingAnchoredAfterClose.set(after)
+        bubbleLayer.setContentLayoutParams(cardParams)
+        root.addView(bubbleLayer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val bubbleController = BubbleMotionController(
+            layer = bubbleLayer,
+            onFrame = { progress ->
+                backdropBlur?.apply(progress)
+                scrim?.alpha = progress
+                coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
+            },
+            onExpanded = context::notifyExpanded,
+            onContentMoved = { lumen.notifyPositionChanged() },
+            onClosed = {
+                dismissAfterFinalFrame(dialog) {
+                    (context.pendingAnchoredAfterClose.getAndSet(null) ?: context.onBackDismiss).invoke()
                 }
-                bubbleController.requestClose(interactive)
             }
-            morphController != null -> { interactive, after ->
-                if (!morphController.isClosing) {
-                    recoilGeneration = presentationGeneration
-                    pendingAnchoredAfterClose.set(after)
-                }
-                morphController.requestClose(interactive)
+        ).also { it.onReturnRecoil = context::startReturnRecoil }
+        val anchoredCloser: (Boolean, (() -> Unit)?) -> Boolean = { interactive, after ->
+            // 关闭按钮后紧接返回键不能覆盖第一次关闭的业务回调。
+            if (!bubbleController.isClosing) {
+                context.recoilGeneration = presentationGeneration
+                context.pendingAnchoredAfterClose.set(after)
             }
-            else -> null
+            bubbleController.requestClose(interactive)
         }
-        if (anchoredCloser != null) anchoredClosers[dialog] = anchoredCloser
+        var currentBubblePlacement: BubblePlacement? = initialPlacement
+        var bubbleAnchor: MotionRect? = resolvedAnchor
         val bubbleRootLocation = IntArray(2)
         val bubbleSourceLocation = IntArray(2)
         var bubbleLaidOut = false
@@ -708,7 +792,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         var previousBubbleRight = Int.MIN_VALUE
         var previousBubbleBottom = Int.MIN_VALUE
         fun updateBubbleGeometry(): Boolean {
-            if (bubbleController == null || bubbleController.isClosing || root.width <= 0 || root.height <= 0) return false
+            if (bubbleController.isClosing || root.width <= 0 || root.height <= 0) return false
             val source = anchor ?: return false
             if (!source.isAttachedToWindow) return false
             root.getLocationOnScreen(bubbleRootLocation)
@@ -717,7 +801,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
             val x = (bubbleSourceLocation[0] - bubbleRootLocation[0]).toFloat()
             val y = (bubbleSourceLocation[1] - bubbleRootLocation[1]).toFloat()
             val localAnchor = MotionRect(x, y, x + source.width, y + source.height)
-            val placement = placeBubble(localAnchor, root.width.toFloat(), root.height.toFloat()) ?: return false
+            val placement = placeBubble(localAnchor, root.width.toFloat(), root.height.toFloat(),
+                cornerRadiusPx, density) ?: return false
             val params = container.layoutParams as FrameLayout.LayoutParams
             val top = BubblePlacementSpec.resolveTop(placement, localAnchor, container.height.toFloat(),
                 style.bubbleGapDp * density, style.bubbleEdgeMarginDp * density).toInt()
@@ -735,8 +820,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
             bubbleGeometryPending = bubbleGeometryPending || geometryChanged || actualBoundsChanged
             bubbleAnchor = localAnchor
             if (shapeChanged) applyBubbleSurface(placement)
-            bubbleLayer?.setPlacement(placement)
-            bubbleLayer?.setAnchor(localAnchor)
+            bubbleLayer.setPlacement(placement)
+            bubbleLayer.setAnchor(localAnchor)
             currentBubblePlacement = placement
             previousBubbleHeight = container.height
             if (layoutChanged) {
@@ -756,28 +841,157 @@ public class LumenModalPresenter @JvmOverloads constructor(
             }
             return layoutChanged
         }
-        val bubbleLayoutListener = if (bubbleController != null) {
-            ViewTreeObserver.OnGlobalLayoutListener { updateBubbleGeometry() }
-                .also { root.viewTreeObserver.addOnGlobalLayoutListener(it) }
-        } else null
-        val recoilLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            val hadLayout = oldRight > oldLeft && oldBottom > oldTop
-            if (hadLayout && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
-                bubbleController?.invalidateReturnRecoil()
-                morphController?.invalidateReturnRecoil()
+        val bubbleLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateBubbleGeometry() }
+            .also { root.viewTreeObserver.addOnGlobalLayoutListener(it) }
+        configureModalWindow(dialog, context.windowFrame)
+        showAndWireModal(
+            context = context,
+            bubbleController = bubbleController,
+            anchoredCloser = anchoredCloser,
+            bubbleLayoutListener = bubbleLayoutListener
+        )
+        // 在实际 Dialog 坐标和最终测量尺寸就绪后才开始，避免先闪一帧或从错误位置展开。
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (updateBubbleGeometry() || container.isLayoutRequested) return false
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                if (!dialog.isShowing || bubbleController.isClosing) return true
+                bubbleLaidOut = true
+                bubbleController.prepareFirstFrame()
+                bubbleController.startEntry()
+                return true
+            }
+        })
+    }
+
+    private fun presentContainerModal(
+        context: ModalPresentationContext,
+        preferredWidth: Int?,
+        anchor: View?,
+        capturedAnchorBounds: MotionRect?,
+        anchorCornerRadiusPx: Float,
+        cornerMode: MorphCornerMode,
+        titleView: TextView?
+    ) {
+        val dialog = context.dialog
+        val container = context.container
+        val root = context.root
+        val cover = context.cover
+        val density = context.density
+        val cornerRadiusPx = context.cornerRadiusPx
+        val surfaceColor = context.surfaceColor
+        val backdropBlur = context.backdropBlur
+        val scrim = context.scrim
+        val coveredContent = context.coveredContent
+        val modalBackground = container.background
+        val morphLayer = IconAnchoredMotionLayer(
+            activity,
+            // 所有锚点弹窗都把卡片表面托管给持久表面 View：形变首尾与落定画的是同一个 Drawable，
+            // 落定瞬间不再有 drawable 交接。覆盖式面板沿用此路径。
+            surfaceBackground = modalBackground ?: lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
+            fallbackColor = surfaceColor,
+            surfaceRadiusPx = cornerRadiusPx,
+            surfaceElevation = if (cover == null) container.elevation else 0f
+        ).also { layer ->
+            if (layer.usesPersistentSurface) {
+                // 填充、描边与投影始终归承载表面；正文只负责内容动画。
+                container.background = null
+                container.elevation = 0f
             }
         }
-        root.addOnLayoutChangeListener(recoilLayoutListener)
-        container.addOnLayoutChangeListener(recoilLayoutListener)
-        morphLayer?.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        val cardParams = buildCardLayoutParams(cover, preferredWidth, density)
+        // 承载层必须全屏：outline 要从来源一路长到屏幕中央的卡片，折叠端矩形本来就落在卡片之外。
+        morphLayer.addView(container, cardParams)
+        root.addView(morphLayer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val titleMotion = ModalTitleMotion.create(anchor, titleView ?: (container.getChildAt(0) as? TextView), root)
+            ?.also { title ->
+                // 承载层带 elevation 后 Z>0，会把 Z=0 的兄弟盖到表面之下；飞行标题只抬 Z 序（空 outline，
+                // 自身不投影），保持在面板之上。
+                title.elevation = morphLayer.elevation + 1f
+                root.addView(title, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+        // 形变不缩放卡片（缩放会把文字压扁），只驱动 outline + alpha，因此先抹掉缩放入场准备的 0.85。
+        container.scaleX = 1f
+        container.scaleY = 1f
+        // 实时 View 永远优先：退场和旋转必须每次重新解析，缓存来源会让旋转后用上陈旧矩形。
+        fun resolveAnchorOnScreen(): MotionRect? = anchor?.let(::anchorBounds) ?: capturedAnchorBounds
+        val morphController = IconAnchoredMotionController(
+            layer = morphLayer,
+            content = container,
+            // 必须和卡片用**同一种**背景（MODAL），不能用 MOTION_SURFACE：后者是为全屏容器形变准备的半透明
+            // "运动表面"，用在这里会让飞入过程变成一团能透看底页的鬼影。
+            surfaceDrawable = lumen.modalBackground(surfaceColor, style.cornerRadiusDp),
+            resolveGeometry = {
+                resolveAnchorOnScreen()?.let { currentAnchor ->
+                    val liveAnchor = anchor?.takeIf { it.isAttachedToWindow }
+                    resolveIconAnchoredGeometry(morphLayer, container, currentAnchor,
+                        liveAnchor?.declaredCornerRadius() ?: anchorCornerRadiusPx, cornerMode)
+                }
+            },
+            titleMotion = titleMotion,
+            onFrame = { progress ->
+                backdropBlur?.apply(progress)
+                scrim?.alpha = progress
+                coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
+                // 父面板在子面板当前覆盖的区域里按子面板不透明度让位：外轮廓不回缩、开头不露底、结尾不叠亮。
+                (coveredContent as? ModalCardRoot)?.excludeMotionSurface(morphLayer, morphLayer.alpha)
+            },
+            onExpanded = context::notifyExpanded,
+            onContentMoved = { lumen.notifyPositionChanged() },
+            onClosed = {
+                dismissAfterFinalFrame(dialog) {
+                    (context.pendingAnchoredAfterClose.getAndSet(null) ?: context.onBackDismiss).invoke()
+                }
+            }
+        ).also { it.onReturnRecoil = context::startReturnRecoil }
+        val anchoredCloser: (Boolean, (() -> Unit)?) -> Boolean = { interactive, after ->
+            if (!morphController.isClosing) {
+                context.recoilGeneration = presentationGeneration
+                context.pendingAnchoredAfterClose.set(after)
+            }
+            morphController.requestClose(interactive)
+        }
+        morphLayer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val hadLayout = (oldRight - oldLeft) > 0 && (oldBottom - oldTop) > 0
             val resized = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
             // 旋转/分屏/输入法改变窗口后旧矩形失效，直接落到稳定端而不是继续按旧几何插值。
-            if (hadLayout && resized && morphController?.isExpanded == false) {
+            if (hadLayout && resized && !morphController.isExpanded) {
                 morphController.handleWindowSizeChange()
             }
         }
+        configureModalWindow(dialog, context.windowFrame)
+        showAndWireModal(
+            context = context,
+            morphController = morphController,
+            anchoredCloser = anchoredCloser
+        )
+        val coverLocation = IntArray(2)
+        // 必须在首帧绘制**之前**压到来源端，否则会先闪一帧完整卡片再跳回来源。
+        morphLayer.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                // 先把卡片摆到父面板矩形上再压首帧：位置还没定就 prepareFirstFrame，展开端会按旧矩形算。
+                if (applyCoverPlacement(cover, root, container, coverLocation) ||
+                    (cover != null && container.isLayoutRequested)
+                ) return false
+                morphLayer.viewTreeObserver.removeOnPreDrawListener(this)
+                if (!dialog.isShowing || morphController.isClosing) return true
+                if (!morphController.prepareFirstFrame()) {
+                    // 尺寸未就绪或几何非法：直接落到展开端，不留半截形状。
+                    morphController.snapToExpanded()
+                    return true
+                }
+                morphLayer.post {
+                    if (dialog.isShowing && !morphController.isClosing) morphController.startEntry()
+                }
+                return true
+            }
+        })
+    }
 
+    /** 配置铺满系统栏的无动画透明弹窗窗口，并清除平台弹窗根链上的 fitsSystemWindows。 */
+    private fun configureModalWindow(dialog: Dialog, windowFrame: FrameLayout) {
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -823,11 +1037,39 @@ public class LumenModalPresenter @JvmOverloads constructor(
             fitAncestor.setPadding(0, 0, 0, 0)
             fitAncestor = fitAncestor.parent as? View
         }
-        val releaseElasticInteraction = elastic?.installDialog(dialog) ?: {}
         // **必须在 setContentView 之后**：`PhoneWindow.generateLayout()` 会从主题里重新读 `windowAnimationStyle`
         // 覆盖掉之前写的 0。本呈现器的动画都是手绘的，窗口动画只会叠在上面捣乱：`dismiss()` 同步移窗，
         // 窗口退出动画搬的是**最后一次真正绘制**的那一帧，末帧的飞行标题会被拖着"往上飘走并淡出"。
         dialog.window?.setWindowAnimations(0)
+    }
+
+    /** 安装长按弹性、系统返回（手势/三键）与关闭清理监听，完成入栈、显示与返回回调注册。 */
+    @Suppress("GestureBackNavigation")
+    private fun showAndWireModal(
+        context: ModalPresentationContext,
+        bubbleController: BubbleMotionController? = null,
+        morphController: IconAnchoredMotionController? = null,
+        anchoredCloser: ((Boolean, (() -> Unit)?) -> Boolean)? = null,
+        bubbleLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    ) {
+        val dialog = context.dialog
+        val container = context.container
+        val root = context.root
+        val scrim = context.scrim
+        val backdropBlur = context.backdropBlur
+        val coveredContent = context.coveredContent
+        val coveredParent = context.coveredParent
+        if (anchoredCloser != null) anchoredClosers[dialog] = anchoredCloser
+        val recoilLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val hadLayout = oldRight > oldLeft && oldBottom > oldTop
+            if (hadLayout && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                bubbleController?.invalidateReturnRecoil()
+                morphController?.invalidateReturnRecoil()
+            }
+        }
+        root.addOnLayoutChangeListener(recoilLayoutListener)
+        container.addOnLayoutChangeListener(recoilLayoutListener)
+        val releaseElasticInteraction = elastic?.installDialog(dialog) ?: {}
         // 系统返回（手势与三键）收敛到同一退场。API 34+ 注册带进度的回调：手势拖动时预览缩小、取消回弹、
         // 松手从预览态无缝续接退场；API 33 的普通回调没有进度，松手才动画；三键导航走 KEYCODE_BACK。
         // dismissing 防重入：退场一旦启动，后续手势/按键回调一律忽略——四个回调都要判，`onBackStarted` 尤其
@@ -838,7 +1080,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
             dismissing = true
             // 锚点动画接管失败（几何不可用）时回落到缩放退场，不留半截形状。
             if (anchoredCloser?.invoke(interactiveCommit, null) == true) return
-            dismiss(dialog, container, onBackDismiss)
+            dismiss(dialog, container, context.onBackDismiss)
         }
         // 类型必须是 `Any?`：写成 API 33 的回调类型，这个被 lambda 捕获的 var 就会把类型引用带进 dismiss 回调的
         // 字节码，API 32 及以下进入那个方法时直接 NoClassDefFoundError（ENGINEERING_RULES §2）。
@@ -938,13 +1180,17 @@ public class LumenModalPresenter @JvmOverloads constructor(
             }
             anchoredClosers.remove(dialog)
             surfaceInsets.remove(dialog)
-            scrims.remove(dialog)
+            dialogStack.remove(dialog)
+            containers.remove(dialog)?.animate()?.cancel()
+            backdropBlurs.remove(dialog)
+            closingPlainDialogs.remove(dialog)
+            scrims.remove(dialog)?.animate()?.cancel()
             // 硬关会把形变停在半路，父面板不能留着半透明的 alpha：它马上就要重新露出来。
             coveredContent?.alpha = 1f
             (coveredContent as? ModalCardRoot)?.clearExclusion()
             // 子面板收起后父面板重新露出来，它必须变回"当前弹窗"。
             if (activeDialog === dialog) {
-                activeDialog = coveredParent?.takeIf { it.isShowing }
+                activeDialog = coveredParent?.takeIf { it.isShowing } ?: dialogStack.lastOrNull { it.isShowing }
             }
             val callback = predictiveBackCallback
             // 注销要冲着**当时注册成功的那个** dispatcher；SDK 判断决定 PredictiveBackApi33 会不会被加载。
@@ -954,47 +1200,23 @@ public class LumenModalPresenter @JvmOverloads constructor(
                 runCatching { PredictiveBackApi33.unregister(dispatcher, callback) }
             }
         }
+        backdropBlur?.let { backdropBlurs[dialog] = it }
+        containers[dialog] = container
+        dialogStack.remove(dialog)
+        dialogStack.addLast(dialog)
         activeDialog = dialog
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         registerBackCallback()
+    }
 
-        if (bubbleController != null) {
-            // 在实际 Dialog 坐标和最终测量尺寸就绪后才开始，避免先闪一帧或从错误位置展开。
-            root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    if (updateBubbleGeometry() || container.isLayoutRequested) return false
-                    root.viewTreeObserver.removeOnPreDrawListener(this)
-                    if (!dialog.isShowing || bubbleController.isClosing) return true
-                    bubbleLaidOut = true
-                    bubbleController.prepareFirstFrame()
-                    bubbleController.startEntry()
-                    return true
-                }
-            })
-            return
-        }
-        if (morphController != null && morphLayer != null) {
-            // 必须在首帧绘制**之前**压到来源端，否则会先闪一帧完整卡片再跳回来源。
-            morphLayer.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    // 先把卡片摆到父面板矩形上再压首帧：位置还没定就 prepareFirstFrame，展开端会按旧矩形算。
-                    if (applyCoverPlacement() || (cover != null && container.isLayoutRequested)) return false
-                    morphLayer.viewTreeObserver.removeOnPreDrawListener(this)
-                    if (!dialog.isShowing || morphController.isClosing) return true
-                    if (!morphController.prepareFirstFrame()) {
-                        // 尺寸未就绪或几何非法：直接落到展开端，不留半截形状。
-                        morphController.snapToExpanded()
-                        return true
-                    }
-                    morphLayer.post {
-                        if (dialog.isShowing && !morphController.isClosing) morphController.startEntry()
-                    }
-                    return true
-                }
-            })
-            return
-        }
+    private fun presentPlainModal(context: ModalPresentationContext, preferredWidth: Int?) {
+        val container = context.container
+        val backdropBlur = context.backdropBlur
+        val scrim = context.scrim
+        context.root.addView(container, buildCardLayoutParams(context.cover, preferredWidth, context.density))
+        configureModalWindow(context.dialog, context.windowFrame)
+        showAndWireModal(context)
         container.post {
             container.animate()
                 .scaleX(1f).scaleY(1f).alpha(1f)
@@ -1011,7 +1233,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
                     backdropBlur?.apply(1f)
                     scrim?.alpha = 1f
                     lumen.notifyPositionChanged()
-                    notifyExpanded()
+                    context.notifyExpanded()
                 }
                 .start()
         }

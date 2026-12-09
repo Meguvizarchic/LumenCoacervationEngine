@@ -8,6 +8,7 @@ import androidx.annotation.MainThread
 import com.lumen.coacervation.engine.host.LumenLocalPressOptions
 import com.lumen.coacervation.engine.host.LumenSurfaceBinding
 import com.lumen.coacervation.engine.host.LumenSurfaceLightOptions
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenFixedFrameClock
 import com.lumen.coacervation.engine.motion.LumenFrameClock
 import java.lang.ref.WeakReference
@@ -39,7 +40,7 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     private var filteredX=0f;private var filteredY=0f;private var filteredZ=1f
     private var lightSettling=false
     private val frame=Runnable {scheduled=false;advanceFrame();scheduleIfNeeded()}
-    init {view.addOnAttachStateChangeListener(this);observe();resetLight()}
+    init {view.addOnAttachStateChangeListener(this);if(view.isAttachedToWindow)observe();resetLight()}
 
     public fun update(press: LumenLocalPressOptions,light: LumenSurfaceLightOptions,reduceMotion: Boolean=false) {
         if(closed)return
@@ -50,7 +51,7 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     public fun observeTouch(event: MotionEvent) {
         if(closed||paused)return
         val view=host.get()?:return
-        if(reducedMotion||!ValueAnimator.areAnimatorsEnabled()){
+        if(reducedMotion||!ValueAnimator.areAnimatorsEnabled()||AnimatorDurationScale.current(view.context)<=0f){
             if(hasTransientGesture()){cancel();advanceFrame()}
             return
         }
@@ -58,6 +59,7 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         when(event.actionMasked){
             MotionEvent.ACTION_DOWN->{pointer=event.getPointerId(0);x=event.x;y=event.y;target=event.pressure.coerceIn(0f,1f);last=clock.nowNanos();scheduleIfNeeded()}
             MotionEvent.ACTION_MOVE->{
+                if(pointer<0)return
                 val index=event.findPointerIndex(pointer)
                 if(index<0){cancel();return}
                 x=event.getX(index);y=event.getY(index)
@@ -66,10 +68,14 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP->{
                 if(pointer>=0&&press.rippleEnabled){binding.emitRipplePixels(x,y);lastRipple=clock.nowNanos()}
+                if(!scheduled&&!needsFrame())last=clock.nowNanos()
                 pointer=-1;target=0f;scheduleIfNeeded()
             }
             MotionEvent.ACTION_CANCEL->cancel()
-            MotionEvent.ACTION_POINTER_UP->if(event.getPointerId(event.actionIndex)==pointer)cancel()
+            MotionEvent.ACTION_POINTER_UP->if(event.getPointerId(event.actionIndex)==pointer){
+                if(!scheduled&&!needsFrame())last=clock.nowNanos()
+                pointer=-1;target=0f;scheduleIfNeeded()
+            }
         }
     }
     /** Manual clocks are advanced by their owner; no automatic frame callback runs for them. */
@@ -78,10 +84,14 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         if(!binding.isBound){close();return}
         val view=host.get()?:return
         if(!view.isAttachedToWindow||!view.isShown||!view.hasWindowFocus()){cancel();return}
-        val motionDisabled=reducedMotion||!ValueAnimator.areAnimatorsEnabled()
+        val durationScale=AnimatorDurationScale.current(view.context)
+        val motionDisabled=reducedMotion||!ValueAnimator.areAnimatorsEnabled()||durationScale<=0f
+        val now=clock.nowNanos()
+        if(lastRipple!=Long.MIN_VALUE&&now-lastRipple>=press.rippleLifetimeMs*1_000_000L)lastRipple=Long.MIN_VALUE
         // Clear a gesture that began before the system setting changed, but keep static light/time updates.
         if(motionDisabled&&hasTransientGesture())cancel()
-        val now=clock.nowNanos();val dt=((now-last).coerceAtLeast(0L)/1_000_000_000f).coerceAtMost(.1f);last=now
+        val rawDt=((now-last).coerceAtLeast(0L)/1_000_000_000f).coerceAtMost(.1f);last=now
+        val dt=if(motionDisabled)0f else rawDt/durationScale.coerceAtLeast(.01f)
         if(motionDisabled)spring.reset()
         else spring.advance(dt,target,stiffness=(36f/(press.releaseDurationMs/1000f).let {it*it}).coerceIn(100f,2500f),dampingRatio=.85f)
         binding.setFrameTimeNanos(now,clock is LumenFixedFrameClock)
@@ -100,7 +110,8 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     }
     private fun needsFrame(): Boolean {
         val now=clock.nowNanos()
-        val ripple=lastRipple!=Long.MIN_VALUE&&now-lastRipple<press.rippleLifetimeMs*1_000_000L
+        if(lastRipple!=Long.MIN_VALUE&&now-lastRipple>=press.rippleLifetimeMs*1_000_000L)lastRipple=Long.MIN_VALUE
+        val ripple=lastRipple!=Long.MIN_VALUE
         return !spring.atRest(target,.002f)||ripple||lightSettling
     }
     private fun hasTransientGesture(): Boolean = pointer>=0||target!=0f||spring.value!=0f||spring.velocity!=0f||
@@ -122,14 +133,23 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         filteredX=cos(angle).toFloat()*horizontal;filteredY=sin(angle).toFloat()*horizontal;filteredZ=light.altitude
     }
     private fun observe(){
-        val current=host.get()?.viewTreeObserver?:return
-        if(observer===current)return
+        if(closed)return
+        val view=host.get()?.takeIf {it.isAttachedToWindow}?:return
+        val current=view.viewTreeObserver
+        if(!current.isAlive)return
+        if(observer===current){
+            current.removeOnWindowFocusChangeListener(this)
+            current.addOnWindowFocusChangeListener(this)
+            return
+        }
         observer?.takeIf {it.isAlive}?.removeOnWindowFocusChangeListener(this)
-        observer=current;current.addOnWindowFocusChangeListener(this)
+        observer=current
+        current.removeOnWindowFocusChangeListener(this)
+        current.addOnWindowFocusChangeListener(this)
     }
-    override fun onWindowFocusChanged(hasFocus: Boolean){if(!hasFocus)cancel()}
-    override fun onViewAttachedToWindow(v: View){observe();last=clock.nowNanos()}
-    override fun onViewDetachedFromWindow(v: View){cancel();observer?.takeIf {it.isAlive}?.removeOnWindowFocusChangeListener(this);observer=null}
+    override fun onWindowFocusChanged(hasFocus: Boolean){if(!closed&&!hasFocus)cancel()}
+    override fun onViewAttachedToWindow(v: View){if(closed)return;observe();last=clock.nowNanos()}
+    override fun onViewDetachedFromWindow(v: View){if(closed)return;cancel();observer?.takeIf {it.isAlive}?.removeOnWindowFocusChangeListener(this);observer=null}
     override fun close(){
         if(closed)return
         cancel();closed=true;host.get()?.removeOnAttachStateChangeListener(this)

@@ -23,6 +23,7 @@ import android.widget.CompoundButton
 import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.Switch
+import com.lumen.coacervation.engine.interaction.SystemGestureInsetsApi29
 import com.lumen.coacervation.engine.motion.InterruptibleMotionSession
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.widget.LumenSlider
@@ -297,8 +298,8 @@ public open class LumenPagePager @JvmOverloads constructor(
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            leftGestureInset = insets.systemGestureInsets.left
-            rightGestureInset = insets.systemGestureInsets.right
+            leftGestureInset = SystemGestureInsetsApi29.left(insets)
+            rightGestureInset = SystemGestureInsetsApi29.right(insets)
         }
         return super.onApplyWindowInsets(insets)
     }

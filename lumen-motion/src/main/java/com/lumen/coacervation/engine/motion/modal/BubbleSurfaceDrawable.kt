@@ -1,13 +1,16 @@
 package com.lumen.coacervation.engine.motion.modal
 
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import androidx.core.graphics.ColorUtils
+import kotlin.math.roundToInt
 
 /**
  * 带指向小角的气泡表面。
@@ -42,6 +45,7 @@ public class BubbleSurfaceDrawable(
     private val tail = Path()
     private val body = RectF()
     private var pathDirty = true
+    private var drawableAlpha = 255
 
     override fun onBoundsChange(bounds: android.graphics.Rect) {
         super.onBoundsChange(bounds)
@@ -95,14 +99,38 @@ public class BubbleSurfaceDrawable(
     }
 
     override fun setAlpha(alpha: Int) {
-        fillPaint.alpha = alpha
-        strokePaint.alpha = alpha
+        val clamped = alpha.coerceIn(0, 255)
+        drawableAlpha = clamped
+        fillPaint.alpha = Color.alpha(fillColor) * clamped / 255
+        strokePaint.alpha = Color.alpha(strokeColor) * clamped / 255
         invalidateSelf()
     }
 
+    override fun getAlpha(): Int = drawableAlpha
+
     override fun setColorFilter(colorFilter: ColorFilter?) {
         fillPaint.colorFilter = colorFilter
+        strokePaint.colorFilter = colorFilter
         invalidateSelf()
+    }
+
+    override fun getOutline(outline: Outline) {
+        val b = bounds
+        if (b.isEmpty) {
+            outline.setEmpty()
+            return
+        }
+        val tailPx = tailHeightPx.roundToInt().coerceAtLeast(0)
+        val top = b.top + if (tailEdge == BubbleTailEdge.TOP) tailPx else 0
+        val bottom = b.bottom - if (tailEdge == BubbleTailEdge.BOTTOM) tailPx else 0
+        val w = b.width()
+        val h = bottom - top
+        if (w <= 0 || h <= 0) {
+            outline.setEmpty()
+            return
+        }
+        val radius = cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+        outline.setRoundRect(b.left, top, b.right, bottom, radius)
     }
 
     @Deprecated("Deprecated in Drawable", ReplaceWith("PixelFormat.TRANSLUCENT"))

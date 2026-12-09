@@ -16,6 +16,7 @@ import androidx.annotation.MainThread
 import androidx.core.view.doOnPreDraw
 import com.lumen.coacervation.engine.host.LumenActivityDelegate
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
+import com.lumen.coacervation.engine.motion.LumenRecoilConfig
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
@@ -135,6 +136,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     private val recoilTarget = WeakReference(registry.recoilTarget())
     private val recoilMomentum = ReturnRecoilMomentum()
     private var sourceRecoil: ElasticReturnRecoil? = null
+    private var sourceRecoilAttempted = false
     private val density get() = activity.resources.displayMetrics.density
     private var motionGeometry: ContainerMorphGeometry? = null
     private var motionAnimator: ValueAnimator? = null
@@ -332,6 +334,7 @@ public class ContainerMorphController @JvmOverloads constructor(
         backTarget = BackTarget.NONE
         predictiveMotionActive = false
         motionGeometry = null
+        sourceRecoilAttempted = false
         if (wasClosing) {
             applyMotionExpansion(0f)
             finishAfterMotion()
@@ -469,6 +472,7 @@ public class ContainerMorphController @JvmOverloads constructor(
         motionSession.reset(1f, SystemClock.uptimeMillis())
         predictiveMotionActive = false
         backTarget = BackTarget.NONE
+        sourceRecoilAttempted = false
         onExpanded()
     }
 
@@ -489,6 +493,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     }
 
     private fun resetRecoilMomentum(expansion: Float) {
+        sourceRecoilAttempted = false
         val geometry = motionGeometry ?: return
         recoilMomentum.reset(geometry.collapsedBounds, geometry.expandedBounds,
             expansion, SystemClock.uptimeMillis())
@@ -496,6 +501,9 @@ public class ContainerMorphController @JvmOverloads constructor(
 
     private fun startSourceRecoil(): ElasticReturnRecoil? {
         sourceRecoil?.let { return it }
+        if (sourceRecoilAttempted) return null
+        sourceRecoilAttempted = true
+        if (!LumenRecoilConfig.enabled || LumenRecoilConfig.strength <= 0f) return null
         val entry = recoilTarget.get() ?: return null
         if (registry.recoilTarget() !== entry || !entry.isAttachedToWindow || !entry.isShown ||
             !ValueAnimator.areAnimatorsEnabled()) return null
@@ -527,6 +535,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     private fun calmSourceRecoil() {
         sourceRecoil?.calm()
         sourceRecoil = null
+        sourceRecoilAttempted = false
     }
 
     private fun cancelMotionAnimator() {

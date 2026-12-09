@@ -195,6 +195,7 @@ public class SectionExpansionController(
     private var contentHeightPx = 0
 
     private var pendingSetup: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingDetachListener: View.OnAttachStateChangeListener? = null
     private var ticking = false
     private var lastFrameNanos = 0L
     private val recoilSessions = ArrayList<RecoilSession>(2)
@@ -217,8 +218,15 @@ public class SectionExpansionController(
                 settleNow(spring.target >= 0.5f)
                 return
             }
-            val dt = (if (last == 0L) 1f / 60f else (frameTimeNanos - last) / 1e9f) / durationScale
-            val atRest = spring.step(dt)
+            val rawDt = (if (last == 0L) 1f / 60f else ((frameTimeNanos - last).coerceAtLeast(0L) / 1e9f))
+                .coerceAtMost(MAX_FRAME_STEP_SECONDS)
+            var remaining = rawDt / durationScale.coerceAtLeast(.01f)
+            var atRest = false
+            while (remaining > 0f && !atRest) {
+                val slice = minOf(remaining, MAX_FRAME_STEP_SECONDS)
+                atRest = spring.step(slice)
+                remaining -= slice
+            }
             card.invalidate()
             if (atRest) finish(spring.target >= 0.5f)
             else {
@@ -269,17 +277,35 @@ public class SectionExpansionController(
     /** 展开：VISIBLE 后等一次布局拿到展开几何（各层高度与内容高度）再起步。 */
     private fun beginExpandSetup() {
         content.visibility = View.VISIBLE
+        if (!content.isAttachedToWindow) {
+            teardown()
+            snapTo(true)
+            return
+        }
+        val detachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) {
+                val targetExpanded = expanded
+                teardown()
+                snapTo(targetExpanded)
+            }
+        }
+        pendingDetachListener = detachListener
+        content.addOnAttachStateChangeListener(detachListener)
         val listener = ViewTreeObserver.OnPreDrawListener {
             pendingSetup?.let { pending ->
                 content.viewTreeObserver.takeIf { it.isAlive }
                     ?.removeOnPreDrawListener(pending)
             }
             pendingSetup = null
+            pendingDetachListener?.let { content.removeOnAttachStateChangeListener(it) }
+            pendingDetachListener = null
             if (!content.isAttachedToWindow) return@OnPreDrawListener true
             contentHeightPx = content.height
+            val createdFrame = frame == null && frames[card.rootView] == null
             captureActors()
-            // 本轮新增的 preDraw listener 不一定进入当前分发快照，首帧在这里补画一次。
-            frame?.onPreDraw()
+            // 仅当本轮新建 MotionFrame（未进入当前分发快照）时补画首帧；已在场的共享帧会在同一轮 preDraw 中执行。
+            if (createdFrame) frame?.onPreDraw()
             startTicker()
             true
         }
@@ -642,6 +668,8 @@ public class SectionExpansionController(
                 ?.removeOnPreDrawListener(pending)
         }
         pendingSetup = null
+        pendingDetachListener?.let { content.removeOnAttachStateChangeListener(it) }
+        pendingDetachListener = null
     }
 
     /** 视图脱离窗口时的安全落位：直接吸附到弹簧目标态。 */
@@ -1087,5 +1115,8 @@ public class SectionExpansionController(
 
         /** scrollY 与上一帧写入值的偏差超过它就判定"用户自己在滚"，让位。 */
         const val SCROLL_YIELD_PX = 2
+
+        /** 原始墙钟帧间隔上限（秒），防止后台/GC 长顿后配合低缩放倍率产生过量步进。 */
+        private const val MAX_FRAME_STEP_SECONDS = .05f
     }
 }

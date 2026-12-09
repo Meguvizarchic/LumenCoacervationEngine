@@ -2,7 +2,6 @@ package com.lumen.coacervation.engine.motion.reorder
 
 import android.view.Choreographer
 import android.view.View
-import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
 import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenRecoil
@@ -168,8 +167,9 @@ public class ReorderDepthMotion {
                 stop()
                 return
             }
-            val seconds = (if (last == 0L) 1f / 120f
-            else (frameTimeNanos - last) / 1_000_000_000f) / durationScale
+            val rawSeconds = if (last == 0L) 1f / 120f
+            else ((frameTimeNanos - last).coerceAtLeast(0L) / 1_000_000_000f).coerceAtMost(.05f)
+            val seconds = rawSeconds / durationScale
             val scaleRest = scale.advanceAndAtRest(seconds, scaleTarget,
                 scaleSpring.stiffness, scaleSpring.dampingRatio)
             val fadeRest = fade.advanceAndAtRest(seconds, alphaTarget,
@@ -181,9 +181,20 @@ public class ReorderDepthMotion {
             view.alpha = fade.value.coerceIn(0f, 1f)
             notify?.invoke(view)
             if (falling && !handedOver && scale.value <= scaleTarget) {
-                // 触底那一帧就把缩放交给落地回弹：下落与压弹是同一段运动，中间不留收敛尾巴。
+                // 触底那一帧先把视图还原至目标尺寸，再把缩放交给落地回弹，避免过冲压缩被固化为 original.scale。
                 handedOver = true
                 falling = false
+                view.scaleX = scaleTarget
+                view.scaleY = scaleTarget
+                scale.reset(scaleTarget)
+                land(view)
+            } else if (falling && !handedOver && scaleRest && fadeRest) {
+                // 非过冲收敛（例如极小幅度松手）同样必须触发落地并收尾，不能滞留状态。
+                handedOver = true
+                falling = false
+                view.scaleX = scaleTarget
+                view.scaleY = scaleTarget
+                scale.reset(scaleTarget)
                 land(view)
             }
             if (!scaleRest || !fadeRest) {
@@ -207,10 +218,8 @@ public class ReorderDepthMotion {
                 titleTravelX = 0f, titleTravelY = height, hasTitle = true,
                 gain = ReturnRecoilPolicy.amplitudeGain(width, height, density))
             val host = notify
-            // 落地回弹同样只改变换：保留默认的子树重绘，再把这一帧交给宿主刷新采样原点。
-            LumenRecoil.start(view, landing,
-                if (host == null) null else { v -> ElasticReturnRecoil.invalidateSurfaces(v); host(v) },
-                null)?.release()
+            // 宿主回调已负责逐帧刷新采样原点；host == null 时后端自动回退默认子树失效，不再无条件遍历子 View。
+            LumenRecoil.start(view, landing, host, null)?.release()
         }
 
         private fun ElasticSpringAxis.advanceAndAtRest(

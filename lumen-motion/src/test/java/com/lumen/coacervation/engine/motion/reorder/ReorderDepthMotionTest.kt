@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.motion.reorder
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,8 +52,8 @@ class ReorderDepthMotionTest {
     @Test fun landingOnlyFiresOnceTheRowIsBackAtItsOwnSize() {
         val frame = MotionSource.functions(motion, "doFrame").single()
         assertTrue("落地必须在触底那一帧触发，不等缩放弹簧收敛：下落与压弹要连成一段",
-            frame.contains("if (falling && !handedOver && scale.value <= scaleTarget) {") &&
-                frame.indexOf("land(view)") < frame.indexOf("if (!scaleRest || !fadeRest) {"))
+            frame.contains("if (falling && !handedOver && scale.value <= scaleTarget) {"))
+        frame.assertOrdered("land(view)", "if (!scaleRest || !fadeRest) {", "落地必须在触底那一帧触发，不等缩放弹簧收敛")
         assertTrue("触底后本循环不再写缩放，交给落地回弹",
             frame.contains("if (!handedOver) {") && frame.contains("handedOver = true"))
         val land = MotionSource.functions(motion, "land").single()
@@ -62,8 +63,9 @@ class ReorderDepthMotionTest {
         assertTrue("放下时重置交棒标志，确保这次下落会触底", drop.contains("handedOver = false"))
         assertTrue("落地走统一后端，不在排序回调里自写形变",
             land.contains("LumenRecoil.start(view, landing,") && land.contains("null)?.release()"))
-        assertTrue("落地回弹的每一帧也要通知宿主刷新采样原点，且保留默认的子树重绘",
-            land.contains("if (host == null) null else { v -> ElasticReturnRecoil.invalidateSurfaces(v); host(v) }"))
+        assertTrue("落地回弹通过宿主通知刷新采样原点，无宿主时走默认后端刷新，不再无条件遍历整行子 View",
+            land.contains("LumenRecoil.start(view, landing, host, null)?.release()") &&
+                !land.contains("ElasticReturnRecoil.invalidateSurfaces"))
         assertTrue("落地的边取行的下沿、上沿被拉下：与收回回弹同一套深度隐喻",
             land.contains("ReturnRecoilEdges(bottom = height), ReturnRecoilEdges(),") &&
                 land.contains("titleTravelX = 0f, titleTravelY = height, hasTitle = true,"))
@@ -72,22 +74,17 @@ class ReorderDepthMotionTest {
     /** 形变只改 scale/alpha，不重录显示列表：不逐帧通知的话，玻璃采样停在旧原点、落地后才突然对齐。 */
     @Test fun everyDeformingFrameNotifiesTheHostSoSurfacesFollowTheRow() {
         val frame = MotionSource.functions(motion, "doFrame").single()
-        val write = frame.indexOf("view.alpha = fade.value.coerceIn(0f, 1f)")
-        val notify = frame.lastIndexOf("notify?.invoke(view)")
-        assertTrue("写完缩放与透明度之后必须通知宿主", write >= 0 && notify > write)
-        val snap = frame.indexOf("view.alpha = alphaTarget.coerceIn(0f, 1f)")
-        val firstNotify = frame.indexOf("notify?.invoke(view)")
-        assertTrue("系统关闭动画时直接落位的那一帧也要通知", snap >= 0 && firstNotify > snap)
+        assertTrue("写完缩放与透明度之后必须通知宿主",
+            frame.after("view.alpha = fade.value.coerceIn(0f, 1f)").contains("notify?.invoke(view)"))
+        frame.assertOrdered("view.alpha = alphaTarget.coerceIn(0f, 1f)", "notify?.invoke(view)", "系统关闭动画时直接落位的那一帧也要通知")
         assertTrue("拾起/下落弹簧与落地回弹共用同一个通知入口",
             motion.contains("public var onVisualMovement: ((View) -> Unit)? = null") &&
                 motion.contains("lifter.notify = value"))
         // 一次性归位的三条路径（不认识的行、回收、动画被关）同样改变了几何，不能漏通知。
         val fallback = MotionSource.functions(motion, "drop").first { it.contains("notify?.invoke(view)") }
-        assertTrue("没接管过的行兜底还原后也要通知",
-            fallback.indexOf("view.alpha = 1f") in 0 until fallback.indexOf("notify?.invoke(view)"))
+        fallback.assertOrdered("view.alpha = 1f", "notify?.invoke(view)", "没接管过的行兜底还原后也要通知")
         val cancel = MotionSource.functions(motion, "cancel").first { it.contains("LumenRecoil.cancel(view)") }
-        assertTrue("回收还原后也要通知",
-            cancel.indexOf("view.alpha = 1f") in 0 until cancel.indexOf("notify?.invoke(view)"))
+        cancel.assertOrdered("view.alpha = 1f", "notify?.invoke(view)", "回收还原后也要通知")
     }
 
     @Test fun cancellationRestoresScaleAlphaAndClearsAnyRecoil() {
@@ -98,5 +95,14 @@ class ReorderDepthMotionTest {
         assertTrue("回收时同时收掉落地回弹", cancel.contains("LumenRecoil.cancel(view)"))
         assertFalse("排序动效不能碰位移：跟手拖动归 ItemTouchHelper",
             Regex("\\.translation[XY]\\s*=(?!=)").containsMatchIn(motion))
+    }
+
+    @Test fun handoverResetsOvershotScaleBeforeLandingAndStopsNonOvershotConvergence() {
+        val frame = MotionSource.code(MotionSource.functions(motion, "doFrame").single())
+        frame.assertOrdered("view.scaleX = scaleTarget", "land(view)", "触底交棒给回弹前必须先复位目标缩放，防止过冲值写进 original.scale")
+        frame.assertOrdered("scale.reset(scaleTarget)", "land(view)", "触底交棒给回弹前必须先复位弹簧状态")
+        assertTrue("非过冲收敛（falling && !handedOver && scaleRest && fadeRest）必须补齐交棒并停帧",
+            frame.contains("else if (falling && !handedOver && scaleRest && fadeRest)"))
+        frame.assertOrdered(".coerceAtMost(.05f)", "val seconds = rawSeconds / durationScale", "帧间隔必须在除以 durationScale 前限幅，防止单帧卡顿放大物理步长")
     }
 }

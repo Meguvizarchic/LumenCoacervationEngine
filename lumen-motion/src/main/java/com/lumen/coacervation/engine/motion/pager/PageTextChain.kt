@@ -19,7 +19,9 @@ import androidx.core.widget.NestedScrollView
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -72,6 +74,7 @@ public class PageTextChain(
     /** 本段运动的起点（页坐标）：静止时记下所在页，运动开始后固定；中途改目标时改为当时的位置。 */
     private var motionFrom = Float.NaN
     private var motionTo = Float.NaN
+    private var lastSelected = Float.NaN
     private var lastFrameNanos = 0L
     private var framePosted = false
     private var disposed = false
@@ -105,6 +108,7 @@ public class PageTextChain(
             lastFrameNanos = 0L
             motionFrom = Float.NaN
             motionTo = Float.NaN
+            lastSelected = Float.NaN
             return
         }
         val height = pager.height.toFloat().coerceAtLeast(1f)
@@ -120,14 +124,17 @@ public class PageTextChain(
         // 就已是目标页，不能拿它当起点。
         if (!motionFrom.isFinite()) motionFrom = position.roundToInt().toFloat()
         val selected = pager.selectedPage.toFloat()
+        val selectedChanged = lastSelected.isFinite() && selected != lastSelected
+        lastSelected = selected
+        val basePage = motionFrom.roundToInt().toFloat()
         val target = when {
-            abs(selected - motionFrom) >= .5f -> selected
-            position > motionFrom -> motionFrom + 1f
-            position < motionFrom -> motionFrom - 1f
+            selectedChanged || abs(selected - motionFrom) >= .5f -> selected
+            position > motionFrom -> ceil(position).let { if (it <= motionFrom) basePage + 1f else it }
+            position < motionFrom -> floor(position).let { if (it >= motionFrom) basePage - 1f else it }
             else -> motionFrom
         }
         // 途中换了目标（再次点击、反向松手）：以当前位置为新起点，鼓包重新从 0 起，最终平滑去掉跳变。
-        if (motionTo.isFinite() && target != motionTo && abs(selected - motionFrom) >= .5f) motionFrom = position
+        if (motionTo.isFinite() && motionTo != motionFrom && target != motionTo) motionFrom = position
         motionTo = target
         val distance = target - motionFrom
         val progress = if (abs(distance) < .0001f) 0f else ((position - motionFrom) / distance).coerceIn(0f, 1f)
@@ -170,7 +177,7 @@ public class PageTextChain(
             else if (!visible || settled) pages.remove(page)?.let(releasePage)
         }
         if (active || !settled) postFrame()
-        else { lastFrameNanos = 0L; motionFrom = Float.NaN; motionTo = Float.NaN }
+        else { lastFrameNanos = 0L; motionFrom = Float.NaN; motionTo = Float.NaN; lastSelected = Float.NaN }
     }
 
     private fun postFrame() {
@@ -186,7 +193,7 @@ public class PageTextChain(
         } else {
             if (item.originalMatrix == null) matrix.reset() else matrix.set(item.originalMatrix)
             matrix.postTranslate(offset, 0f)
-            Api29.set(item.view, matrix)
+            AnimationMatrixApi29.set(item.view, matrix)
             item.writtenMatrix.set(matrix)
             item.matrixBorrowed = true
         }
@@ -205,7 +212,7 @@ public class PageTextChain(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !item.matrixBorrowed) return
         // The platform getter allocates a Matrix: read it only when returning an actual loan.
         // Preserve a host transform written after our last frame, including during removal.
-        if (Api29.matches(item.view, item.writtenMatrix)) Api29.set(item.view, item.originalMatrix)
+        if (AnimationMatrixApi29.matches(item.view, item.writtenMatrix)) AnimationMatrixApi29.set(item.view, item.originalMatrix)
         else item.matrixTaken = true
         item.matrixBorrowed = false
     }
@@ -227,6 +234,10 @@ public class PageTextChain(
             view.canScrollHorizontally(1) || view.canScrollHorizontally(-1) ||
             view.canScrollVertically(1) || view.canScrollVertically(-1)
 
+    private inline fun forEach(list: List<ViewGroup>, from: Int, action: (ViewGroup) -> Unit) {
+        for (index in from until list.size) action(list[index])
+    }
+
     /** 只在该页首次进入可见时走一遍树：记录视口内文字的中心 y 与到裁剪边界的余量（pager 坐标）。 */
     private fun collect(page: View): PageState {
         val out = ArrayList<Item>()
@@ -235,12 +246,22 @@ public class PageTextChain(
         val height = pager.height
         val margin = BOUNDARY_MARGIN_DP * density
         val boundaryRect = Rect()
-        fun walk(view: View, heading: Boolean, boundary: View, between: List<ViewGroup>) {
+        var cachedBoundary: View? = null
+        val between = ArrayList<ViewGroup>()
+        fun walk(view: View, heading: Boolean, boundary: View, betweenStart: Int) {
             if (view.visibility != View.VISIBLE) return
             // Nested pagers own their text matrices independently of the outer page motion.
             if (view is LumenPagePager) return
             if (view.tag == ElasticInteractionController.EXCLUDED_TAG) return
-            val inHeading = heading || headings.any { it === view }
+            var inHeading = heading
+            if (!inHeading) {
+                for (i in 0 until headings.size) {
+                    if (headings[i] === view) {
+                        inHeading = true
+                        break
+                    }
+                }
+            }
             // 行内图标与文字一起动，否则分组标题的文字会与它的图标扯开。
             val icon = view is ImageView && view.background == null
             if (view is TextView || icon) {
@@ -250,8 +271,14 @@ public class PageTextChain(
                 rect.set(0, 0, view.width, view.height)
                 runCatching { pager.offsetDescendantRectToMyCoords(view, rect) }.getOrNull() ?: return
                 if (rect.bottom < -VIEWPORT_MARGIN_PX || rect.top > height + VIEWPORT_MARGIN_PX) return
-                boundaryRect.set(0, 0, boundary.width, boundary.height)
-                runCatching { pager.offsetDescendantRectToMyCoords(boundary, boundaryRect) }.getOrNull() ?: return
+                if (cachedBoundary !== boundary) {
+                    boundaryRect.set(0, 0, boundary.width, boundary.height)
+                    if (runCatching { pager.offsetDescendantRectToMyCoords(boundary, boundaryRect) }.getOrNull() == null) {
+                        cachedBoundary = null
+                        return
+                    }
+                    cachedBoundary = boundary
+                }
                 // 横向轮播里滚出视口的卡片不参与（它们看不见，动了也会被视口裁掉）。
                 if (rect.right <= boundaryRect.left || rect.left >= boundaryRect.right) return
                 // 实际绘制范围：文字按排版行的左右端；开关的拨钮画到 View 右缘；图标取整个 View。
@@ -270,11 +297,11 @@ public class PageTextChain(
                 }
                 val roomLeft = (left - boundaryRect.left - margin).coerceAtLeast(0f)
                 val roomRight = (boundaryRect.right - right - margin).coerceAtLeast(0f)
-                val originalMatrix = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Api29.snapshot(view) else null
+                val originalMatrix = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) AnimationMatrixApi29.snapshot(view) else null
                 out += Item(view, rect.exactCenterY(), inHeading, roomLeft, roomRight, originalMatrix)
                 // 滚动容器不放开：它的裁剪管的是竖向视口，放开后滚出视口的内容会画出来。
                 // clipToPadding 独立于 clipChildren 生效：只关 clipChildren 时，行容器仍把文字裁在自己的内边距线上。
-                between.forEach {
+                forEach(between, betweenStart) {
                     if (isScrollContainer(it)) return@forEach
                     if (it.clipChildren) relax += it
                     if (it.clipToPadding) relaxPadding += it
@@ -283,12 +310,18 @@ public class PageTextChain(
                 return
             }
             if (view is ViewGroup) {
-                val nextBoundary = if (view !== page && isClipBoundary(view)) view else boundary
-                val nextBetween = if (nextBoundary === view) emptyList() else between + view
-                for (i in 0 until view.childCount) walk(view.getChildAt(i), inHeading, nextBoundary, nextBetween)
+                val isBoundary = view !== page && isClipBoundary(view)
+                val nextBoundary = if (isBoundary) view else boundary
+                val nextStart = if (isBoundary) between.size else betweenStart
+                if (!isBoundary) between.add(view)
+                try {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i), inHeading, nextBoundary, nextStart)
+                } finally {
+                    if (!isBoundary) between.removeAt(between.lastIndex)
+                }
             }
         }
-        walk(page, false, page, emptyList())
+        walk(page, false, page, 0)
         // 页面自身与卡片不放开：页与页之间、卡片圆角的裁剪保持原样。
         relax.remove(page as? ViewGroup)
         relaxPadding.remove(page as? ViewGroup)
@@ -306,7 +339,7 @@ public class PageTextChain(
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private object Api29 {
+    private object AnimationMatrixApi29 {
         fun set(view: View, matrix: Matrix?) { view.animationMatrix = matrix }
         fun snapshot(view: View): Matrix? = view.animationMatrix?.let { Matrix(it) }
         fun matches(view: View, expected: Matrix?): Boolean = view.animationMatrix == expected

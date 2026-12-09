@@ -185,7 +185,14 @@ public class BubbleMotionController(
 
     fun handleWindowSizeChange() {
         returnRecoilArmed = false
-        if (isClosing) return
+        if (isClosing) {
+            cancelAnimator()
+            if (state == MotionState.CLOSING) {
+                apply(0f)
+                finish()
+            }
+            return
+        }
         cancelAnimator()
         snapToExpanded()
     }

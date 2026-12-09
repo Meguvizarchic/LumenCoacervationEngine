@@ -27,12 +27,18 @@ import android.widget.RadioButton
 import android.widget.TextView
 import androidx.annotation.MainThread
 import com.lumen.coacervation.engine.model.LumenEffectTuning
+import com.lumen.coacervation.engine.morph.LumenMorphTile
+import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
+import com.lumen.coacervation.engine.motion.MotionTimeDomain
 import com.lumen.coacervation.engine.touch.GlowConfig
 import com.lumen.coacervation.engine.touch.GlowFrame
 import com.lumen.coacervation.engine.touch.GlowState
 import com.lumen.coacervation.engine.touch.TouchGlowRenderer
+import com.lumen.coacervation.engine.widget.LumenNavigationBar
+import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
 import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import com.lumen.coacervation.engine.widget.reachablePileRoomFor
 import java.lang.ref.WeakReference
 
@@ -126,6 +132,8 @@ public class ElasticInteractionController(
     private var downLocalY = 0f
     private var grabbedX = 0f
     private var grabbedY = 0f
+    private var grabbedAppliedX = 0f
+    private var grabbedAppliedY = 0f
     private var windowContentWidth = 0
     private var windowContentHeight = 0
     private var limit = 0f
@@ -262,7 +270,9 @@ public class ElasticInteractionController(
         }
 
         if (event.actionMasked == MotionEvent.ACTION_MOVE && target != null) {
-            if (!validGeometry() || !ValueAnimator.areAnimatorsEnabled()) {
+            if (!validGeometry() || !ValueAnimator.areAnimatorsEnabled() ||
+                AnimatorDurationScale.current(root.context) <= 0f
+            ) {
                 clear()
                 return if (suppressRemainder) true else original(event)
             }
@@ -380,7 +390,8 @@ public class ElasticInteractionController(
         releaseIntercept()
         pointerId = MotionEvent.INVALID_POINTER_ID
         if (event.pointerCount != 1 || !root.isAttachedToWindow || !root.hasWindowFocus() ||
-            !ValueAnimator.areAnimatorsEnabled() || !event.rawX.isFinite() || !event.rawY.isFinite()
+            !ValueAnimator.areAnimatorsEnabled() || AnimatorDurationScale.current(root.context) <= 0f ||
+            !event.rawX.isFinite() || !event.rawY.isFinite()
         ) {
             clear()
             return
@@ -402,11 +413,10 @@ public class ElasticInteractionController(
         var leftEdge = 24f * density
         var rightEdge = leftEdge
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            @Suppress("DEPRECATION")
-            val insets = root.rootWindowInsets?.systemGestureInsets
-            if (insets != null) {
-                leftEdge = maxOf(leftEdge, insets.left.toFloat())
-                rightEdge = maxOf(rightEdge, insets.right.toFloat())
+            val rootInsets = root.rootWindowInsets
+            if (rootInsets != null) {
+                leftEdge = maxOf(leftEdge, SystemGestureInsetsApi29.left(rootInsets).toFloat())
+                rightEdge = maxOf(rightEdge, SystemGestureInsetsApi29.right(rootInsets).toFloat())
             }
         }
         if (localX <= leftEdge || localX >= root.width - rightEdge) {
@@ -485,6 +495,9 @@ public class ElasticInteractionController(
         pointerId = event.getPointerId(0)
         grabbedX = xAxis.value
         grabbedY = yAxis.value
+        val activeOriginal = lease?.original
+        grabbedAppliedX = if (activeOriginal != null) group.translationX - activeOriginal.translationX else 0f
+        grabbedAppliedY = if (activeOriginal != null) group.translationY - activeOriginal.translationY else 0f
         xAxis.velocity = 0f
         yAxis.velocity = 0f
         lastMoveTime = event.eventTime
@@ -547,12 +560,14 @@ public class ElasticInteractionController(
 
     private fun animateFrame(timeNanos: Long) {
         framePosted = false
-        if (!validGeometry() || !ValueAnimator.areAnimatorsEnabled()) {
+        val durationScale = AnimatorDurationScale.current(root.context)
+        if (!validGeometry() || !ValueAnimator.areAnimatorsEnabled() || durationScale <= 0f) {
             clear()
             return
         }
-        val seconds = if (lastFrameNanos == 0L) 1f / 120f
+        val rawSeconds = if (lastFrameNanos == 0L) 1f / 120f
         else ((timeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000.0).toFloat()
+        val seconds = rawSeconds.coerceAtMost(.05f) / durationScale.coerceAtLeast(.01f)
         lastFrameNanos = timeNanos
         val pressed = if (motion == Motion.RELEASE) 0f else 1f
         pressAxis.advance(seconds, pressed, springSpec.stiffness, springSpec.dampingRatio)
@@ -568,9 +583,10 @@ public class ElasticInteractionController(
             handoffScaleX.atRest(0f, .0003f) && handoffScaleY.atRest(0f, .0003f) &&
             (motion != Motion.RELEASE || (xAxis.atRest(0f, .025f * density) &&
                 yAxis.atRest(0f, .025f * density)))
-        // 回弹以弹簧静止为准；安全阀按当前弹簧自适应，不再用固定 720ms 提前截断。
+        // 回弹以弹簧静止为准；安全阀按当前弹簧与系统动画倍率自适应，不因慢放提前截断。
         val expired = motion != Motion.DRAG &&
-            SystemClock.uptimeMillis() - motionStartedAt >= settleDeadlineMillis
+            SystemClock.uptimeMillis() - motionStartedAt >=
+                MotionTimeDomain.wallDurationMs(settleDeadlineMillis, durationScale).coerceAtLeast(1L)
         if ((rest || expired) && motion == Motion.RELEASE) {
             clear()
             return
@@ -628,9 +644,11 @@ public class ElasticInteractionController(
         view.scaleX = sx
         view.scaleY = sy
         highlight?.update(pressAxis.value, xAxis.value, yAxis.value, xAxis.velocity, yAxis.velocity,
-            xAxis.value - grabbedX, yAxis.value - grabbedY)
-        if (moved) notifyPositionChanged(view)
-        overflowPortal?.invalidateSelf()
+            (tx - original.translationX) - grabbedAppliedX, (ty - original.translationY) - grabbedAppliedY)
+        if (moved) {
+            notifyPositionChanged(view)
+            overflowPortal?.invalidateIfOverflowing()
+        }
     }
 
     /**
@@ -989,7 +1007,16 @@ public class ElasticInteractionController(
             if (action == ElasticClipAction.STOP) break
             val group = node as? ViewGroup
             if (group != null && (group.clipChildren || group.clipToPadding)) {
-                clipReliefs += ClipRelief(group, group.clipChildren, group.clipToPadding)
+                var alreadyRelieved = false
+                for (index in clipReliefs.indices) {
+                    if (clipReliefs[index].view === group) {
+                        alreadyRelieved = true
+                        break
+                    }
+                }
+                if (!alreadyRelieved) {
+                    clipReliefs += ClipRelief(group, group.clipChildren, group.clipToPadding)
+                }
                 // Panel padding is travel room; its child bounds and outer ancestors stay protected.
                 if (action == ElasticClipAction.RELIEVE) group.clipChildren = false
                 group.clipToPadding = false
@@ -1000,7 +1027,7 @@ public class ElasticInteractionController(
     }
 
     private fun restoreAncestorClipping() {
-        for (index in clipReliefs.indices) {
+        for (index in clipReliefs.lastIndex downTo 0) {
             val relief = clipReliefs[index]
             relief.view.clipChildren = relief.clipChildren
             relief.view.clipToPadding = relief.clipToPadding
@@ -1039,8 +1066,12 @@ public class ElasticInteractionController(
         if (depth >= 64 || !view.isEnabled || isExcluded(view) || view.isLongClickable ||
             view.isContextClickable || view is EditText ||
             (!gestureOwner && (view is AbsSeekBar ||
-                // 引擎自带的滑块与 SeekBar 同等：自管按住拖动，不参与长按弹性，宿主无需打 EXCLUDED_TAG。
+                // 引擎自带的滑块、分节导航与形变磁贴等自管按住拖动控件不参与长按弹性，宿主无需打 EXCLUDED_TAG。
                 view is LumenSlider ||
+                view is LumenNavigationBar ||
+                view is LumenSegmentScrubBar ||
+                view is LumenSlidingSelection ||
+                view is LumenMorphTile ||
                 // Switch rows keep their native press/toggle semantics; the whole row
                 // (track and text alike) opts out of the elastic hold-and-drag gesture.
                 // 来源工程判的是 SwitchCompat / Switch；引擎不依赖 AppCompat，改判"开关类 CompoundButton"

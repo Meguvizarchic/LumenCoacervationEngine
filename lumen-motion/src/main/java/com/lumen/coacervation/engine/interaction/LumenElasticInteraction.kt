@@ -41,6 +41,17 @@ public class LumenElasticInteraction(
 ) {
     private data class DialogInteraction(val controller: ElasticInteractionController, val release: () -> Unit)
 
+    private class DialogDispatchCallback(
+        private val original: Window.Callback,
+        private val controller: ElasticInteractionController
+    ) : Window.Callback by original, (MotionEvent) -> Boolean {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+            controller.dispatch(event, this)
+
+        override fun invoke(forwarded: MotionEvent): Boolean =
+            original.dispatchTouchEvent(forwarded)
+    }
+
     private var windowController: ElasticInteractionController? = null
     private val dialogInteractions = linkedMapOf<Window, DialogInteraction>()
     private var disposed = false
@@ -59,19 +70,21 @@ public class LumenElasticInteraction(
      */
     public fun dispatch(event: MotionEvent, superDispatch: (MotionEvent) -> Boolean): Boolean {
         if (disposed) return superDispatch(event)
-        val controller = windowController ?: ElasticInteractionController(
-            root = activity.window.decorView,
-            notifyPositionChanged = { changedView -> lumen.notifySurfaceTransformChanged(changedView) },
-            isExcluded = isExcluded,
-            highlightColor = lumen.palette.primary,
-            effectTuning = effectTuning,
-            springSpec = springSpec,
-            rubberCurve = rubberCurve
-        ).also {
-            it.travelPolicy = travelPolicy
-            windowController = it
-        }
+        val controller = windowController ?: createWindowController()
         return controller.dispatch(event, superDispatch)
+    }
+
+    private fun createWindowController(): ElasticInteractionController = ElasticInteractionController(
+        root = activity.window.decorView,
+        notifyPositionChanged = { changedView -> lumen.notifySurfaceTransformChanged(changedView) },
+        isExcluded = isExcluded,
+        highlightColor = lumen.palette.primary,
+        effectTuning = effectTuning,
+        springSpec = springSpec,
+        rubberCurve = rubberCurve
+    ).also {
+        it.travelPolicy = travelPolicy
+        windowController = it
     }
 
     /** 立即收回所有窗口上的形变与高光；原有点击/选中监听不受影响。 */
@@ -96,10 +109,7 @@ public class LumenElasticInteraction(
             effectTuning = effectTuning,
             springSpec = springSpec,
             rubberCurve = rubberCurve).also { it.travelPolicy = travelPolicy }
-        val callback = object : Window.Callback by original {
-            override fun dispatchTouchEvent(event: MotionEvent): Boolean =
-                controller.dispatch(event) { forwarded -> original.dispatchTouchEvent(forwarded) }
-        }
+        val callback = DialogDispatchCallback(original, controller)
         var released = false
         var detachListener: View.OnAttachStateChangeListener? = null
         val release = {
