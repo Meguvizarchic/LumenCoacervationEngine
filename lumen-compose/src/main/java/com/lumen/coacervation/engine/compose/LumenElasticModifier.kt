@@ -1,6 +1,8 @@
 package com.lumen.coacervation.engine.compose
 
 import android.animation.ValueAnimator
+import android.content.Context
+import android.provider.Settings
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -20,6 +22,7 @@ import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.UnplacedAwareModifierNode
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
@@ -76,9 +79,53 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
     private var consumedInMain = false
     private var animation: Job? = null
     private var animationGeneration = 0L
+    private var activeAnimGeneration = 0L
+    private var animPressed = false
+    private var animPrevNanos = 0L
+    private var animScaledElapsedMs = 0f
+    private var animDeadlineMs = 0L
+    private var animPosTolerance = 0f
+    private var hostContext: Context? = null
     private var renderedX by mutableFloatStateOf(0f)
     private var renderedY by mutableFloatStateOf(0f)
     private var renderedPress by mutableFloatStateOf(0f)
+
+    private val frameCallback: (Long) -> Boolean = { now ->
+        if (activeAnimGeneration != animationGeneration || !isAttached || !enabled) {
+            true
+        } else {
+            val scale = currentDurationScale()
+            if (scale <= 0f) {
+                resetMotion()
+                true
+            } else {
+                val rawSeconds = if (animPrevNanos == 0L) 1f / 120f else
+                    ((now - animPrevNanos).coerceAtLeast(0L) / 1_000_000_000.0).toFloat().coerceAtMost(0.05f)
+                animPrevNanos = now
+                val seconds = rawSeconds / scale
+                animScaledElapsedMs += seconds * 1000f
+                val pressure = if (animPressed) 1f else 0f
+                pressAxis.advance(seconds, pressure)
+                if (!animPressed) {
+                    xAxis.advance(seconds, 0f)
+                    yAxis.advance(seconds, 0f)
+                }
+                val rest = pressAxis.atRest(pressure, PRESS_TOLERANCE) &&
+                    (animPressed || xAxis.atRest(0f, animPosTolerance) && yAxis.atRest(0f, animPosTolerance))
+                // 与 View 控制器一致：以物理弹簧静止为准，安全阀按缩放后物理时长推进。
+                val expired = animScaledElapsedMs >= animDeadlineMs
+                if (rest || expired) {
+                    pressAxis.reset(pressure)
+                    if (!animPressed) {
+                        xAxis.reset()
+                        yAxis.reset()
+                    }
+                }
+                publishMotion()
+                rest || expired
+            }
+        }
+    }
 
     private val layerBlock: GraphicsLayerScope.() -> Unit = {
         ElasticMotionPolicy.scale(renderedPress, renderedX, renderedY, limit, scale)
@@ -111,18 +158,18 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         if (!enabled || !isAttached || pass == PointerEventPass.Initial) return
         if (!ValueAnimator.areAnimatorsEnabled()) { resetMotion(); return }
         if (pointerEvent.changes.size != 1) {
-            resetMotion()
+            releaseMotion()
             return
         }
         val change = pointerEvent.changes[0]
         if (pass == PointerEventPass.Final) {
             if (pointerId == change.id.value && !consumedInMain && change.isConsumed && hasMovement(change))
-                resetMotion()
+                releaseMotion()
             return
         }
         consumedInMain = false
         if (!change.previousPressed && change.pressed) {
-            begin(change)
+            if (!change.isConsumed) begin(change)
             return
         }
         if (pointerId != change.id.value) return
@@ -139,7 +186,7 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         }
         if (!hasMovement(change)) return
         if (change.isConsumed) {
-            resetMotion()
+            releaseMotion()
             return
         }
         var decision = ElasticGestureDecision.OBSERVE
@@ -155,7 +202,7 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         if (decision != ElasticGestureDecision.YIELD)
             decision = gate.move(change.uptimeMillis, distanceX, distanceY, slop)
         if (decision == ElasticGestureDecision.YIELD) {
-            resetMotion()
+            releaseMotion()
             return
         }
         if (decision != ElasticGestureDecision.CAPTURE && decision != ElasticGestureDecision.DRAG) return
@@ -201,43 +248,58 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         val positionTolerance = .025f * pixelDensity
         if (pressAxis.atRest(pressure, PRESS_TOLERANCE) &&
             (pressed || xAxis.atRest(0f, positionTolerance) && yAxis.atRest(0f, positionTolerance))) return
+        if (isAttached) {
+            val view = currentValueOf(LocalView)
+            hostContext = view.context.applicationContext ?: view.context
+        }
+        if (currentDurationScale() <= 0f) {
+            pressAxis.reset(pressure)
+            if (!pressed) {
+                xAxis.reset()
+                yAxis.reset()
+            }
+            publishMotion()
+            return
+        }
         val generation = animationGeneration
+        activeAnimGeneration = generation
+        animPressed = pressed
+        animPrevNanos = 0L
+        animScaledElapsedMs = 0f
         // 安全阀是常量：在协程外算一次，逐帧只做比较。
-        val settleDeadlineMillis = ElasticMotionPolicy.safetySettleMillis(LumenSpringSpec.DEFAULT)
+        animDeadlineMs = ElasticMotionPolicy.safetySettleMillis(LumenSpringSpec.DEFAULT)
+        animPosTolerance = positionTolerance
         animation = coroutineScope.launch {
-            var started = 0L
-            var previousFrame = 0L
             try {
                 while (isActive && isAttached && enabled && generation == animationGeneration) {
-                    val finished = withFrameNanos { now ->
-                        if (generation != animationGeneration || !isAttached) return@withFrameNanos true
-                        if (!ValueAnimator.areAnimatorsEnabled()) { resetMotion(); return@withFrameNanos true }
-                        if (started == 0L) started = now
-                        val seconds = if (previousFrame == 0L) 1f / 120f else
-                            ((now - previousFrame).coerceAtLeast(0L) / 1_000_000_000.0).toFloat()
-                        previousFrame = now
-                        pressAxis.advance(seconds, pressure)
-                        if (!pressed) {
-                            xAxis.advance(seconds, 0f)
-                            yAxis.advance(seconds, 0f)
-                        }
-                        val rest = pressAxis.atRest(pressure, PRESS_TOLERANCE) &&
-                            (pressed || xAxis.atRest(0f, positionTolerance) && yAxis.atRest(0f, positionTolerance))
-                        // 与 View 控制器一致：以弹簧静止为准，安全阀按弹簧自适应。
-                        val expired = (now - started) / 1_000_000L >= settleDeadlineMillis
-                        if (rest || expired) {
-                            pressAxis.reset(pressure)
-                            if (!pressed) { xAxis.reset(); yAxis.reset() }
-                        }
-                        publishMotion()
-                        rest || expired
-                    }
-                    if (finished) break
+                    if (withFrameNanos(frameCallback)) break
                 }
             } finally {
                 if (generation == animationGeneration) animation = null
             }
         }
+    }
+
+    private fun currentDurationScale(): Float {
+        if (!ValueAnimator.areAnimatorsEnabled()) return 0f
+        val context = hostContext ?: return 1f
+        val raw = try {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (_: SecurityException) {
+            1f
+        }
+        return if (raw.isFinite() && raw >= 0f) raw else 1f
+    }
+
+    private fun releaseMotion() {
+        if (pointerId == NO_POINTER && !captured) return
+        pointerId = NO_POINTER
+        captured = false
+        consumedInMain = false
+        distanceX = 0f
+        distanceY = 0f
+        gate.yield()
+        animate(pressed = false)
     }
 
     private fun stopAnimation() {
@@ -267,10 +329,10 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
         renderedPress = pressAxis.value
     }
 
-    override fun onCancelPointerInput() = resetMotion()
+    override fun onCancelPointerInput() = releaseMotion()
     override fun onUnplaced() = resetMotion()
     override fun onReset() = resetMotion()
-    override fun onDetach() = resetMotion()
+    override fun onDetach() { resetMotion(); hostContext = null }
 
     private companion object {
         const val NO_POINTER = Long.MIN_VALUE

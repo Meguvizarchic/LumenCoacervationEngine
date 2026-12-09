@@ -30,40 +30,81 @@ public class LumenComposeState internal constructor(internal val view: View, pal
     internal val source = ComposeBackdropSource(view) { session.notifyContentChanged() }
     private class Registration(val key: Any?, val binding: LumenSurfaceBinding)
     private val targets = IdentityHashMap<LumenSurfaceNode, Registration>()
+    private val orderedNodes = ArrayList<LumenSurfaceNode>()
+    private var lastMaxSurfaces = options.maxSurfaces
+    internal var capacityEpoch = 0L
+        private set
     private var observer: ViewTreeObserver? = null
     private var closed = false
     internal val isOpen: Boolean get() = !closed && !session.isClosed
     private var bootstrapPosted = false
     private val bootstrap = Runnable {
         bootstrapPosted = false
-        if (!closed) for (node in targets.keys) node.invalidate()
+        if (!closed) {
+            for (i in 0 until orderedNodes.size) orderedNodes[i].invalidate()
+        }
     }
 
-    init { view.addOnAttachStateChangeListener(this); observe() }
+    init {
+        view.addOnAttachStateChangeListener(this)
+        if (view.isAttachedToWindow) observe()
+    }
 
     /** Diagnostic lookup; keys do not determine the identity of the render target. */
-    public fun bindingFor(key: Any): LumenSurfaceBinding? = targets.values.firstOrNull { it.key == key }?.binding
+    public fun bindingFor(key: Any): LumenSurfaceBinding? {
+        for (i in 0 until orderedNodes.size) {
+            val reg = targets[orderedNodes[i]]
+            if (reg != null && reg.key == key) return reg.binding
+        }
+        return null
+    }
+
+    internal fun syncOptions(options: LumenSurfaceSessionOptions) {
+        val raised = options.maxSurfaces > lastMaxSurfaces
+        lastMaxSurfaces = options.maxSurfaces
+        session.updateOptions(options)
+        if (raised) capacityEpoch++
+    }
 
     internal fun register(node: LumenSurfaceNode, key: Any?, binding: LumenSurfaceBinding) {
         if (!isOpen) { binding.close(); return }
-        targets.put(node, Registration(key, binding))?.binding?.close()
+        val previous = targets.put(node, Registration(key, binding))
+        if (previous == null) orderedNodes.add(node) else previous.binding.close()
         // A binding first created in draw missed pre-draw and cannot invalidate its in-flight layer.
         if (!bootstrapPosted) { bootstrapPosted = true; view.postOnAnimation(bootstrap) }
     }
-    internal fun unregister(node: LumenSurfaceNode) { targets.remove(node)?.binding?.close() }
+    internal fun unregister(node: LumenSurfaceNode) {
+        val removed = targets.remove(node) ?: return
+        for (i in orderedNodes.size - 1 downTo 0) {
+            if (orderedNodes[i] === node) {
+                orderedNodes.removeAt(i)
+                break
+            }
+        }
+        removed.binding.close()
+        capacityEpoch++
+    }
 
     private fun observe() {
+        if (closed || !view.isAttachedToWindow) return
         val current = view.viewTreeObserver
-        if (observer === current) return
-        unobserve(); observer = current
+        if (observer === current && current.isAlive) return
+        unobserve()
+        if (!current.isAlive) return
+        current.removeOnPreDrawListener(this)
         current.addOnPreDrawListener(this)
+        observer = current
     }
     private fun unobserve() { observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this); observer = null }
     override fun onPreDraw(): Boolean {
+        if (closed) {
+            unobserve()
+            return true
+        }
         if (isOpen && view.isAttachedToWindow && view.isShown) {
             // Layer transforms can change without a layout callback. Refresh before recording/drawing.
             source.refreshGeometry()
-            for (node in targets.keys) node.refreshGeometry()
+            for (i in 0 until orderedNodes.size) orderedNodes[i].refreshGeometry()
         }
         return true
     }
@@ -74,8 +115,8 @@ public class LumenComposeState internal constructor(internal val view: View, pal
         closed = true
         view.removeCallbacks(bootstrap); bootstrapPosted = false
         unobserve(); view.removeOnAttachStateChangeListener(this)
-        for (node in targets.keys) node.invalidate()
-        targets.clear(); session.close(); source.release()
+        for (i in 0 until orderedNodes.size) orderedNodes[i].invalidate()
+        orderedNodes.clear(); targets.clear(); session.close(); source.release()
     }
 }
 
@@ -85,7 +126,7 @@ public fun rememberLumenComposeState(palette: LumenPalette,
 ): LumenComposeState {
     val view = LocalView.current
     val state = remember(view) { LumenComposeState(view, palette, options) }
-    SideEffect { state.session.updatePalette(palette); state.session.updateOptions(options) }
+    SideEffect { state.session.updatePalette(palette); state.syncOptions(options) }
     DisposableEffect(state) { onDispose { state.close() } }
     return state
 }
@@ -122,25 +163,51 @@ internal class ComposeBackdropSource(override val coordinateView: View, private 
     private val androidMatrix = Matrix()
     private val values = FloatArray(9)
     private val last = FloatArray(9)
+    private var lastWidth = -1
+    private var lastHeight = -1
     private var hasGeometry = false
     override val availability: LumenSourceAvailability
         get() = if (picture != null && coordinates?.isAttached == true && coordinateView.isAttachedToWindow)
             LumenSourceAvailability.READY else LumenSourceAvailability.TEMPORARILY_UNAVAILABLE
 
+    private fun syncGeometry(location: LayoutCoordinates): Boolean {
+        if (!location.isAttached) return false
+        composeMatrix.reset()
+        location.findRootCoordinates().transformFrom(location, composeMatrix)
+        composeMatrix.toAndroidValues(values)
+        for (i in 0..8) if (!values[i].isFinite()) return false
+        val size = location.size
+        var moved = !hasGeometry || size.width != lastWidth || size.height != lastHeight
+        if (!moved) {
+            for (i in 0..8) {
+                if (last[i] != values[i]) {
+                    moved = true
+                    break
+                }
+            }
+        }
+        if (moved) {
+            values.copyInto(last)
+            lastWidth = size.width
+            lastHeight = size.height
+            hasGeometry = true
+        }
+        return moved
+    }
+
     fun publish(value: Picture, location: LayoutCoordinates) {
-        picture = value; coordinates = location; contentVersion++
+        picture = value; coordinates = location; syncGeometry(location); contentVersion++
         changed()
     }
-    fun positionChanged(location: LayoutCoordinates) { coordinates = location; contentVersion++; changed() }
+    fun positionChanged(location: LayoutCoordinates) {
+        coordinates = location
+        if (picture == null || !syncGeometry(location)) return
+        contentVersion++; changed()
+    }
     fun refreshGeometry() {
         val current = coordinates ?: return
-        if (!current.isAttached || picture == null) return
-        composeMatrix.reset()
-        current.findRootCoordinates().transformFrom(current, composeMatrix)
-        composeMatrix.toAndroidValues(values)
-        var moved = !hasGeometry
-        for (i in 0..8) if (last[i] != values[i]) moved = true
-        if (moved) { values.copyInto(last); hasGeometry = true; contentVersion++; changed() }
+        if (picture == null || !syncGeometry(current)) return
+        contentVersion++; changed()
     }
     override fun drawContent(canvas: Canvas) {
         val current = coordinates ?: return
@@ -154,7 +221,7 @@ internal class ComposeBackdropSource(override val coordinateView: View, private 
         try { canvas.concat(androidMatrix); canvas.drawPicture(recorded) }
         finally { canvas.restoreToCount(save) }
     }
-    fun release() { picture = null; coordinates = null; hasGeometry = false; sourceEpoch++; contentVersion++ }
+    fun release() { picture = null; coordinates = null; lastWidth = -1; lastHeight = -1; hasGeometry = false; sourceEpoch++; contentVersion++ }
 }
 
 internal fun androidx.compose.ui.graphics.Matrix.toAndroidValues(out: FloatArray) {

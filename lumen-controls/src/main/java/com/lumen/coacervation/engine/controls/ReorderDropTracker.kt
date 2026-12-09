@@ -23,4 +23,9 @@ internal class ReorderDropTracker<T : Any> {
     }
 
     fun poll(): Int? = if (isDragging) null else completed.pollFirst()
+
+    fun clear() {
+        unsettled.clear()
+        completed.clear()
+    }
 }

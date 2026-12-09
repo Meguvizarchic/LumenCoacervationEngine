@@ -66,4 +66,15 @@ class ReorderDropTrackerTest {
         assertFalse(drops.finish(holder, 7))
         assertNull(drops.poll())
     }
+
+    @Test fun clearDropsUnsettledAndCompletedState() {
+        val drops = ReorderDropTracker<Any>()
+        val a = Any(); val b = Any()
+        drops.begin(a); drops.finish(a, 2)
+        drops.begin(b)
+        drops.clear()
+        assertFalse(drops.isDragging)
+        assertFalse(drops.hasCompletedDrops)
+        assertNull(drops.poll())
+    }
 }

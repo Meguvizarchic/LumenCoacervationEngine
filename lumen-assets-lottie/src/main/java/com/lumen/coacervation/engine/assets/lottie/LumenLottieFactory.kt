@@ -37,13 +37,13 @@ public class LumenLottieFactory:LumenAssetFactory {
         override fun close(){for(image in composition.images.values)image.bitmap=null}
     }
     private class Player(context:Context,private val asset:Decoded,options:LumenAssetOptions):LumenAssetPlayer {
-        private val widget=LottieAnimationView(context);private var closed=false
+        private val widget=LottieAnimationView(context);private var closed=false;private var playing:Boolean?=null
         override val view:android.view.View get()=widget
         override val metadata get()=asset.metadata
         init{widget.setComposition(asset.composition);update(options)}
         override fun update(options:LumenAssetOptions){if(closed)return;widget.scaleType=when(options.fit){LumenAssetFit.CONTAIN->ImageView.ScaleType.FIT_CENTER;LumenAssetFit.COVER->ImageView.ScaleType.CENTER_CROP;LumenAssetFit.FILL->ImageView.ScaleType.FIT_XY}}
         override fun render(progress:Float):Boolean{if(closed)return false;widget.progress=progress;return true}
-        override fun setPlaying(playing:Boolean){if(!closed)widget.pauseAnimation()}
-        override fun close(){if(closed)return;closed=true;widget.cancelAnimation();widget.setImageDrawable(null)}
+        override fun setPlaying(playing:Boolean){if(closed||this.playing==playing)return;this.playing=playing;if(!playing)widget.pauseAnimation()}
+        override fun close(){if(closed)return;closed=true;playing=false;widget.cancelAnimation();widget.setImageDrawable(null)}
     }
 }

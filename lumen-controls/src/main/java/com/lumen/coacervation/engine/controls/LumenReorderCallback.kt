@@ -1,12 +1,14 @@
 package com.lumen.coacervation.engine.controls
 
+import android.animation.ValueAnimator
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.PathInterpolator
-import android.os.Handler
-import android.os.Looper
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -14,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import java.lang.ref.WeakReference
 import kotlin.math.hypot
+import kotlin.math.roundToLong
 
 /**
  * 长按拖拽排序（适配标准 §12.5、§14.5）：长按拾起一行（轻触觉 + 1.03 放大 + 0.9 透明），拖动时其余行逐级补位，
@@ -55,36 +58,85 @@ public class LumenReorderCallback @JvmOverloads constructor(
     private val drops = ReorderDropTracker<RecyclerView.ViewHolder>()
     private val main = Handler(Looper.getMainLooper())
     private var deliveryPosted = false
+    private var disposed = false
     private val deliverDrops = Runnable {
         deliveryPosted = false
+        if (disposed) return@Runnable
         // Take ownership before entering business code, which can detach the helper.
         while (!drops.isDragging) {
             val position = drops.poll() ?: break
             onDrop(position)
+            if (disposed) break
         }
     }
 
     private var moved: WeakReference<View>? = null
+    private var lastTx = Float.NaN
+    private var lastTy = Float.NaN
+    private var lastSx = Float.NaN
+    private var lastSy = Float.NaN
     /** 行确实还在手上（拾起到松手之间）；松手后由 [notifyUntil] 兜住回位与还原动画的尾帧。 */
     private var held = false
     private var notifyUntil = 0L
     private var framesPosted = false
     private val frame = Choreographer.FrameCallback {
         framesPosted = false
+        if (disposed) return@FrameCallback
         val view = moved?.get()
         // 只看"还在手上"与时间窗：clearView 若因为 helper 被拆、行被回收而永远不来，循环也一定会自己停。
         if (view == null || !view.isAttachedToWindow || (!held && SystemClock.uptimeMillis() >= notifyUntil)) {
             moved = null
+            resetTrackedTransform()
             return@FrameCallback
         }
-        onVisualMovement?.invoke(view)
+        if (transformChanged(view)) onVisualMovement?.invoke(view)
         postFrame()
     }
 
+    private fun resetTrackedTransform() {
+        lastTx = Float.NaN
+        lastTy = Float.NaN
+        lastSx = Float.NaN
+        lastSy = Float.NaN
+    }
+
+    private fun transformChanged(view: View): Boolean {
+        val tx = view.translationX
+        val ty = view.translationY
+        val sx = view.scaleX
+        val sy = view.scaleY
+        if (tx == lastTx && ty == lastTy && sx == lastSx && sy == lastSy) return false
+        lastTx = tx
+        lastTy = ty
+        lastSx = sx
+        lastSy = sy
+        return true
+    }
+
     private fun postFrame() {
-        if (framesPosted || onVisualMovement == null) return
+        if (disposed || framesPosted || onVisualMovement == null) return
         framesPosted = true
         Choreographer.getInstance().postFrameCallback(frame)
+    }
+
+    /** Stops pending frame callbacks and drop deliveries on teardown. Idempotent. */
+    public fun dispose() {
+        if (disposed) return
+        disposed = true
+        if (framesPosted) {
+            Choreographer.getInstance().removeFrameCallback(frame)
+            framesPosted = false
+        }
+        moved = null
+        resetTrackedTransform()
+        held = false
+        notifyUntil = 0L
+        if (deliveryPosted) {
+            main.removeCallbacks(deliverDrops)
+            deliveryPosted = false
+        }
+        drops.clear()
+        isDragging = false
     }
 
     override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
@@ -106,6 +158,7 @@ public class LumenReorderCallback @JvmOverloads constructor(
 
     override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
         super.onSelectedChanged(viewHolder, actionState)
+        if (disposed) return
         if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
             drops.begin(viewHolder)
             isDragging = drops.isDragging
@@ -124,14 +177,23 @@ public class LumenReorderCallback @JvmOverloads constructor(
             }
             // 跟手拖动与回位都只改 translation，逐帧通知宿主刷新引擎采样原点。
             // 尾帧窗口不清零：新拖动只换掉窗口提示（引擎按窗口刷新），上一行的尾帧仍在同一窗口内被刷新。
-            moved = WeakReference(view)
+            if (moved?.get() !== view) {
+                moved = WeakReference(view)
+                resetTrackedTransform()
+            }
             held = true
             postFrame()
         } else {
-            // 松手：回位滑行最长 DROP_SETTLE_MAX_MS，之后还有一次还原动画。
+            // 松手：回位滑行最长 DROP_SETTLE_MAX_MS，之后还有一次还原动画，随系统/动效缩放延长。
             held = false
-            notifyUntil = maxOf(notifyUntil,
-                SystemClock.uptimeMillis() + DROP_SETTLE_MAX_MS + DROP_RESTORE_MS)
+            val windowMs = moved?.get()?.let { view ->
+                tailWindowMs(
+                    DROP_SETTLE_MAX_MS + DROP_RESTORE_MS,
+                    systemDurationScale(view),
+                    motion?.durationScale() ?: 1f
+                )
+            } ?: (DROP_SETTLE_MAX_MS + DROP_RESTORE_MS)
+            notifyUntil = maxOf(notifyUntil, SystemClock.uptimeMillis() + windowMs)
             postFrame()
         }
     }
@@ -153,6 +215,7 @@ public class LumenReorderCallback @JvmOverloads constructor(
     }
 
     override fun onCleared(viewHolder: RecyclerView.ViewHolder) {
+        if (disposed) return
         val motion = motion
         if (motion != null) {
             motion.onDrop(viewHolder.itemView)
@@ -162,9 +225,14 @@ public class LumenReorderCallback @JvmOverloads constructor(
                 .setInterpolator(settleEase)
                 .setDuration(DROP_RESTORE_MS).start()
         }
-        // 回位已经结束，但还原动画（或接管实现的下落弹簧）还要跑几帧：最后一次通知并跟到它结束。
-        notifyUntil = maxOf(notifyUntil, SystemClock.uptimeMillis() + DROP_RESTORE_MS)
-        onVisualMovement?.invoke(viewHolder.itemView)
+        // 回位已经结束，但还原动画（或接管实现的下落弹簧）还要跑几帧：若变换有改动则通知并跟到结束。
+        val windowMs = tailWindowMs(
+            DROP_RESTORE_MS,
+            systemDurationScale(viewHolder.itemView),
+            motion?.durationScale() ?: 1f
+        )
+        notifyUntil = maxOf(notifyUntil, SystemClock.uptimeMillis() + windowMs)
+        if (transformChanged(viewHolder.itemView)) onVisualMovement?.invoke(viewHolder.itemView)
         postFrame()
         if (!drops.finish(viewHolder, viewHolder.bindingAdapterPosition)) return
         isDragging = drops.isDragging
@@ -219,5 +287,22 @@ public class LumenReorderCallback @JvmOverloads constructor(
         public fun dropSettleDurationMs(distancePx: Float): Long =
             (DROP_SETTLE_MIN_MS + (distancePx.coerceAtLeast(0f) * DROP_SETTLE_PER_PX_MS).toLong())
                 .coerceAtMost(DROP_SETTLE_MAX_MS)
+
+        internal fun tailWindowMs(nominalMs: Long, systemScale: Float, motionScale: Float = 1f): Long {
+            val s = if (systemScale.isFinite() && systemScale >= 0f) systemScale else 1f
+            val m = if (motionScale.isFinite() && motionScale >= 0f) motionScale else 1f
+            if (s == 0f || m == 0f) return 0L
+            return (nominalMs.coerceAtLeast(0L).toDouble() * s * m).roundToLong()
+        }
+
+        private fun systemDurationScale(view: View): Float {
+            if (!ValueAnimator.areAnimatorsEnabled()) return 0f
+            val raw = try {
+                Settings.Global.getFloat(view.context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            } catch (_: SecurityException) {
+                1f
+            }
+            return if (raw.isFinite() && raw >= 0f) raw else 1f
+        }
     }
 }

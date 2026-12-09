@@ -40,6 +40,8 @@ internal class LumenSurfaceNode(private var owner: LumenComposeState, private va
     private var enhancements: LumenSurfaceEnhancements, private var key: Any?
 ) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, GlobalPositionAwareModifierNode, UnplacedAwareModifierNode, CompositionLocalConsumerModifierNode, LumenSurfaceTarget {
     private var binding: LumenSurfaceBinding? = null
+    private var bindRejected = false
+    private var rejectedEpoch = -1L
     private var measured = IntSize.Zero
     private val matrix = androidx.compose.ui.graphics.Matrix()
     private val current = FloatArray(9)
@@ -58,14 +60,29 @@ internal class LumenSurfaceNode(private var owner: LumenComposeState, private va
 
     override fun onDetach() { onUnplaced(); measured = IntSize.Zero; anchor = null }
     override fun onReset() = onUnplaced()
-    override fun onUnplaced() { owner.unregister(this); binding = null; hasGeometry = false; placed = false }
+    override fun onUnplaced() {
+        owner.unregister(this); binding = null; bindRejected = false; rejectedEpoch = -1L
+        hasGeometry = false; placed = false
+    }
     private fun bind() {
-        binding = owner.session.bindTarget(this, options, owner.source, enhancements)
-        owner.register(this, key, binding!!)
+        val created = owner.session.tryBindTarget(this, surface = options, source = owner.source, enhancements = enhancements)
+        if (created == null) {
+            bindRejected = true
+            rejectedEpoch = owner.capacityEpoch
+            return
+        }
+        bindRejected = false
+        rejectedEpoch = -1L
+        binding = created
+        owner.register(this, key, created)
     }
     fun update(state: LumenComposeState, value: LumenSurfaceOptions, effects: LumenSurfaceEnhancements, newKey: Any?) {
         val rebind = owner !== state || key != newKey
         if (rebind) { owner.unregister(this); binding = null; hasGeometry = false }
+        if (rebind || options != value || enhancements != effects) {
+            bindRejected = false
+            rejectedEpoch = -1L
+        }
         owner = state; options = value; enhancements = effects; key = newKey
         if (!isAttached || !placed) return
         if (binding?.isBound == true) { binding?.update(value); binding?.updateEnhancements(effects) }
@@ -76,7 +93,9 @@ internal class LumenSurfaceNode(private var owner: LumenComposeState, private va
     }
     override fun onPlaced(coordinates: LayoutCoordinates) {
         val currentView = currentValueOf(LocalView)
-        if (anchor != null && anchor !== currentView) { owner.unregister(this); binding = null; hasGeometry = false }
+        if (anchor != null && anchor !== currentView) {
+            owner.unregister(this); binding = null; bindRejected = false; rejectedEpoch = -1L; hasGeometry = false
+        }
         anchor = currentView
         placed = true
         refreshGeometry()
@@ -99,11 +118,11 @@ internal class LumenSurfaceNode(private var owner: LumenComposeState, private va
     override fun invalidate() { if (isAttached) invalidateDraw() }
     override fun ContentDrawScope.draw() {
         if (owner.source.recording) {
-            owner.unregister(this@LumenSurfaceNode); binding = null
+            owner.unregister(this@LumenSurfaceNode); binding = null; bindRejected = false; rejectedEpoch = -1L
             drawContent(); return
         }
         // Lazy placement can insert new rows before unplacing old ones. Claim budgets after layout.
-        if (owner.isOpen && placed && binding?.isBound != true) bind()
+        if (owner.isOpen && placed && binding?.isBound != true && (!bindRejected || rejectedEpoch != owner.capacityEpoch)) bind()
         binding?.draw(drawContext.canvas.nativeCanvas)
         drawContent()
     }

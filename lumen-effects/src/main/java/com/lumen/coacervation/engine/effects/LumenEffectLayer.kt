@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.effects
 
 import android.animation.ValueAnimator
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -17,12 +18,13 @@ public class LumenEffectLayer @JvmOverloads constructor(view:View,options:LumenE
     private val host=WeakReference(view);private var options=options
     private val drawable=EffectDrawable(view.resources.displayMetrics.density,options)
     private val main=Handler(Looper.getMainLooper());private var observer:ViewTreeObserver?=null
+    private val visibleRect=Rect()
     private var closed=false;private var paused=false;private var scheduled=false;private var visible=false
     private var energyBorn=Long.MIN_VALUE;private var energyElapsed=0L;private var last=clock.nowNanos()
     private var suspendedAt=Long.MIN_VALUE
     private var state=LumenEffectState.DISABLED
     private val tick=Runnable{scheduled=false;advanceFrame();schedule()}
-    init{checkMain();view.overlay.add(drawable);view.addOnAttachStateChangeListener(this);view.addOnLayoutChangeListener(this);observe();layout(view);refresh()}
+    init{checkMain();view.overlay.add(drawable);view.addOnAttachStateChangeListener(this);view.addOnLayoutChangeListener(this);if(view.isAttachedToWindow)observe();layout(view);refresh()}
     public fun update(value:LumenEffectOptions){if(closed)return;checkMain();val energyChanged=value.procedural.energy!=options.procedural.energy
         options=value;drawable.configure(value)
         if(energyChanged||!value.procedural.enabled||value.procedural.kind!=LumenProceduralKind.ENERGY){energyBorn=Long.MIN_VALUE;energyElapsed=0;drawable.phase=0f}
@@ -35,7 +37,8 @@ public class LumenEffectLayer @JvmOverloads constructor(view:View,options:LumenE
         energyBorn=clock.nowNanos();energyElapsed=0;last=energyBorn;drawable.phase=0f;host.get()?.invalidate();schedule()}
     public fun pause(){if(closed)return;checkMain();paused=true;stopTick();refresh();state=LumenEffectState.PAUSED}
     public fun resume(){if(closed)return;checkMain();paused=false;last=clock.nowNanos();refresh();schedule()}
-    public fun clear(){if(closed)return;checkMain();drawable.particles.clear();energyBorn=Long.MIN_VALUE;energyElapsed=0;drawable.phase=0f;stopTick();host.get()?.invalidate()}
+    public fun clear(){if(closed)return;checkMain();resetEffects(invalidateHost=true)}
+    private fun resetEffects(invalidateHost:Boolean){drawable.particles.clear();energyBorn=Long.MIN_VALUE;energyElapsed=0;drawable.phase=0f;stopTick();if(invalidateHost)host.get()?.invalidate()}
     public fun advanceFrame(){if(closed)return;checkMain();refresh();if(!runningAllowed())return
         if(options.reduceMotion||!ValueAnimator.areAnimatorsEnabled()){clear();state=LumenEffectState.IDLE;return}
         val now=clock.nowNanos();if(now<last){clear();last=now;return};last=now
@@ -49,11 +52,11 @@ public class LumenEffectLayer @JvmOverloads constructor(view:View,options:LumenE
     public fun workDiagnostics():LumenEffectWorkDiagnostics{if(!closed)checkMain();return LumenEffectWorkDiagnostics(drawable.configureCalls,drawable.grainRegenerations,drawable.gradientBuilds)}
     private fun active():Boolean=drawable.particles.live>0||energyBorn!=Long.MIN_VALUE
     private fun runningAllowed():Boolean{val v=host.get()?:return false;return !closed&&!paused&&visible&&v.width.toLong()*v.height<=options.maximumRenderPixels}
-    private fun refresh(){if(closed)return;val v=host.get();val shown=v!=null&&v.isAttachedToWindow&&v.isShown&&(!options.pauseWhenUnfocused||v.hasWindowFocus())
-        if(!shown||paused){if(visible){suspendedAt=clock.nowNanos();if(options.clearOnPause)clear()};visible=false;stopTick();drawable.setVisible(false,false);state=if(paused)LumenEffectState.PAUSED else LumenEffectState.HIDDEN;return}
+    private fun refresh(){if(closed)return;val v=host.get();val shown=v!=null&&v.isAttachedToWindow&&v.isShown&&(!options.pauseWhenUnfocused||v.hasWindowFocus())&&v.width>0&&v.height>0&&v.getGlobalVisibleRect(visibleRect)
+        if(!shown||paused){if(visible){suspendedAt=clock.nowNanos();if(options.clearOnPause)resetEffects(invalidateHost=shown)};visible=false;stopTick();drawable.setVisible(false,false);state=if(paused)LumenEffectState.PAUSED else LumenEffectState.HIDDEN;return}
         val becameVisible=!visible
         if(becameVisible&&suspendedAt!=Long.MIN_VALUE){val now=clock.nowNanos();val delta=now-suspendedAt
-            if(delta<0)clear()else if(!options.clearOnPause){drawable.particles.shiftTime(delta);if(energyBorn!=Long.MIN_VALUE)energyBorn+=delta};suspendedAt=Long.MIN_VALUE;last=now}
+            if(delta<0)resetEffects(invalidateHost=true)else if(!options.clearOnPause){drawable.particles.shiftTime(delta);if(energyBorn!=Long.MIN_VALUE)energyBorn+=delta};suspendedAt=Long.MIN_VALUE;last=now}
         visible=true;drawable.setVisible(options.procedural.enabled||options.particles.enabled,false)
         state=when{v!!.width.toLong()*v.height>options.maximumRenderPixels->LumenEffectState.BUDGET;!options.procedural.enabled&&!options.particles.enabled->LumenEffectState.DISABLED;active()->LumenEffectState.ACTIVE;else->LumenEffectState.IDLE}
         if(becameVisible)schedule()
@@ -61,13 +64,13 @@ public class LumenEffectLayer @JvmOverloads constructor(view:View,options:LumenE
     private fun schedule(){if(closed||scheduled||clock is LumenFixedFrameClock||!runningAllowed()||!active())return;scheduled=true;main.postDelayed(tick,(1000L/options.framesPerSecond).coerceAtLeast(16))}
     private fun stopTick(){main.removeCallbacks(tick);scheduled=false}
     private fun layout(v:View){drawable.setBounds(0,0,v.width,v.height);v.invalidate()}
-    private fun observe(){val o=host.get()?.viewTreeObserver?:return;if(observer===o)return;unobserve();observer=o;o.addOnPreDrawListener(this);o.addOnWindowFocusChangeListener(this)}
+    private fun observe(){if(closed)return;val v=host.get();if(v==null||!v.isAttachedToWindow)return;val o=v.viewTreeObserver;if(observer===o&&o.isAlive)return;unobserve();if(!o.isAlive)return;o.removeOnPreDrawListener(this);o.removeOnWindowFocusChangeListener(this);observer=o;o.addOnPreDrawListener(this);o.addOnWindowFocusChangeListener(this)}
     private fun unobserve(){observer?.takeIf{it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)};observer=null}
-    override fun onPreDraw():Boolean{refresh();return true}
-    override fun onWindowFocusChanged(hasFocus:Boolean){refresh();schedule()}
+    override fun onPreDraw():Boolean{if(closed){unobserve();return true};refresh();return true}
+    override fun onWindowFocusChanged(hasFocus:Boolean){if(closed){unobserve();return};refresh();schedule()}
     override fun onViewAttachedToWindow(v:View){observe();layout(v);refresh();schedule()}
-    override fun onViewDetachedFromWindow(v:View){clear();stopTick();unobserve();drawable.release();visible=false;state=LumenEffectState.HIDDEN}
+    override fun onViewDetachedFromWindow(v:View){resetEffects(invalidateHost=false);stopTick();unobserve();drawable.release();visible=false;state=LumenEffectState.HIDDEN}
     override fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int){layout(v);refresh()}
-    override fun close(){if(closed)return;checkMain();clear();closed=true;stopTick();unobserve();host.get()?.let{it.overlay.remove(drawable);it.removeOnAttachStateChangeListener(this);it.removeOnLayoutChangeListener(this)};drawable.release();state=LumenEffectState.CLOSED}
+    override fun close(){if(closed)return;checkMain();resetEffects(invalidateHost=false);closed=true;stopTick();unobserve();host.get()?.let{it.overlay.remove(drawable);it.removeOnAttachStateChangeListener(this);it.removeOnLayoutChangeListener(this)};drawable.release();state=LumenEffectState.CLOSED}
     private fun checkMain(){check(Looper.myLooper()===Looper.getMainLooper()){"Effects require the main thread"}}
 }

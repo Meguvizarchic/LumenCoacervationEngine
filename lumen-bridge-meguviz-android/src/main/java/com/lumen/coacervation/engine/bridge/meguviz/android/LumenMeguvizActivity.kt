@@ -20,6 +20,7 @@ import java.util.WeakHashMap
 
 /** 本桥为每个 Activity 打开的会话；窗口会话关闭时移除。值用弱引用：会话持有 Activity，强引用会让弱键永远可达。仅主线程访问。 */
 private val opened = WeakHashMap<Activity, WeakReference<LumenSurfaceSession>>()
+private val windowSessions = WeakHashMap<Activity, WeakReference<WindowSession>>()
 
 /** 窗口会话的命名空间：只读观察，不占用窗口。 */
 internal const val WINDOW_NAMESPACE = "lumen"
@@ -57,6 +58,9 @@ public fun Activity.openLumenSurfaces(
         }
         return existing
     }
+    windowSessions.remove(this)?.get()?.let { previous ->
+        if (!previous.lifecycle().isClosed) previous.close()
+    }
     val meguviz = WindowSession.open(window, this, WINDOW_NAMESPACE, WindowSession.Permission.OBSERVE)
     try {
         LifecycleAdapters.bindWindow(owner, meguviz)
@@ -64,9 +68,11 @@ public fun Activity.openLumenSurfaces(
         val session = meguviz.openLumenSurfaces(this, palette ?: LumenPalette.neutral(night), options)
         val activity = this
         opened[activity] = WeakReference(session)
+        windowSessions[activity] = WeakReference(meguviz)
         requests[session] = request
         meguviz.own(Registration(meguviz.dispatcher()) {
             if (opened[activity]?.get() === session) opened.remove(activity)
+            if (windowSessions[activity]?.get() === meguviz) windowSessions.remove(activity)
             requests.remove(session)
         })
         val provider = this as? OnConfigurationChangedProvider
@@ -80,6 +86,7 @@ public fun Activity.openLumenSurfaces(
         }
         return session
     } catch (failure: RuntimeException) {
+        if (windowSessions[this]?.get() === meguviz) windowSessions.remove(this)
         meguviz.close()
         throw failure
     }

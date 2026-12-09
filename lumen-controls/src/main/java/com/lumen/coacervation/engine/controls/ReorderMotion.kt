@@ -19,4 +19,7 @@ public interface ReorderMotion {
 
     /** 行松手落位。调用后行应回到缩放 1、透明度 1。 */
     public fun onDrop(view: View)
+
+    /** 收尾缩放/落地动画相对默认 [LumenReorderCallback.DROP_RESTORE_MS] 的时长倍率；默认 1。 */
+    public fun durationScale(): Float = 1f
 }

@@ -6,10 +6,10 @@ import android.graphics.RectF
 import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
 
-/** Built-in generators only. No background input shader, capture, offscreen layer, or network program. */
+/** Built-in generators only. Main-thread process-shared RuntimeShader avoids recompilation across layers. */
 @RequiresApi(33)
 internal class ProceduralProgramApi33:AutoCloseable {
-    private var shader:RuntimeShader?=RuntimeShader(PROGRAM)
+    private var shader:RuntimeShader?=acquire()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     fun draw(canvas:Canvas,bounds:RectF,c:LumenProceduralOptions,density:Float,phase:Float,seed:Int,alpha:Float):Boolean {
         val s=shader?:return false;if(!canvas.isHardwareAccelerated)return false
@@ -23,7 +23,10 @@ internal class ProceduralProgramApi33:AutoCloseable {
         s.setFloatUniform("seed",(seed and 4095).toFloat())
         paint.shader=s;canvas.drawRect(bounds,paint);return true
     }
+    fun discard(){val s=shader;if(s!=null&&Shared.program===s)Shared.program=null;paint.shader=null;shader=null}
     override fun close(){paint.shader=null;shader=null}
+    private object Shared { var program:Any?=null }
+    private fun acquire():RuntimeShader=Shared.program as? RuntimeShader?:RuntimeShader(PROGRAM).also{Shared.program=it}
 }
 private const val PROGRAM="""
 uniform float2 size; uniform float2 origin; uniform float4 style;

@@ -38,6 +38,10 @@ public object LumenControls {
         return true
     }
 
+    private fun syncDrawableState(target: View) {
+        target.refreshDrawableState()
+    }
+
     @MainThread
     @JvmStatic
     public fun style(root: View, lumen: LumenActivityDelegate) {
@@ -82,6 +86,7 @@ public object LumenControls {
                     view.background = lumen.surface(palette.surfaceVariant, 14f, SurfaceRole.SELECTED_ITEM)
                     view.setPadding(left, top, right, bottom)
                     view.foreground = lumen.controlOutline(14f)
+                    syncDrawableState(view)
                 }
             }
             if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
