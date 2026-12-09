@@ -23,6 +23,10 @@ class ElasticCooperativeContractTest {
         assertTrue(move.contains("motion = Motion.DRAG"))
         // 从协作控件的父容器起禁止拦截：控件与卡片之间的中间容器也不能把事件截走。
         assertTrue(move.contains("interceptParent = cooperativeOwner?.parent ?: target?.parent"))
+        // 立禁令时另记一份"亲手立过的那一层"：中途 clear() 只收回 interceptParent，终止路径靠它兜底放行。
+        assertTrue(move.contains("cooperativeInterceptParent = interceptParent"))
+        assertTrue(move.indexOf("cooperativeInterceptParent = interceptParent") <
+            move.indexOf("interceptParent?.requestDisallowInterceptTouchEvent(true)"))
         assertTrue(move.contains("dragTo(event.rawX - downX, event.rawY - downY, event.eventTime)"))
         assertTrue(move.contains("return original(event)"))
         assertFalse(move.contains("ACTION_CANCEL"))
@@ -54,6 +58,13 @@ class ElasticCooperativeContractTest {
         assertTrue(release.contains("allowCooperativeRelease: Boolean = true"))
         assertTrue(release.contains("if (!allowCooperativeRelease) return"))
         assertTrue(release.contains("parent?.requestDisallowInterceptTouchEvent(false)"))
+        // 终止一定放得掉：interceptParent 被中途收尾清空后，用"亲手立过禁令的那一层"兜底。
+        assertTrue(release.contains("val parent = interceptParent ?: cooperativeInterceptParent"))
+        // 兜底记录只能在真正放行之后清空；写在早退之前，中途收尾就把它一起清掉了。
+        assertTrue(release.indexOf("if (!allowCooperativeRelease) return") <
+            release.indexOf("cooperativeInterceptParent = null"))
+        assertTrue(release.indexOf("cooperativeInterceptParent = null") <
+            release.indexOf("parent?.requestDisallowInterceptTouchEvent(false)"))
         // 手势进行中的收尾（几何失效、gate YIELD、多指、失焦、portal 失败、动画被关）一律不放行。
         val clear = MotionSource.functions(controller, "clear").single()
         assertTrue(clear.contains("clearGesture(streamEnded = false)"))
@@ -82,13 +93,56 @@ class ElasticCooperativeContractTest {
         val begin = MotionSource.functions(controller, "begin").single()
         assertTrue(begin.contains("releaseIntercept()"))
         val relinquish = MotionSource.functions(controller, "relinquish").single()
-        assertTrue(relinquish.contains("releaseIntercept()"))
+        // 让位同样是**中途**收尾：协作态只收回记录、不替控件放行（终止路径靠兜底那份放掉）；
+        // 非协作态仍是原样的无条件放行。
+        assertTrue(relinquish.contains("releaseIntercept(allowCooperativeRelease = !cooperative)"))
+        assertTrue(relinquish.contains("removeVisual(restore = false, releaseLease = false)"))
         // 契约写在 COOPERATIVE_TAG 的 KDoc 里：自管义务、中途不放行、终止放行与 resetTouchState 兜底。
         val tagDoc = controller.before("const val COOPERATIVE_TAG = ")
             .afterLast("Set on a control that owns its own gesture")
         assertTrue(tagDoc.contains("必须自管"))
         assertTrue(tagDoc.contains("不替它在中途放行"))
         assertTrue(tagDoc.contains("resetTouchState"))
+    }
+
+    /**
+     * 公开契约的另一半：手势终止（ACTION_UP / ACTION_CANCEL）时控制器**一定**把禁令放掉——即使中途收尾
+     * （失焦、几何失效、gate YIELD、多指、portal 失败、动画被关、让位）已经把记录清空。
+     * 拦住的是"中途 clear() 收回 interceptParent 之后，终止路径拿到 null 就再也不发
+     * requestDisallowInterceptTouchEvent(false)"这种退化：禁令会悬到下一次 ACTION_DOWN 的 resetTouchState()。
+     */
+    @Test fun aTerminalEventAlwaysReleasesEvenAfterAnEarlyTeardownRetractedTheRecord() {
+        assertTrue(controller.contains("private var cooperativeInterceptParent: ViewParent? = null"))
+
+        // 1. 协作态立禁令时把那一层另记一份——放行入口的兜底来源。
+        val dispatch = MotionSource.functions(controller, "dispatchActive").single()
+        val cooperativeDrag = dispatch.after(
+            "if (decision == ElasticGestureDecision.CAPTURE || decision == ElasticGestureDecision.DRAG) {")
+            .before("if (!suppressRemainder) {")
+        assertTrue(cooperativeDrag.contains("cooperativeInterceptParent = interceptParent"))
+
+        // 2. 中途收尾绝不能碰这份兜底记录，否则终止路径又放不掉了（注释里提到不算）。
+        val teardown = MotionSource.code(MotionSource.functions(controller, "clearGesture").single())
+        assertFalse(teardown.contains("cooperativeInterceptParent"))
+        assertTrue(teardown.contains("releaseIntercept(allowCooperativeRelease = streamEnded || !cooperativeHeld)"))
+
+        // 3. 放行入口：记录已空时用兜底那层，且兜底只在真正放行时才清空。
+        val release = MotionSource.code(MotionSource.functions(controller, "releaseIntercept").single())
+        assertTrue(release.contains("val parent = interceptParent ?: cooperativeInterceptParent"))
+        assertTrue(release.indexOf("if (!allowCooperativeRelease) return") <
+            release.indexOf("cooperativeInterceptParent = null"))
+        assertTrue(release.indexOf("cooperativeInterceptParent = null") <
+            release.indexOf("parent?.requestDisallowInterceptTouchEvent(false)"))
+
+        // 4. 非协作路径逐字等价：不写兜底字段，仍只认 interceptParent。
+        val nonCooperative = dispatch.after("if (!suppressRemainder) {")
+            .before("dragTo(event.rawX - downX, event.rawY - downY, event.eventTime)")
+        assertTrue(nonCooperative.contains("interceptParent = target?.parent"))
+        assertFalse(nonCooperative.contains("cooperativeInterceptParent"))
+
+        // 5. 两条终止路径都走 endStream（streamEnded = true），不经过中途的 clear()。
+        assertTrue(MotionSource.functions(controller, "endStream").single()
+            .contains("clearGesture(streamEnded = true)"))
     }
 
     @Test fun cooperativeOwnersAreHitWholeAndTheCardBecomesTheGroup() {

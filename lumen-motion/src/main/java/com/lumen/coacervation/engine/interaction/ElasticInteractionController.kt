@@ -140,6 +140,15 @@ public class ElasticInteractionController(
     private var cooperative = false
     private var cooperativeOwner: View? = null
     private var interceptParent: ViewParent? = null
+    /**
+     * 本次协作手势里控制器**亲手立过**"禁止拦截"的那一层。
+     *
+     * 中途 [clear]（失焦、几何失效、gate YIELD、多指、portal 失败、动画被关）按契约只收回
+     * [interceptParent] 记录、**不放行**；可记录一旦清空，终止路径的 [endStream] 就再也放不掉那条禁令。
+     * 这份字段替它兜底：只有真正放行时才清空，中途收尾一律留着（见 [releaseIntercept]）。
+     * 非协作路径从不写它，取值与放行时机逐字不变。
+     */
+    private var cooperativeInterceptParent: ViewParent? = null
     private val clipReliefs = ArrayList<ClipRelief>()
     private var focusObserver: ViewTreeObserver? = null
     private var disposed = false
@@ -280,6 +289,9 @@ public class ElasticInteractionController(
                     if (motion != Motion.DRAG) {
                         // 从协作控件的父容器起禁止拦截：控件与卡片之间的中间容器也不能把事件截走。
                         interceptParent = cooperativeOwner?.parent ?: target?.parent
+                        // 另记一份"本次协作手势亲手立过禁令的那一层"：中途 clear() 只收回 interceptParent，
+                        // 终止路径靠它兜底放行（见 [releaseIntercept]）。
+                        cooperativeInterceptParent = interceptParent
                         interceptParent?.requestDisallowInterceptTouchEvent(true)
                         motion = Motion.DRAG
                         relieveAncestorClipping()
@@ -346,6 +358,8 @@ public class ElasticInteractionController(
         // 页面滚动容器立刻在下一个 MOVE 抢走整段手势、页面开始纵向滚动，控件只收到一个 CANCEL。
         // 手势已终止时照常放行：残留有界（每个 ViewGroup 的 ACTION_DOWN 都会 resetTouchState 清标志），
         // 而宿主可能根本不自管这条禁令，不能让它悬着。
+        // 中途收尾只收回 interceptParent；cooperativeInterceptParent 留着，终止路径靠它兜底放行，
+        // 所以这里**不得**顺手清掉那份兜底记录。
         val cooperativeHeld = cooperative
         cooperative = false
         cooperativeOwner = null
@@ -605,8 +619,8 @@ public class ElasticInteractionController(
             sx = 1f + (sx - 1f) * fraction
             sy = 1f + (sy - 1f) * fraction
         }
-        // 只有形变真的变了才通知宿主：按住不动时不该续期"表面变换"窗口，否则窗口内的真实滚动
-        // 会被当成表面变换而失去整窗抑制。
+        // 只有形变真的变了才通知宿主：按住不动时不该产生 transform-only 批次，免得把"只有表面自己在动"
+        // 的标记混进无关帧；真正的滚动仍按窗口滚动监听与 notifyScrollPositionChanged 照常抑制。
         val moved = view.translationX != tx || view.translationY != ty || view.scaleX != sx || view.scaleY != sy
         owned.record(tx, ty, sx, sy)
         view.translationX = tx
@@ -934,18 +948,26 @@ public class ElasticInteractionController(
         if (target !== view) return
         gate.yield()
         pointerId = MotionEvent.INVALID_POINTER_ID
-        releaseIntercept()
+        // 让位是**中途**收尾（手势流还在跑）：协作控件的禁令同样只收回记录、不替它放行，
+        // 终止路径靠 cooperativeInterceptParent 兜底放行。非协作态仍是原样的无条件放行。
+        releaseIntercept(allowCooperativeRelease = !cooperative)
         removeVisual(restore = false, releaseLease = false)
     }
 
     /**
      * 放行祖先拦截。协作控件（[COOPERATIVE_TAG]）自己已经在 DOWN 请求过禁止拦截，
      * [allowCooperativeRelease] 为 false 时**只收回记录、不放行**：中途替它放行会让页面滚动容器抢走整段手势。
+     *
+     * 记录被中途收回之后 [cooperativeInterceptParent] 仍然留着"亲手立过禁令的那一层"，终止路径
+     * （[endStream]）在 [interceptParent] 已空时用它兜底放行——否则中途清空过的那次手势到 UP / CANCEL
+     * 就再也放不掉，禁令会悬到下一次 ACTION_DOWN 的 `resetTouchState()`。
+     * 非协作路径从不写 [cooperativeInterceptParent]，兜底取值恒为 null，行为逐字不变。
      */
     private fun releaseIntercept(allowCooperativeRelease: Boolean = true) {
-        val parent = interceptParent
+        val parent = interceptParent ?: cooperativeInterceptParent
         interceptParent = null
         if (!allowCooperativeRelease) return
+        cooperativeInterceptParent = null
         parent?.requestDisallowInterceptTouchEvent(false)
     }
 
@@ -1268,7 +1290,8 @@ public class ElasticInteractionController(
          * 控制器在协作态下只在**手势进行中**的收尾（几何失效、gate YIELD、多指、失焦、portal 失败、
          * 动画被关）里收回记录、**不替它在中途放行**——ViewGroup 每层只有一个布尔，中途替控件放行
          * 等于把控件自己的保护一起清掉，外层滚动容器会在下一个 MOVE 抢走整段手势。
-         * 手势终止（ACTION_UP / ACTION_CANCEL）时控制器照常放行；即便仍有残留，框架也会在下一个
+         * 手势终止（ACTION_UP / ACTION_CANCEL）时控制器照常放行；即便中途收尾已经把记录清空，
+         * 控制器也另记着本次亲手立过禁令的那一层，终止时一定放得掉。即便仍有残留，框架也会在下一个
          * ACTION_DOWN 的 `resetTouchState()` 里复位。
          */
         const val COOPERATIVE_TAG = "lumen.elastic.cooperative"
