@@ -91,6 +91,14 @@ internal object MotionSource {
      */
     fun code(source: String): String = scan(source, blankStrings = false)
 
+    /** 归一化空白视图，消除跨行缩进差异以便配合单行语义锚点。 */
+    fun normalizedWhitespace(source: String): String = source.normalizedWhitespace()
+
+    /** 校验 [first] 与 [second] 均存在且 [first] 严格早于 [second]；杜绝 `-1 < N` 静默通过。 */
+    fun assertOrdered(source: String, first: String, second: String, message: String = "") {
+        source.assertOrdered(first, second, message)
+    }
+
     /** [source] 里所有名为 [name] 的函数声明（含签名），按出现顺序。 */
     fun functions(source: String, name: String): List<String> = functions(source, mask(source), name)
 
@@ -246,5 +254,47 @@ internal object MotionSource {
             }
         }
         return out.toString()
+    }
+}
+
+private val MOTION_WHITESPACE_RUN = Regex("""\s+""")
+private val MOTION_SPACE_AFTER_OPEN = Regex("""([(\[]) """)
+private val MOTION_SPACE_BEFORE_CLOSE = Regex(""" ([)\],;])""")
+
+private fun motionContractAssertionError(message: String, detail: String): AssertionError =
+    AssertionError(if (message.isBlank()) detail else "$message ($detail)")
+
+/**
+ * 归一化空白视图：将连续空白（含换行与缩进）折叠为单个空格，并清理 `(`/`[` 后与 `)`/`]`/`,`/`;` 前
+ * 因折行产生的多余空格。适合配合单行语义锚点使用，避免无害的换行/缩进调整炸测。
+ */
+fun String.normalizedWhitespace(): String =
+    MOTION_WHITESPACE_RUN.replace(this, " ")
+        .let { MOTION_SPACE_AFTER_OPEN.replace(it) { match -> match.groupValues[1] } }
+        .let { MOTION_SPACE_BEFORE_CLOSE.replace(it) { match -> match.groupValues[1] } }
+        .trim()
+
+/**
+ * 断言 [first] 与 [second] **同时存在**于当前源码片段中，且 [first] 首次出现严格早于 [second]。
+ *
+ * 绝不能直接写 `source.indexOf(a) < source.indexOf(b)`：当 [first] 被误删时 `indexOf(first)` 返回 `-1`，
+ * `-1 < indexOf(second)` 恒为 `true`，护栏会静默失效。
+ */
+fun String.assertOrdered(first: String, second: String, message: String = "") {
+    require(first.isNotEmpty()) { "contract anchor (first) must not be empty" }
+    require(second.isNotEmpty()) { "contract anchor (second) must not be empty" }
+    val firstIndex = indexOf(first)
+    if (firstIndex < 0) {
+        throw motionContractAssertionError(message, "contract anchor not found (first): \"$first\"")
+    }
+    val secondIndex = indexOf(second)
+    if (secondIndex < 0) {
+        throw motionContractAssertionError(message, "contract anchor not found (second): \"$second\"")
+    }
+    if (firstIndex >= secondIndex) {
+        throw motionContractAssertionError(
+            message,
+            "contract order violated: expected \"$first\" (at $firstIndex) before \"$second\" (at $secondIndex)"
+        )
     }
 }
