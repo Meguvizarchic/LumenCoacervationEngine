@@ -114,26 +114,46 @@ class PositionRefreshTest {
     }
 
     /**
-     * 表面自己被变换（长按拖动排序的行）不得把整窗切到稳定底图——包括窗口滚动与 RecyclerView
-     * 自动滚动这两条旁路：它们原本无条件走整窗抑制，顶/底栏因此整组换源闪一下。
+     * 表面自己被变换（长按拖动排序的行、抬起缩放）不得把整窗切到稳定底图——但豁免只能来自**本批次**
+     * 的 TRANSFORM 标记，绝不能来自任何时间窗。
+     *
+     * 2026-12 用户实测回归：全局长按弹性在每一次按下（按压缩放逐帧回调）与每一次让位（滑动越过
+     * touchSlop 时 clear() 还原姿态）都会通知 notifySurfaceTransformChanged，300ms 的"表面变换活跃
+     * 窗口"因此在一整段滑动手势里被反复续期，真实滚动整段落进豁免——滞后一帧的实时截屏继续被折射进
+     * 玻璃，文字在控件上下侧若隐若现。真实滚动必须始终抑制。
      */
     @Test fun surfaceTransformChangesRefreshOriginsWithoutFlippingTheWindowSource() {
         val renderer = source("liquid/LiquidActivityRenderer")
         val transform = function(renderer, "override fun notifySurfaceTransformChanged(changedView: View)")
-        assertTrue("每次通知都要续期变换窗口",
-            transform.contains("surfaceTransformUntilNanos = System.nanoTime() + SURFACE_TRANSFORM_WINDOW_MS"))
         assertTrue("窗口未知时也只按表面变换处理",
             transform.contains("queueSurfaceRefresh(contentChanged = false, transformOnly = true)"))
+        assertTrue("带窗口的显式变换同样只按表面变换处理",
+            transform.contains("queueSurfaceRefresh(contentChanged = false, windowRoot = windowRoot, transformOnly = true)"))
         assertFalse("不得回落到会整窗抑制的无参位移通知", transform.contains("notifyPositionChanged()"))
+        assertFalse("不得再续期任何表面变换时间窗", transform.contains("surfaceTransformUntilNanos"))
+        assertFalse("时间窗整体不得复活：真实滚动没有豁免",
+            renderer.contains("surfaceTransformActive") || renderer.contains("surfaceTransformUntilNanos") ||
+                renderer.contains("SURFACE_TRANSFORM_WINDOW_MS"))
+
+        // —— 三条真实滚动旁路一律抑制 ——
         val moved = function(renderer, "private fun invalidateMovedSurfaces()")
-        assertTrue("行拖动期间的自动滚动不得整窗抑制",
-            moved.contains("if (surfaceTransformActive()) {") &&
-                moved.contains("queueSurfaceRefresh(contentChanged = false, transformOnly = true)"))
+        assertTrue("窗口滚动必须立即抑制", moved.contains("suppressRealtimeSamplingWhileScrolling()"))
+        assertTrue("窗口滚动仍按位移排队", moved.contains("queueSurfaceRefresh(contentChanged = false)"))
+        assertFalse("窗口滚动不得再改写成表面变换批次", moved.contains("transformOnly"))
         val scroll = function(renderer, "override fun notifyScrollPositionChanged(scrollHost: View)")
-        assertTrue(scroll.contains("if (windowRoot === root.rootView && !surfaceTransformActive())"))
+        assertTrue(scroll.contains("if (windowRoot === root.rootView) {"))
+        assertTrue(scroll.contains("suppressRealtimeSamplingWhileScrolling()"))
+        assertFalse(scroll.contains("surfaceTransformActive"))
         val window = function(renderer, "private fun registerRefreshWindow(windowRoot: View)")
-        assertTrue("窗口滚动监听在变换窗口内按表面变换标记",
-            window.contains("state.batch.mark(contentChanged = false, transformOnly = surfaceTransformActive())"))
+        assertTrue("窗口滚动监听一律按位移标记", window.contains("state.batch.mark(contentChanged = false)"))
+        assertFalse("窗口滚动监听不得借时间窗改成 transformOnly",
+            window.contains("transformOnly = surfaceTransformActive()"))
+
+        // —— 显式变换的批次门控仍然有效：纯变换批次不换源，混入真实滚动就照常抑制 ——
+        val flush = function(renderer, "private fun flushSurfaceRefresh(windowRoot: View)")
+        assertTrue(flush.contains("val transformOnly = LiquidRefreshBatch.transformOnly(changes)"))
+        assertTrue(flush.contains("if (surfaceMoved && !contentChanged && !transformOnly) suppressRealtimeSamplingWhileScrolling()"))
+
         assertTrue(source("glow/GlowEngine")
             .contains("fun notifySurfaceTransformChanged(changedView: View) = notifyPositionChanged(changedView)"))
         assertTrue(function(source("host/LumenActivityDelegate"), "fun notifySurfaceTransformChanged(changedView: View)")

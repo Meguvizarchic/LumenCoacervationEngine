@@ -456,12 +456,18 @@ internal class LiquidActivityRenderer(
      * 加载"（2026-09-24 用户报告）。真实滚动一旦发生即清零，恢复原来的 lite 降级。
      */
     private var suppressionFromMorphOnly = false
-    /**
-     * 表面自己被变换（长按拖动排序的行）的活跃窗口：期间窗口滚动不再把整窗切到稳定底图。
-     * 由 [notifySurfaceTransformChanged] 每次通知续期，行拖动期间每帧都会续上。
+    /*
+     * 表面自己被变换**不设豁免窗口**。
+     *
+     * 旧实现留了一个 300ms 的"表面变换活跃窗口"，窗口内真实滚动被当成表面变换而失去整窗抑制。
+     * 但全局长按弹性（`LumenElasticInteraction`）在**每一次按下**（`activatePreparedPress` 逐帧
+     * 按压缩放）与**每一次让位**（滑动越过 touchSlop 时 `clear()` 还原姿态）都会回调
+     * [notifySurfaceTransformChanged]，窗口因此在一整段滑动手势里被反复续期——真实滚动整段落进
+     * 豁免，滞后一帧的实时截屏继续被折射进玻璃，文字在控件上下侧若隐若现（2026-12 用户实测）。
+     *
+     * 真实滚动必须始终抑制；显式变换由 [LiquidRefreshBatch.transformOnly] 在**批次**里单独成立，
+     * 不需要任何时间窗。
      */
-    private var surfaceTransformUntilNanos = 0L
-    private fun surfaceTransformActive(): Boolean = System.nanoTime() < surfaceTransformUntilNanos
     private var scrollSettlePending = false
     private val scrollSettleCheck = Runnable { onScrollSettleCheck() }
     private val stretchOpticalIntensity: Float
@@ -1515,11 +1521,13 @@ internal class LiquidActivityRenderer(
      * 只是这个表面自己被变换（长按拖动排序的行、抬起时的缩放），它下面的内容并没有滑动：
      * 照常按新原点重录，但**不**因此把整窗切到稳定底图——那会让顶/底栏的玻璃在一次行拖动里
      * 整组换源并降级着色，正是"排序时背景闪一下"的来源。
+     *
+     * 豁免只体现在本批次的 TRANSFORM 标记上（[LiquidRefreshBatch.transformOnly]）：一旦同一批次
+     * 混进真实滚动或内容变化，抑制照常生效。
      */
     @MainThread
     override fun notifySurfaceTransformChanged(changedView: View) {
         if (closed) return
-        surfaceTransformUntilNanos = System.nanoTime() + SURFACE_TRANSFORM_WINDOW_MS * NANOS_PER_MILLISECOND
         val windowRoot = if (changedView.isAttachedToWindow) changedView.rootView else null
         // 窗口未知或行已脱离窗口时也只按表面变换处理：回落到无参位移通知会整窗抑制，反而闪一下。
         if (windowRoot == null || !windowRoot.isAttachedToWindow || !refreshWindows.containsKey(windowRoot)) {
@@ -1538,7 +1546,7 @@ internal class LiquidActivityRenderer(
         if (closed || !activityVisible || !scrollHost.isAttachedToWindow || !scrollHost.isShown || surfaceViews.isEmpty()) return
         val windowRoot = scrollHost.rootView
         if (!refreshWindows.containsKey(windowRoot)) return
-        if (windowRoot === root.rootView && !surfaceTransformActive()) {
+        if (windowRoot === root.rootView) {
             lastContentShiftNanos = System.nanoTime()
             suppressionFromMorphOnly = false
             suppressRealtimeSamplingWhileScrolling()
@@ -1569,14 +1577,13 @@ internal class LiquidActivityRenderer(
      *
      * 每次滚动回调做的是 O(表面数 × 层级) 的 `getLocationOnScreen` 比对，没有移动的表面不会被
      * 重录，也不会重跑折射 shader。
+     *
+     * 真实滚动**没有**豁免：长按拖动排序期间 RecyclerView 的自动滚动同样是内容在玻璃下方滑动，
+     * 滞后一帧的实时截屏照样会把旧位置的文字折射进表面（2026-12 用户实测：快速上下滑动时文字
+     * 在控件上下侧若隐若现）。此前这里按"表面变换活跃窗口"整段跳过抑制，而该窗口会被全局弹性
+     * 交互的每一次按下/让位续期，等于把普通滑动也一并豁免了。
      */
     private fun invalidateMovedSurfaces() {
-        if (surfaceTransformActive()) {
-            // 行拖动期间 RecyclerView 的自动滚动：内容确实在动，但整窗换源会让顶/底栏闪一下，
-            // 按表面变换处理（仍然逐表面按原点重录）。
-            queueSurfaceRefresh(contentChanged = false, transformOnly = true)
-            return
-        }
         lastContentShiftNanos = System.nanoTime()
         // OnScrollChangedListener 只在真实滚动位移时触发：内容已经在某个表面下方
         // 滑动（哪怕表面自身没动，滞后截屏也会把旧位置像素折射进去），立即抑制。
@@ -1713,7 +1720,9 @@ internal class LiquidActivityRenderer(
         val scroll = ViewTreeObserver.OnScrollChangedListener {
             rootRef.get()?.let { root ->
                 val state = refreshWindows[root] ?: return@let
-                state.batch.mark(contentChanged = false, transformOnly = surfaceTransformActive())
+                // 真实滚动一律按位移标记：不得借"表面变换活跃窗口"改成 transformOnly，
+                // 否则 flushSurfaceRefresh 的 transform-only 门控会把整段滑动放过去不抑制。
+                state.batch.mark(contentChanged = false)
                 // A later pre-draw listener may scroll after ours: repair before this frame records.
                 if (state.batch.isAfterPreDraw) flushSurfaceRefresh(root)
             }
@@ -2487,12 +2496,6 @@ private const val OPTICAL_EDGE_BAND_ALPHA = 0.35f
  * 取 600ms —— 比一次正常的甩动手势长、比"按住发呆"短。
  */
 private const val GESTURE_RELEASE_HOLD_MS = 600L
-
-/**
- * "表面自己被变换"的活跃窗口：行拖动期间每帧都会续期，窗口内窗口滚动不再把整窗切到稳定底图。
- * 取 300ms —— 覆盖行拖动的逐帧通知间隔，又不会让一次真正的滚动被长期豁免。
- */
-private const val SURFACE_TRANSFORM_WINDOW_MS = 300L
 
 /**
  * 浮动条常驻的折射强度下限（驱动会钳到 1..1.85）：stretchDirY==0 时 shader 把
