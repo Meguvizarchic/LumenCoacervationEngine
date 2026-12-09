@@ -1,8 +1,15 @@
 package com.lumen.coacervation.engine.runtime
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.lumen.coacervation.engine.model.SkinId
 import java.util.UUID
+import java.util.WeakHashMap
+
+internal fun interface LiquidFallbackListener {
+    fun onLiquidValidationFailed(failedOwner: LiquidRenderSessionOwner)
+}
 
 /**
  * 进程级皮肤选择入口，只缓存不含 Android 对象的纯状态。
@@ -16,6 +23,18 @@ internal object SkinRepository {
 
     private val stateHolder = SkinProcessStateHolder()
     private val renderSessions = SkinRenderSessionRegistry()
+    private val fallbackListeners = WeakHashMap<LiquidFallbackListener, Unit>()
+    @Volatile private var mainHandler: Handler? = null
+
+    @Synchronized
+    fun addFallbackListener(listener: LiquidFallbackListener) {
+        fallbackListeners[listener] = Unit
+    }
+
+    @Synchronized
+    fun removeFallbackListener(listener: LiquidFallbackListener) {
+        fallbackListeners.remove(listener)
+    }
 
     fun resolveRequestedSkin(context: Context): SkinId = state(context).selectedSkin
 
@@ -69,30 +88,65 @@ internal object SkinRepository {
         )
     }
 
-    @Synchronized
     fun reportLiquidValidationFailure(
         context: Context,
         owner: LiquidRenderSessionOwner
     ): SkinStateMutationResult {
-        val current = state(context)
-        if (!renderSessions.isActiveFor(owner, current)) {
-            return staleResult(current, SkinRecoveryReason.STALE_VALIDATION_FAILURE_IGNORED)
+        var listenersToNotify: List<LiquidFallbackListener>? = null
+        val result = synchronized(this) {
+            val current = state(context)
+            if (!renderSessions.isActiveFor(owner, current)) {
+                return@synchronized staleResult(current, SkinRecoveryReason.STALE_VALIDATION_FAILURE_IGNORED)
+            }
+            val mutation = stateHolder.mutate(
+                loader = { current },
+                decide = { state ->
+                    SkinRecoveryGuard.onLiquidValidationFailed(
+                        current = state,
+                        failedRendererVersion = owner.liquidRendererVersion,
+                        activationAttemptId = owner.activationAttemptId
+                    )
+                },
+                persist = { state -> SkinPrefs.write(context, state) }
+            )
+            if (mutation.persisted && mutation.reason == SkinRecoveryReason.LIQUID_VALIDATION_FAILED) {
+                renderSessions.invalidate()
+                if (fallbackListeners.isNotEmpty()) {
+                    listenersToNotify = fallbackListeners.keys.toList()
+                }
+            }
+            mutation
         }
-        val result = stateHolder.mutate(
-            loader = { current },
-            decide = { state ->
-                SkinRecoveryGuard.onLiquidValidationFailed(
-                    current = state,
-                    failedRendererVersion = owner.liquidRendererVersion,
-                    activationAttemptId = owner.activationAttemptId
-                )
-            },
-            persist = { state -> SkinPrefs.write(context, state) }
-        )
-        if (result.persisted && result.reason == SkinRecoveryReason.LIQUID_VALIDATION_FAILED) {
-            renderSessions.release(owner)
-        }
+        listenersToNotify?.let { listeners -> notifyFallbackListeners(listeners, owner) }
         return result
+    }
+
+    private fun notifyFallbackListeners(
+        listeners: List<LiquidFallbackListener>,
+        owner: LiquidRenderSessionOwner
+    ) {
+        val main = try {
+            Looper.getMainLooper()
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (main != null && Looper.myLooper() !== main) {
+            val handler = mainHandler ?: synchronized(this) {
+                mainHandler ?: Handler(main).also { mainHandler = it }
+            }
+            handler.post { dispatchFallbackListeners(listeners, owner) }
+            return
+        }
+        dispatchFallbackListeners(listeners, owner)
+    }
+
+    private fun dispatchFallbackListeners(
+        listeners: List<LiquidFallbackListener>,
+        owner: LiquidRenderSessionOwner
+    ) {
+        for (i in 0 until listeners.size) {
+            runCatching { listeners[i].onLiquidValidationFailed(owner) }
+        }
     }
 
     @Synchronized

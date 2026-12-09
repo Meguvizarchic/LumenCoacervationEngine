@@ -21,6 +21,8 @@
  * third_party/AndroidLiquidGlassView-LICENSE.txt.
  */
 
+@file:JvmName("LiquidOpticalUniformsApi33")
+
 package com.lumen.coacervation.engine.liquid
 
 import android.graphics.BitmapShader
@@ -504,6 +506,8 @@ half4 main(float2 coord) {
         refractionAmount * opticalIntensity + scatteringRadius * opticalIntensity,
         1.0
     );
+    // 纯 ALU 边缘光（Fresnel/镜面）只随整幅 backdrop/节点外沿余量收敛，不受 nodeMargin 压缩。
+    float backdropEdgeReach = clamp(nearestMargin / sampleReach, 0.0, 1.0);
     if (nodeInput > 0.5) {
         float2 nodeMargin = min(rootCoord - backdropOrigin - float2(0.5),
             backdropOrigin + size - float2(0.5) - rootCoord);
@@ -547,7 +551,7 @@ half4 main(float2 coord) {
     // 高光因此变窄，画面中部的玻璃边缘逐像素不变。
     if (fresnelStrength > 0.001) {
         float fresnel = edgeWeight * edgeWeight * edgeWeight
-            * fresnelStrength * edgeBoost * edgeReach;
+            * fresnelStrength * edgeBoost * backdropEdgeReach;
         color.rgb = mix(color.rgb, half3(1.0), clamp(fresnel, 0.0, 0.5));
     }
 
@@ -563,7 +567,7 @@ half4 main(float2 coord) {
         // edgeWeight²：贴边处与原来一样亮，向内收得更快、尾部更柔——高光读作一条细光边，
         // 而不是铺满整条 rim 带的亮带（2026-09-24 用户要求"边缘高光薄一点，过渡更自然"）。
         float specular = specularLobe * edgeWeight * edgeWeight
-            * specularStrength * edgeBoost * edgeReach;
+            * specularStrength * edgeBoost * backdropEdgeReach;
         color.rgb = mix(color.rgb, half3(1.0), clamp(specular, 0.0, 0.35));
     }
 

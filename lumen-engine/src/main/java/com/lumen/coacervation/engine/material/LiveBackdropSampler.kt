@@ -331,8 +331,12 @@ internal class LiveBackdropSampler(
         first.contentBoundsValid && second.contentBoundsValid &&
             RectF.intersects(first.contentBounds, second.contentBounds)
     }
+    private class RootObserver(
+        val observer: WeakReference<ViewTreeObserver>,
+        val listener: ViewTreeObserver.OnPreDrawListener
+    )
     private val viewTargets = WeakHashMap<View, ViewSurfaceTarget>()
-    private val roots = WeakHashMap<View, ViewTreeObserver.OnPreDrawListener>()
+    private val roots = WeakHashMap<View, RootObserver>()
     /** 内容层的全局矩阵，每批只取一次，所有表面共用。 */
     private val contentGlobal = FloatArray(9)
     private val inverseScratch = Matrix()
@@ -399,6 +403,7 @@ internal class LiveBackdropSampler(
         }
 
     val isActive: Boolean get() = !closed && !failed && !suspended && source != null
+    val hasEntries: Boolean get() = !entries.isEmpty()
 
     fun bindSource(view: View) {
         if (closed) return
@@ -437,10 +442,17 @@ internal class LiveBackdropSampler(
             changed=true
         }
         val root = view.coordinateView.rootView ?: return
-        if (!roots.containsKey(root)) {
-            val listener = ViewTreeObserver.OnPreDrawListener { onPreDraw(); true }
-            root.viewTreeObserver.addOnPreDrawListener(listener)
-            roots[root] = listener
+        val observer = root.viewTreeObserver
+        val existingRoot = roots[root]
+        if (existingRoot == null || existingRoot.observer.get() !== observer || !observer.isAlive) {
+            existingRoot?.let { removeRootObserver(root, it) }
+            if (observer.isAlive) {
+                val listener = ViewTreeObserver.OnPreDrawListener { onPreDraw(); true }
+                observer.addOnPreDrawListener(listener)
+                roots[root] = RootObserver(WeakReference(observer), listener)
+            } else {
+                roots.remove(root)
+            }
         }
         // Registration happens in draw, after this traversal's pre-draw. A static source needs one bootstrap frame.
         if(changed)scheduleTrailingSample(0L)
@@ -456,10 +468,24 @@ internal class LiveBackdropSampler(
         val target = viewTargets.remove(view) ?: return
         val entry = entries.remove(target) ?: return
         entry.release()
+        if (entries.isEmpty()) clearRoots()
     }
     fun unregister(view: LumenSurfaceTarget) {
         val entry = entries.remove(view) ?: return
         entry.release()
+        if (entries.isEmpty()) clearRoots()
+    }
+
+    private fun removeRootObserver(root: View, state: RootObserver) {
+        val recorded = state.observer.get()
+        if (recorded != null && recorded.isAlive) recorded.removeOnPreDrawListener(state.listener)
+        val current = root.viewTreeObserver
+        if (current !== recorded && current.isAlive) current.removeOnPreDrawListener(state.listener)
+    }
+
+    private fun clearRoots() {
+        roots.forEach(::removeRootObserver)
+        roots.clear()
     }
 
     fun setBlurScale(view: View, scale: Float) { viewTargets[view]?.let { setBlurScale(it, scale) } }
@@ -998,6 +1024,45 @@ internal class LiveBackdropSampler(
         return true
     }
 
+    internal class RawSampleSnapshot {
+        var clear: Shader? = null
+        var weak: Shader? = null
+        var strong: Shader? = null
+        var scale: Float = 1f
+        var margin: Float = 0f
+        var width: Float = 0f
+        var height: Float = 0f
+
+        fun clear() {
+            clear = null
+            weak = null
+            strong = null
+            scale = 1f
+            margin = 0f
+            width = 0f
+            height = 0f
+        }
+    }
+
+    /** Reads raw shaders and geometry in a single map lookup without per-draw allocations. */
+    fun readRaw(view: LumenSurfaceTarget, out: RawSampleSnapshot): Boolean {
+        if (!isActive) return false
+        val entry = entries[view] ?: return false
+        if (!entry.valid || entry.raw == null) return false
+        val clear = entry.shader ?: return false
+        clear.setLocalMatrix(null)
+        val weak = entry.weakShader?.also { it.setLocalMatrix(null) } ?: clear
+        val strong = entry.strongShader?.also { it.setLocalMatrix(null) } ?: clear
+        out.clear = clear
+        out.weak = weak
+        out.strong = strong
+        out.scale = entry.scale.toFloat()
+        out.margin = (entry.margin * entry.scale).toFloat()
+        out.width = entry.sampleWidth.toFloat()
+        out.height = entry.sampleHeight.toFloat()
+        return true
+    }
+
     fun rawShader(view: View,level: Int=0): Shader? {
         val target = viewTargets[view] ?: return null
         return rawShader(target,level)
@@ -1033,10 +1098,10 @@ internal class LiveBackdropSampler(
         batchToken++
         mainHandler.removeCallbacks(trailingSample)
         trailingPosted = false
-        // 拆分缓冲里的 LensJob 强持 picture/sample/reference/pixels 等：不清掉，内存压力或挂起时
-        // 这些位图与数组会一直被钉住，pictures.clear() 与 entry.release() 都排不掉它们。
-        secondJobsScratch.clear()
-        firstJobsScratch.clear()
+        mainHandler.removeCallbacks(reblur)
+        reblurPosted = false
+        // 不得在主线程清空 firstJobsScratch/secondJobsScratch：在飞批次的后台线程可能正在遍历它们，
+        // onBatchDone 回到主线程时会统一清空并释放 LensJob 引用。
         val count = entries.orderSize
         for (index in 0 until count) entries.orderEntry(index).release()
         // 在飞作业各自持有它引用的录制，清池不影响它们。
@@ -1144,13 +1209,12 @@ internal class LiveBackdropSampler(
         closed = true
         mainHandler.removeCallbacks(trailingSample)
         trailingPosted = false
+        mainHandler.removeCallbacks(reblur)
+        reblurPosted = false
         releaseAll()
         if (workerStarted) worker.shutdownNow()
         if (secondWorkerStarted) secondWorker.shutdownNow()
-        roots.forEach { (root, listener) ->
-            root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
-        }
-        roots.clear()
+        clearRoots()
         entries.clear()
         viewTargets.clear()
         source = null

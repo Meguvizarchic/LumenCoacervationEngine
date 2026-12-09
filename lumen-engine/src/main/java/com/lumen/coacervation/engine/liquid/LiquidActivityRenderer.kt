@@ -318,7 +318,7 @@ internal class LiquidActivityRenderer(
     private var captureHandler: Handler? = null
     private val choreographer = Choreographer.getInstance()
     private val performanceController =
-        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE) {
+        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE && !staticBackdropHost) {
             LiquidPerformanceController(activity, ::onThermalStatusChanged)
         } else null
 
@@ -371,6 +371,7 @@ internal class LiquidActivityRenderer(
     )
 
     private val realtimeDrawListener = ViewTreeObserver.OnDrawListener {
+        if (!canRunRealtimeCapture()) return@OnDrawListener
         if (realtimeIdle || refreshRate.probing) {
             val restoredDraw = refreshRate.consumeRestoredDraw()
             // 窗口绘制本身不说明玻璃附近变了。REFRACTION/BLUR 下先以探测方式截一张：玻璃区域真的变了，
@@ -403,13 +404,15 @@ internal class LiquidActivityRenderer(
         if (closed) return@OnWindowFocusChangeListener
         if (!hasFocus) {
             windowObscured = true
+            pauseRealtimeOnFocusLoss()
         } else if (windowObscured) {
             windowObscured = false
+            resumeRealtimeOnFocusGain()
             scheduleRealtimeCapture(LiquidRealtimeCapturePolicy.INITIAL_DELAY_MS)
         }
     }
     private val realtimeIdleProbe = Runnable {
-        if (!realtimeIdle) return@Runnable
+        if (!realtimeIdle || !canRunRealtimeCapture()) return@Runnable
         idleProbeWakeups++
         // 探测只需再确认一张：相同就立刻回到静止，不必重新攒两张。
         identicalCaptureStreak = LiquidRealtimeCapturePolicy.IDLE_CONFIRMATIONS - 1
@@ -477,6 +480,7 @@ internal class LiquidActivityRenderer(
     private var rootDrawable: LiquidRootDrawable? = null
     private var rootLayoutListener: View.OnLayoutChangeListener? = null
     private var rootScrollListener: ViewTreeObserver.OnScrollChangedListener? = null
+    private var boundRootObserver: WeakReference<ViewTreeObserver>? = null
     private var backdropRebuildPosted = false
     private var customBackdropFuture: Future<*>? = null
     private var customBackdropRequest: String? = null
@@ -727,10 +731,12 @@ internal class LiquidActivityRenderer(
             invalidateMovedSurfaces()
         }
         rootScrollListener = scrollListener
-        root.viewTreeObserver.addOnScrollChangedListener(scrollListener)
-        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE) {
-            root.viewTreeObserver.addOnDrawListener(realtimeDrawListener)
-            root.viewTreeObserver.addOnWindowFocusChangeListener(windowFocusListener)
+        val observer = root.viewTreeObserver
+        boundRootObserver = WeakReference(observer)
+        observer.addOnScrollChangedListener(scrollListener)
+        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE && !staticBackdropHost) {
+            observer.addOnDrawListener(realtimeDrawListener)
+            observer.addOnWindowFocusChangeListener(windowFocusListener)
         }
 
         rebuildBackdrop(root)
@@ -739,8 +745,8 @@ internal class LiquidActivityRenderer(
         root.background = drawable
 
         root.invalidate()
-        configureRealtimeRefreshRate(root)
-        if (activityVisible) scheduleRealtimeCapture(LiquidRealtimeCapturePolicy.INITIAL_DELAY_MS)
+        if (staticBackdropHost) refreshRate.enterIdle()
+        startRealtimeCaptureIfReady(root)
         return true
     }
 
@@ -753,15 +759,11 @@ internal class LiquidActivityRenderer(
         activityVisible = true
         // 新会话重新从设备最高档开始探测；只降不升的策略靠会话边界自愈。
         refreshRate.resetSession()
-        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE &&
-            !realtimeCaptureSuspended
-        ) {
-            performanceController?.start(refreshRate.frameIntervalNanos)
-            // start() 读取当前热状态；相同的首个监听回调会被协调器去重，需在此同步采样预算。
-            onThermalStatusChanged(performanceController?.currentThermalStatus
-                ?: LiquidPerformancePolicy.THERMAL_STATUS_NONE)
+        if (staticBackdropHost) {
+            refreshRate.enterIdle()
+            return
         }
-        scheduleRealtimeCapture(LiquidRealtimeCapturePolicy.INITIAL_DELAY_MS)
+        startRealtimeCaptureIfReady(boundRoot)
     }
 
     @MainThread
@@ -971,20 +973,24 @@ internal class LiquidActivityRenderer(
             surfaceCoordinates.sourceToTarget(screenTransform, root, surfaceToBackdrop)) surfaceToBackdrop else null
         stretchCoordinates.resolve(host, root, stretchSampling)
         var foreignFellBack = false
+        var activeBackend = LiquidRenderBackend.TRANSLUCENT
         val chrome = if (role == SurfaceRole.FLOATING && host != null && !foreignWindow) chromeBackdrops[host] else null
-        chrome?.drewByNode = false
-        drawWithFallback { driver ->
+        if (foreignWindow) {
+            val driver = backends.current ?: if (backends.selectCurrentPrepared()) backends.current else null
+            if (driver == null) {
+                dispatchFatalFailure()
+                return
+            }
+            activeBackend = driver.backend
             if (driver.backend != LiquidRenderBackend.TRANSLUCENT) {
-                if (foreignWindow) {
-                    // 优先走绑在稳定光学底图上的第二个折射驱动：面板因此拿到与窗内玻璃
-                    // 同一条 rim（折射弯曲 + 菲涅尔 + 镜面 + 焦散 + 内阴影），而底图里
-                    // 没有锐利内容可泄漏。取不到驱动（非 REFRACTION 后端、编译失败、
-                    // 底图缺失）才退回平铺直采，并由 luminousEdge 补那条渐变描边。
-                    val panelDriver = backends.foreignRefractionDriver(backdropSource)
-                    // ⚠️ 必须自带 try/catch：`drawWithFallback` 把 lambda 里的任何异常都算成
-                    // **主后端**失败并整体降级（REFRACTION→BLUR，全窗口的玻璃一起变）。
-                    // 面板驱动是附加通道，坏掉只准它自己退回直采。
-                    val drewPanel = panelDriver != null && runCatching {
+                // 优先走绑在稳定光学底图上的第二个折射驱动：面板因此拿到与窗内玻璃
+                // 同一条 rim（折射弯曲 + 菲涅尔 + 镜面 + 焦散 + 内阴影），而底图里
+                // 没有锐利内容可泄漏。取不到驱动（非 REFRACTION 后端、编译失败、
+                // 底图缺失）才退回平铺直采，并由 luminousEdge 补那条渐变描边。
+                val panelDriver = backends.foreignRefractionDriver(backdropSource)
+                // 外部窗口驱动与直采直画隔离于 drawWithFallback，避免外部窗口异常拖垮主后端。
+                val drewPanel = if (panelDriver != null) {
+                    runCatching {
                         panelDriver.setMaterial(material)
                         panelDriver.drawBackdrop(
                             canvas,
@@ -1003,27 +1009,34 @@ internal class LiquidActivityRenderer(
                     }.onFailure {
                         backends.markForeignDriverBroken()
                     }.isSuccess
-                    if (!drewPanel) {
-                        foreignFellBack = true
-                        // 填充透明度沿用折射路径的 glassContentAlpha：浮动条透出
-                        // 真实下层内容，"对下取色"与主窗口一致。
-                        // 必须乘上 drawable 自身 alpha：承载层/卡片交接靠 background.alpha=0
-                        // 隐藏被接管的那张 drawable——只消色罩不消光学填充会让两张玻璃层
-                        // 在形变中叠画，面板近乎不透明、落定才"加载通透"。
-                        backdropSource?.takeIf { !it.isClosed }?.drawOpticalRegion(
-                            canvas = canvas,
-                            localBounds = bounds,
-                            radiusPx = effectiveRadiusPx,
-                            rootOffsetX = (viewX - rootScreenLocation[0]).toFloat(),
-                            rootOffsetY = (viewY - rootScreenLocation[1]).toFloat(),
-                            // A flat optical copy has no rim to keep, so it thins out with the material.
-                            alpha = (LiquidSurfaceAlphaPolicy.glassContentAlpha(role) * alpha.toFloat() * material.backdrop)
-                                .roundToInt(),
-                            localToBackdrop = samplingMatrix,
-                            stretchSampling = stretchSampling
-                        )
-                    }
-                } else {
+                } else false
+                if (!drewPanel) {
+                    foreignFellBack = true
+                    // 填充透明度沿用折射路径的 glassContentAlpha：浮动条透出
+                    // 真实下层内容，"对下取色"与主窗口一致。
+                    // 必须乘上 drawable 自身 alpha：承载层/卡片交接靠 background.alpha=0
+                    // 隐藏被接管的那张 drawable——只消色罩不消光学填充会让两张玻璃层
+                    // 在形变中叠画，面板近乎不透明、落定才"加载通透"。
+                    backdropSource?.takeIf { !it.isClosed }?.drawOpticalRegion(
+                        canvas = canvas,
+                        localBounds = bounds,
+                        radiusPx = effectiveRadiusPx,
+                        rootOffsetX = (viewX - rootScreenLocation[0]).toFloat(),
+                        rootOffsetY = (viewY - rootScreenLocation[1]).toFloat(),
+                        // A flat optical copy has no rim to keep, so it thins out with the material.
+                        alpha = (LiquidSurfaceAlphaPolicy.glassContentAlpha(role) * alpha.toFloat() * material.backdrop)
+                            .roundToInt(),
+                        localToBackdrop = samplingMatrix,
+                        stretchSampling = stretchSampling
+                    )
+                }
+            }
+            successfulDraw = true
+        } else {
+            chrome?.drewByNode = false
+            drawWithFallback { driver ->
+                activeBackend = driver.backend
+                if (driver.backend != LiquidRenderBackend.TRANSLUCENT) {
                     // B 期：主窗口里的悬浮栏优先走内容节点玻璃（实时、无截图滞后）；
                     // 节点不可用时照常折射窗口截屏。
                     // The content-node glass bakes its optics into the platform effect: it thins out by alpha.
@@ -1073,21 +1086,21 @@ internal class LiquidActivityRenderer(
                     chrome?.drewByNode = drewChrome
                 }
             }
-            drawSurfaceLayers(
-                canvas = canvas,
-                bounds = bounds,
-                radiusPx = effectiveRadiusPx,
-                alpha = alpha,
-                fallbackColor = fallbackColor,
-                role = role,
-                translucentFallback = driver.backend == LiquidRenderBackend.TRANSLUCENT,
-                // 折射驱动自带边缘光，只有退回平铺直采的面板才需要那条渐变描边补光；
-                // 两者同时上会叠成一圈比真实 rim 亮一个量级的硬边（2026-09-21（八）实证）。
-                luminousEdge = foreignWindow && foreignFellBack,
-                legibility = if (role == SurfaceRole.FLOATING && host != null) surfaceLegibility[host] else null,
-                material = material
-            )
         }
+        drawSurfaceLayers(
+            canvas = canvas,
+            bounds = bounds,
+            radiusPx = effectiveRadiusPx,
+            alpha = alpha,
+            fallbackColor = fallbackColor,
+            role = role,
+            translucentFallback = activeBackend == LiquidRenderBackend.TRANSLUCENT,
+            // 折射驱动自带边缘光，只有退回平铺直采的面板才需要那条渐变描边补光；
+            // 两者同时上会叠成一圈比真实 rim 亮一个量级的硬边（2026-09-21（八）实证）。
+            luminousEdge = foreignWindow && foreignFellBack,
+            legibility = if (role == SurfaceRole.FLOATING && host != null) surfaceLegibility[host] else null,
+            material = material
+        )
         scheduleHealthConfirmationAfterDraw()
     }
 
@@ -1489,7 +1502,12 @@ internal class LiquidActivityRenderer(
             if (!wasSuppressed && realtimeSamplingSuppressed) suppressionFromMorphOnly = true
         }
         footprint.update(bounds, radiusPx, originX, originY)
-        footprint.hasTransform = surfaceCoordinates.localToScreen(view, footprint.screenTransform)
+        footprint.hasTransform = surfaceCoordinates.withAncestorMemo {
+            surfaceCoordinates.localToScreen(view, footprint.screenTransform)
+        }
+        if (existing == null && surfaceViews.size == 1) {
+            boundRoot?.let(::startRealtimeCaptureIfReady)
+        }
     }
 
     /**
@@ -1552,22 +1570,25 @@ internal class LiquidActivityRenderer(
             suppressRealtimeSamplingWhileScrolling()
         }
         try {
-            val iterator = surfaceViews.entries.iterator()
-            while (iterator.hasNext()) {
-                val (view, footprint) = iterator.next()
-                if (!view.isAttachedToWindow) { iterator.remove(); continue }
-                if (view.rootView !== windowRoot ||
-                    !ScrollSurfaceScope.contains(view, scrollHost) { it.parent as? View }) continue
-                val visible = isSurfacePotentiallyVisible(view)
-                if (!visible) {
-                    footprint.refreshState.shouldRefresh(visible = false, originChanged = false, contentChanged = false)
-                    continue
+            surfaceCoordinates.withAncestorMemo {
+                val iterator = surfaceViews.entries.iterator()
+                while (iterator.hasNext()) {
+                    val (view, footprint) = iterator.next()
+                    if (!view.isAttachedToWindow) { iterator.remove(); continue }
+                    if (view.rootView !== windowRoot ||
+                        !ScrollSurfaceScope.contains(view, scrollHost) { it.parent as? View }) continue
+                    val visible = isSurfacePotentiallyVisible(view)
+                    if (!visible) {
+                        footprint.refreshState.shouldRefresh(visible = false, originChanged = false, contentChanged = false)
+                        continue
+                    }
+                    val transformChanged = surfaceCoordinates.localToScreen(view, refreshSurfaceTransform) &&
+                        (!footprint.hasTransform || !SamplingMatrixMath.equal(footprint.screenTransform, refreshSurfaceTransform))
+                    val originChanged = !footprint.matchesOrigin(movedSurfaceLocation[0], movedSurfaceLocation[1]) || transformChanged
+                    if (footprint.refreshState.shouldRefresh(visible = true, originChanged = originChanged, contentChanged = false)) view.invalidate()
                 }
-                val transformChanged = surfaceCoordinates.localToScreen(view, refreshSurfaceTransform) &&
-                    (!footprint.hasTransform || !SamplingMatrixMath.equal(footprint.screenTransform, refreshSurfaceTransform))
-                val originChanged = !footprint.matchesOrigin(movedSurfaceLocation[0], movedSurfaceLocation[1]) || transformChanged
-                if (footprint.refreshState.shouldRefresh(visible = true, originChanged = originChanged, contentChanged = false)) view.invalidate()
             }
+            if (surfaceViews.isEmpty()) stopRealtimeOnNoSurfaces()
         } finally { refreshWindowRoot = null }
         // Do not take the window batch or advance footprints: only actual hardware draws own them.
     }
@@ -1600,7 +1621,7 @@ internal class LiquidActivityRenderer(
     private fun suppressRealtimeSamplingWhileScrolling() {
         // 只门控效果档位，不门控"是否已有实时缓冲"：首帧采集完成前就开始的滑动同样需要
         // 抑制——否则那一小段手势既折射过期底图又继续触发每帧 PixelCopy。
-        if (closed || realtimeSamplingSuppressed ||
+        if (closed || staticBackdropHost || realtimeSamplingSuppressed ||
             effectProfile != LiquidEffectProfile.REALTIME_CAPTURE) return
         val stable = backdropSource
         if (stable == null || stable.isClosed) return
@@ -1629,9 +1650,9 @@ internal class LiquidActivityRenderer(
     override fun notifyGestureActive(active: Boolean) {
         if (closed) return
         gestureActiveSinceNanos = if (active) System.nanoTime() else 0L
-        if (active && activityVisible && !windowObscured && !realtimeCaptureSuspended &&
-            effectProfile == LiquidEffectProfile.REALTIME_CAPTURE && (realtimeIdle || refreshRate.probing)
-        ) leaveRealtimeIdle(LiquidRealtimeCapturePolicy.WAKE_SETTLE_FRAMES)
+        if (active && canRunRealtimeCapture() && (realtimeIdle || refreshRate.probing)) {
+            leaveRealtimeIdle(LiquidRealtimeCapturePolicy.WAKE_SETTLE_FRAMES)
+        }
     }
 
     private fun gestureHoldsRelease(now: Long): Boolean {
@@ -1669,10 +1690,12 @@ internal class LiquidActivityRenderer(
         // 与唤醒同一规则，隔 [LiquidRealtimeCapturePolicy.WAKE_SETTLE_FRAMES] 帧再截：上面那次整组重录
         // 的 GPU 约 12ms，同一 vsync 就截的话 PixelCopy 在 RenderThread 上干等它的栅栏 15–18ms，
         // 每次滚动/翻页/切页收尾都掉一帧（2026-09-27 atrace：copySurfaceInto 18.5ms，隔开后只剩拷贝本身）。
-        resetRealtimeIdle()
-        realtimeNextCaptureNanos = System.nanoTime() +
-            LiquidRealtimeCapturePolicy.WAKE_SETTLE_FRAMES * refreshRate.frameIntervalNanos
-        postRealtimeFrameCallback()
+        if (canRunRealtimeCapture()) {
+            resetRealtimeIdle()
+            realtimeNextCaptureNanos = System.nanoTime() +
+                LiquidRealtimeCapturePolicy.WAKE_SETTLE_FRAMES * refreshRate.frameIntervalNanos
+            postRealtimeFrameCallback()
+        }
     }
 
     private fun clearScrollSuppression() {
@@ -1810,6 +1833,7 @@ internal class LiquidActivityRenderer(
             view.invalidate()
             return
         }
+        if (surfaceViews.isEmpty()) stopRealtimeOnNoSurfaces()
     }
 
     /** Flush after all this window's animation callbacks, never on the first partial transform. */
@@ -1831,30 +1855,33 @@ internal class LiquidActivityRenderer(
         // 主页面整组玻璃重录 + 补截图，真机 framestats 实测为一帧 39ms、弹窗窗口被拖到 42ms（2026-09-27）。
         val mainWindowRoot = boundRoot?.rootView
         try {
-            val surfaceIterator = surfaceViews.entries.iterator()
-            while (surfaceIterator.hasNext()) {
-                surfaceVisits++
-                val entry = surfaceIterator.next()
-                val view = entry.key
-                if (!view.isAttachedToWindow) { surfaceIterator.remove(); continue }
-                if (view.rootView !== windowRoot) continue
-                val visible = isSurfacePotentiallyVisible(view)
-                // 不可见表面的 movedSurfaceLocation 还是上一个表面的残留坐标，
-                // 原值比对结果无意义；shouldRefresh 对 !visible 本就会忽略该参数。
-                val transformChanged = visible && surfaceCoordinates.localToScreen(view, refreshSurfaceTransform) &&
-                    (!entry.value.hasTransform || !SamplingMatrixMath.equal(entry.value.screenTransform, refreshSurfaceTransform))
-                val originChanged = visible &&
-                    (!entry.value.matchesOrigin(movedSurfaceLocation[0], movedSurfaceLocation[1]) || transformChanged)
-                if (originChanged && windowRoot === mainWindowRoot) surfaceMoved = true
-                if (entry.value.refreshState.shouldRefresh(visible,
-                        originChanged = originChanged,
-                        contentChanged = LiquidRefreshBatch.surfaceContentChanged(
-                            changes, captureIndependent = isCaptureIndependent(view)
-                        ))) {
-                    surfaceInvalidations++
-                    view.invalidate()
+            surfaceCoordinates.withAncestorMemo {
+                val surfaceIterator = surfaceViews.entries.iterator()
+                while (surfaceIterator.hasNext()) {
+                    surfaceVisits++
+                    val entry = surfaceIterator.next()
+                    val view = entry.key
+                    if (!view.isAttachedToWindow) { surfaceIterator.remove(); continue }
+                    if (view.rootView !== windowRoot) continue
+                    val visible = isSurfacePotentiallyVisible(view)
+                    // 不可见表面的 movedSurfaceLocation 还是上一个表面的残留坐标，
+                    // 原值比对结果无意义；shouldRefresh 对 !visible 本就会忽略该参数。
+                    val transformChanged = visible && surfaceCoordinates.localToScreen(view, refreshSurfaceTransform) &&
+                        (!entry.value.hasTransform || !SamplingMatrixMath.equal(entry.value.screenTransform, refreshSurfaceTransform))
+                    val originChanged = visible &&
+                        (!entry.value.matchesOrigin(movedSurfaceLocation[0], movedSurfaceLocation[1]) || transformChanged)
+                    if (originChanged && windowRoot === mainWindowRoot) surfaceMoved = true
+                    if (entry.value.refreshState.shouldRefresh(visible,
+                            originChanged = originChanged,
+                            contentChanged = LiquidRefreshBatch.surfaceContentChanged(
+                                changes, captureIndependent = isCaptureIndependent(view)
+                            ))) {
+                        surfaceInvalidations++
+                        view.invalidate()
+                    }
                 }
             }
+            if (surfaceViews.isEmpty()) stopRealtimeOnNoSurfaces()
         } finally { refreshWindowRoot = null }
         // 抑制在 preDraw 内、draw 前生效：本帧被失效的位移表面重录时已经读到
         // motionLite + 稳定底图，不会产生"先按旧底图录一帧再切"的中间态。
@@ -1897,35 +1924,78 @@ internal class LiquidActivityRenderer(
 
     /** 只有实时档申请刷新率；具体规则见 [LiquidRefreshRateController.configure]。 */
     private fun configureRealtimeRefreshRate(root: View, thermalStatus: Int? = null) {
-        if (effectProfile != LiquidEffectProfile.REALTIME_CAPTURE) return
+        if (!canRunRealtimeCapture()) return
         if (thermalStatus == null) refreshRate.configure(root) else refreshRate.configure(root, thermalStatus)
     }
 
+    private fun backendNeedsCapture(): Boolean {
+        val driver = backends.current ?: if (!closed && backends.selectCurrentPrepared()) backends.current else null
+        return driver?.requiresBackdrop == true
+    }
+
+    private fun canRunRealtimeCapture(): Boolean {
+        val root = boundRoot ?: return false
+        return !closed &&
+            activityVisible &&
+            !staticBackdropHost &&
+            !windowObscured &&
+            !realtimeCaptureSuspended &&
+            effectProfile == LiquidEffectProfile.REALTIME_CAPTURE &&
+            surfaceViews.isNotEmpty() &&
+            root.isAttachedToWindow &&
+            root.isShown &&
+            root.windowVisibility == View.VISIBLE &&
+            backendNeedsCapture()
+    }
+
+    private fun startRealtimeCaptureIfReady(root: View?) {
+        if (root == null || !canRunRealtimeCapture()) return
+        performanceController?.start(refreshRate.frameIntervalNanos)
+        onThermalStatusChanged(performanceController?.currentThermalStatus
+            ?: LiquidPerformancePolicy.THERMAL_STATUS_NONE)
+        configureRealtimeRefreshRate(root)
+        scheduleRealtimeCapture(LiquidRealtimeCapturePolicy.INITIAL_DELAY_MS)
+    }
+
+    private fun pauseRealtimeOnFocusLoss() {
+        captureRequests.invalidate()
+        clearScrollSuppression()
+        stopRealtimeOnNoSurfaces()
+    }
+
+    private fun resumeRealtimeOnFocusGain() {
+        val root = boundRoot ?: return
+        if (!canRunRealtimeCapture()) return
+        performanceController?.start(refreshRate.frameIntervalNanos)
+        configureRealtimeRefreshRate(root)
+    }
+
+    private fun stopRealtimeOnNoSurfaces() {
+        enterRealtimeIdle(scheduleProbe = false)
+        performanceController?.stop()
+    }
+
     private fun onThermalStatusChanged(status: Int) {
-        if (closed || !activityVisible || realtimeCaptureSuspended ||
+        if (closed || !activityVisible || staticBackdropHost || realtimeCaptureSuspended ||
             effectProfile != LiquidEffectProfile.REALTIME_CAPTURE
         ) {
             return
         }
-        refreshRate.resetThroughput()
-        boundRoot?.let { configureRealtimeRefreshRate(it, status) }
         // 只降帧率仅减少"做几次"；同时降采样分辨率才能压住每次的回读与纹理上传量。
         val budget = LiquidPerformancePolicy.samplePixelBudget(thermalStatus = status)
         if (budget != realtimeSamplePixelBudget) {
             realtimeSamplePixelBudget = budget
             releaseRealtimeCaptureSources(rebindStableBackdrop = true)
         }
+        if (!canRunRealtimeCapture()) return
+        refreshRate.resetThroughput()
+        boundRoot?.let { configureRealtimeRefreshRate(it, status) }
         realtimeNextCaptureNanos = System.nanoTime() + refreshRate.frameIntervalNanos
     }
 
     /** 由 VSync 驱动目标最高 120Hz；PixelCopy 始终单飞，慢设备自然按完成速度降频。 */
     private fun scheduleRealtimeCapture(delayMs: Long) {
-        if (boundRoot == null) return
-        if (closed || !activityVisible || realtimeCaptureSuspended ||
-            effectProfile != LiquidEffectProfile.REALTIME_CAPTURE
-        ) {
-            return
-        }
+        if (!canRunRealtimeCapture()) return
         resetRealtimeIdle()
         realtimeNextCaptureNanos = System.nanoTime() +
             delayMs.coerceAtLeast(0L) * NANOS_PER_MILLISECOND
@@ -1933,9 +2003,7 @@ internal class LiquidActivityRenderer(
     }
 
     private fun postRealtimeFrameCallback() {
-        if (realtimeFrameCallbackPosted || closed || !activityVisible || staticBackdropHost || windowObscured ||
-            realtimeCaptureSuspended || effectProfile != LiquidEffectProfile.REALTIME_CAPTURE
-        ) {
+        if (realtimeFrameCallbackPosted || staticBackdropHost || windowObscured || !canRunRealtimeCapture()) {
             return
         }
         realtimeFrameCallbackPosted = true
@@ -1959,12 +2027,13 @@ internal class LiquidActivityRenderer(
         }
     }
 
-    private fun enterRealtimeIdle() {
-        if (realtimeIdle) return
+    private fun enterRealtimeIdle(scheduleProbe: Boolean = true) {
         refreshRate.enterIdle()
         removeRealtimeFrameCallback()
         mainHandler.removeCallbacks(realtimeIdleProbe)
-        mainHandler.postDelayed(realtimeIdleProbe, LiquidRealtimeCapturePolicy.IDLE_PROBE_MS)
+        if (scheduleProbe && canRunRealtimeCapture()) {
+            mainHandler.postDelayed(realtimeIdleProbe, LiquidRealtimeCapturePolicy.IDLE_PROBE_MS)
+        }
     }
 
     /**
@@ -1972,6 +2041,7 @@ internal class LiquidActivityRenderer(
      * 此刻可能还没合成，立刻截会截到旧帧、被误判为"没变"。
      */
     private fun leaveRealtimeIdle(settleFrames: Int, probe: Boolean = false) {
+        if (!canRunRealtimeCapture()) return
         if (probe) {
             if (!refreshRate.beginProbe() && !refreshRate.probing) return
             // A preference-only draw may arrive after the timer already submitted its probe.
@@ -1987,13 +2057,14 @@ internal class LiquidActivityRenderer(
 
     /** 生命周期边界（停止/挂起/关闭）：静止状态与探测一并清掉，恢复时从头采集。 */
     private fun resetRealtimeIdle() {
-        if (!closed && activityVisible && !realtimeCaptureSuspended) wakeRealtimeRefresh()
+        if (canRunRealtimeCapture()) wakeRealtimeRefresh()
         else refreshRate.resetIdle()
         identicalCaptureStreak = 0
         mainHandler.removeCallbacks(realtimeIdleProbe)
     }
 
     private fun wakeRealtimeRefresh() {
+        if (!canRunRealtimeCapture()) return
         if (refreshRate.probing) {
             // The real draw can precede composition. A probe already in flight cannot put it back to idle.
             // Invalidation keeps its single-flight lease until the actual callback releases the buffers.
@@ -2005,9 +2076,8 @@ internal class LiquidActivityRenderer(
 
     private fun onRealtimeFrame(frameTimeNanos: Long) {
         realtimeFrameCallbackPosted = false
-        if (closed || !activityVisible || realtimeCaptureSuspended ||
-            effectProfile != LiquidEffectProfile.REALTIME_CAPTURE || realtimeIdle
-        ) {
+        if (!canRunRealtimeCapture() || realtimeIdle) {
+            if (!realtimeIdle && !closed) stopRealtimeOnNoSurfaces()
             return
         }
         if (realtimeCaptureInFlight == null &&
@@ -2023,18 +2093,9 @@ internal class LiquidActivityRenderer(
 
     private fun requestRealtimeCapture(frameTimeNanos: Long) {
         val root = boundRoot ?: return
-        if (closed || !activityVisible || realtimeCaptureSuspended || staticBackdropHost || windowObscured ||
-            effectProfile != LiquidEffectProfile.REALTIME_CAPTURE ||
-            realtimeCaptureInFlight != null || realtimeSamplingSuppressed
+        if (staticBackdropHost || windowObscured || realtimeSamplingSuppressed ||
+            realtimeCaptureInFlight != null || !canRunRealtimeCapture()
         ) {
-            return
-        }
-        if (!root.isAttachedToWindow || !root.isShown ||
-            root.windowVisibility != View.VISIBLE ||
-            surfaceViews.isEmpty()
-        ) {
-            realtimeNextCaptureNanos = frameTimeNanos +
-                LiquidRealtimeCapturePolicy.RETRY_DELAY_MS * NANOS_PER_MILLISECOND
             return
         }
         val captureSources = ensureRealtimeCaptureSources(root) ?: return
@@ -2063,7 +2124,8 @@ internal class LiquidActivityRenderer(
         val request = LiquidCaptureRequest(ticket, captureSource, stable, WeakReference(root), root.width, root.height,
             feedback.mask, realtimeMaskReady, baseline, serial = ++captureSerial,
             probe = refreshRate.probing && timerProbePending,
-            maskMatchesPrevious = feedback.maskMatchesPrevious, glassRegion = buildGlassRegion(root, captureSource))
+            maskMatchesPrevious = feedback.maskMatchesPrevious,
+            glassRegion = surfaceCoordinates.withAncestorMemo { buildGlassRegion(root, captureSource) })
         feedback.commitMaskSignature()
         timerProbePending = false
         realtimeCaptureInFlight = request
@@ -2098,10 +2160,13 @@ internal class LiquidActivityRenderer(
         if (!realtimeIdle) postRealtimeFrameCallback()
         val completion = captureRequests.complete(request.ticket)
         val root = request.root.get()
-        if (completion != LiquidCaptureRequestState.Completion.CURRENT || closed || !activityVisible ||
-            realtimeCaptureSuspended || effectProfile != LiquidEffectProfile.REALTIME_CAPTURE ||
+        if (completion != LiquidCaptureRequestState.Completion.CURRENT || !canRunRealtimeCapture() ||
             root == null || boundRoot !== root || root.width != request.width || root.height != request.height ||
-            request.source.isClosed || request.stableBackdrop !== backdropSource) return
+            request.source.isClosed || request.stableBackdrop !== backdropSource
+        ) {
+            if (!canRunRealtimeCapture() && !realtimeIdle) stopRealtimeOnNoSurfaces()
+            return
+        }
         val captureSource = request.source
         val workStartedNanos = System.nanoTime()
         try {
@@ -2375,15 +2440,20 @@ internal class LiquidActivityRenderer(
         if (!backends.bindBackdrop(source)) dispatchFatalFailure()
     }
 
-    /** 运行期绘制失败：降级并补绑当前采样源，切换成功或退回廉价路径时整组表面重录。 */
+    /** 运行期绘制失败：降级并补绑当前采样源，切换成功或退回廉价路径时整组表面重录；退到 TRANSLUCENT 时停止实时采样。 */
     private fun advanceAfterFailure(failed: LiquidRenderBackend): Boolean {
         return when (backends.advanceAfterFailure(failed, realtimeBackdropSource ?: backdropSource)) {
-            LiquidBackendAdvance.EXHAUSTED -> false
+            LiquidBackendAdvance.EXHAUSTED -> {
+                suspendRealtimeCapture(releaseBuffers = true)
+                false
+            }
             LiquidBackendAdvance.ACTIVATED -> {
+                if (!backendNeedsCapture()) suspendRealtimeCapture(releaseBuffers = true)
                 invalidateRegisteredSurfaces()
                 true
             }
             LiquidBackendAdvance.NONE_READY -> {
+                if (!backendNeedsCapture()) suspendRealtimeCapture(releaseBuffers = true)
                 invalidateRegisteredSurfaces()
                 false
             }
@@ -2429,17 +2499,19 @@ internal class LiquidActivityRenderer(
         val root = boundRoot
         rootLayoutListener?.let { listener -> root?.removeOnLayoutChangeListener(listener) }
         rootLayoutListener = null
+        val storedObserver = boundRootObserver?.get()?.takeIf { it.isAlive }
+        val currentObserver = root?.viewTreeObserver?.takeIf { it.isAlive }
+        boundRootObserver = null
         rootScrollListener?.let { listener ->
-            root?.viewTreeObserver?.takeIf { it.isAlive }
-                ?.removeOnScrollChangedListener(listener)
+            storedObserver?.removeOnScrollChangedListener(listener)
+            if (currentObserver !== storedObserver) currentObserver?.removeOnScrollChangedListener(listener)
         }
         rootScrollListener = null
-        // 在 onDraw 分发中移除会抛 IllegalStateException；关闭路径不允许因此中断。
+        removeDrawListenerSafely(storedObserver, realtimeDrawListener)
+        if (currentObserver !== storedObserver) removeDrawListenerSafely(currentObserver, realtimeDrawListener)
         runCatching {
-            root?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnDrawListener(realtimeDrawListener)
-        }
-        runCatching {
-            root?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(windowFocusListener)
+            storedObserver?.removeOnWindowFocusChangeListener(windowFocusListener)
+            if (currentObserver !== storedObserver) currentObserver?.removeOnWindowFocusChangeListener(windowFocusListener)
         }
         resetRealtimeIdle()
         surfaceViews.clear()
@@ -2465,6 +2537,19 @@ internal class LiquidActivityRenderer(
         refreshRate.restore()
         boundRoot = null
         rootDrawable = null
+    }
+
+    private fun removeDrawListenerSafely(observer: ViewTreeObserver?, listener: ViewTreeObserver.OnDrawListener) {
+        val target = observer?.takeIf { it.isAlive } ?: return
+        runCatching { target.removeOnDrawListener(listener) }.onFailure {
+            // ViewTreeObserver rejects removal during its OnDraw dispatch; finish asynchronously.
+            val ref = WeakReference(target)
+            mainHandler.post {
+                ref.get()?.takeIf { it.isAlive }?.let { liveObserver ->
+                    runCatching { liveObserver.removeOnDrawListener(listener) }
+                }
+            }
+        }
     }
 }
 

@@ -3,6 +3,8 @@ package com.lumen.coacervation.engine.runtime
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.MainThread
 import java.util.WeakHashMap
 
@@ -24,6 +26,11 @@ internal object LumenMemoryPressureHub {
     private val lock = Any()
     private val listeners = WeakHashMap<LumenMemoryPressureListener, Unit>()
     @Volatile private var systemInstalled = false
+    @Volatile private var mainHandler: Handler? = null
+    private val releaseRunnable = Runnable { dispatchReleaseGraphics() }
+
+    /** 系统级 Application 回调已安装时，会话层不必再向 Application 重复注册各自的 trim 监听。 */
+    val hasSystemCallbacks: Boolean get() = systemInstalled
 
     /** 与 Activity/局部会话一致的门槛：20（UI_HIDDEN）只是普通切后台，在那里释放会让每次切后台都丢掉高级材质。 */
     fun shouldRelease(level: Int): Boolean =
@@ -57,9 +64,27 @@ internal object LumenMemoryPressureHub {
 
     @MainThread
     fun releaseGraphics() {
+        val main = mainLooperOrNull()
+        if (main != null && Looper.myLooper() !== main) {
+            val handler = mainHandler ?: synchronized(lock) {
+                mainHandler ?: Handler(main).also { mainHandler = it }
+            }
+            handler.post(releaseRunnable)
+            return
+        }
+        dispatchReleaseGraphics()
+    }
+
+    private fun dispatchReleaseGraphics() {
         snapshot().forEach { listener ->
             runCatching { listener.onReleaseGraphics() }
         }
+    }
+
+    private fun mainLooperOrNull(): Looper? = try {
+        Looper.getMainLooper()
+    } catch (_: RuntimeException) {
+        null
     }
 
     private fun snapshot(): List<LumenMemoryPressureListener> = synchronized(lock) {

@@ -7,7 +7,6 @@ import com.lumen.coacervation.engine.glow.GlowBackdropTarget
 import com.lumen.coacervation.engine.glow.GlowChromeGlassApi31
 import android.graphics.Bitmap
 import android.animation.ValueAnimator
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -49,6 +48,7 @@ import com.lumen.coacervation.engine.runtime.MaterialKind
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
 import com.lumen.coacervation.engine.runtime.MaterialOpacityState
 import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
+import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.PreparedBackdropCache
 import com.lumen.coacervation.engine.host.LumenBackdropReadiness
 import java.lang.ref.WeakReference
@@ -83,11 +83,15 @@ internal class FrostedMaterialRenderer(
         private set
     private var revealAnimator: ValueAnimator? = null
     private val shaderMatrix = Matrix()
+    private val shaderMatrixValues = FloatArray(9)
+    private val shaderInverse = FloatArray(9)
     private val samplingMatrices = ViewSamplingMatrix()
     private val samplePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rootPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val movedTransform = FloatArray(9)
     private val sourceTransform = FloatArray(9)
+    private var registeredForDrawView: View? = null
+    private var registeredForDrawPosition: SurfaceTransform? = null
     private class SurfaceTransform {
         val target = FloatArray(9)
         val source = FloatArray(9)
@@ -382,20 +386,29 @@ internal class FrostedMaterialRenderer(
         revealAnimator?.cancel()
         revealFraction = if (animateReveal && !(motionBackdropRequested && pendingBackdropKey != null) &&
             ValueAnimator.areAnimatorsEnabled()) 0f else 1f
+        var invalidated = false
         if (revealFraction == 0f) {
             revealAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 160L
                 addUpdateListener {
                     if (!closed && generation == token) {
                         revealFraction = it.animatedValue as Float
+                        invalidated = true
                         root?.invalidate(); surfaces.keys.forEach(View::invalidate)
                     }
                 }
                 start()
             }
         }
-        root?.invalidate()
-        surfaces.keys.forEach(View::invalidate)
+        if (!invalidated) {
+            root?.invalidate()
+            surfaces.keys.forEach(View::invalidate)
+        }
+    }
+
+    internal fun clearRegisteredForDraw() {
+        registeredForDrawView = null
+        registeredForDrawPosition = null
     }
 
     internal fun drawSample(canvas: Canvas, bounds: RectF, radius: Float, view: View?, opacity: Int,
@@ -403,7 +416,21 @@ internal class FrostedMaterialRenderer(
         if (closed || view == null) return false
         val current = frame ?: return false
         val sourceRoot = root ?: return false
-        if (!samplingMatrices.bitmapToTarget(sourceRoot, view, current.blurred.width, current.blurred.height, shaderMatrix)) return false
+        val cachedPosition = if (view === registeredForDrawView) registeredForDrawPosition else null
+        clearRegisteredForDraw()
+        val mapped = if (cachedPosition != null && current.blurred.width > 0 && current.blurred.height > 0 &&
+            sourceRoot.width > 0 && sourceRoot.height > 0
+        ) {
+            SamplingMatrixMath.bitmapToTarget(
+                cachedPosition.source, cachedPosition.target,
+                sourceRoot.width.toFloat() / current.blurred.width,
+                sourceRoot.height.toFloat() / current.blurred.height,
+                shaderMatrixValues, shaderInverse
+            ).also { ok -> if (ok) shaderMatrix.setValues(shaderMatrixValues) }
+        } else {
+            samplingMatrices.bitmapToTarget(sourceRoot, view, current.blurred.width, current.blurred.height, shaderMatrix)
+        }
+        if (!mapped) return false
         // The thinner frost has the blurred frost's size, so it shares the mapping.
         val shader = thin ?: sampleShader
         shader?.setLocalMatrix(shaderMatrix)
@@ -502,9 +529,17 @@ internal class FrostedMaterialRenderer(
         if (role != null) position.role = role
         // 与批量比对使用相同的自上而下乘法次序，避免浮点结合顺序差异把静止表面误判为移动。
         samplingMatrices.withAncestorMemo {
-            if (!samplingMatrices.localToScreen(view, position.target)) position.target.fill(Float.NaN)
+            val targetOk = samplingMatrices.localToScreen(view, position.target)
+            if (!targetOk) position.target.fill(Float.NaN)
             val source = root
-            if (source == null || !samplingMatrices.localToScreen(source, position.source)) position.source.fill(Float.NaN)
+            val sourceOk = source != null && samplingMatrices.localToScreen(source, position.source)
+            if (!sourceOk) position.source.fill(Float.NaN)
+            if (targetOk && sourceOk) {
+                registeredForDrawView = view
+                registeredForDrawPosition = position
+            } else {
+                clearRegisteredForDraw()
+            }
         }
         registerRefreshWindow(view.rootView)
     }
@@ -590,6 +625,7 @@ internal class FrostedMaterialRenderer(
     }
 
     fun releaseMemory() {
+        clearRegisteredForDraw()
         lifecycle.invalidate()
         windows.values.forEach { it.batch.clear() }
         work?.cancel(true); work = null
@@ -628,10 +664,9 @@ internal class FrostedMaterialRenderer(
     override fun onStart() = resume()
     override fun onStop() = stop()
 
-    // 阈值沿用会话层原实现；API 34 起平台不再下发 RUNNING_* 级别，更高的级别照样满足条件。
-    @Suppress("DEPRECATION")
+    // 与全引擎一致的释放门槛：只有 RUNNING_CRITICAL(15) 与 >= COMPLETE(80)，普通切后台(20)不清空预备缓存。
     override fun onTrimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (LumenMemoryPressureHub.shouldRelease(level)) {
             preparedBackdrops.clear(); releaseMemory()
         }
     }
@@ -728,6 +763,12 @@ private class ModernSurfaceDrawable(
 
     override fun materialOpacity(): Float = materialState.own
 
+    override fun effectiveMaterialOpacity(): Float {
+        val roleOpacity = if (role != null) renderer?.materialOpacityOf(role) ?: 1f else 1f
+        val combined = (roleOpacity * materialState.own).coerceIn(0f, 1f)
+        return MaterialOpacityPolicy.effective(MaterialKind.FROSTED, combined, materialState.carriesText, reduceTransparency = false)
+    }
+
     private val rect = RectF()
     private val edgeRect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -767,51 +808,55 @@ private class ModernSurfaceDrawable(
         // 透镜采集的离屏软件回放不能写它：既是每表面 60–90µs 的重复矩阵计算，又会用当前位置
         // 覆盖掉显示列表真正录制时的位置——滚动通知在 pre-draw 之后才发，比对就会误判"没动"。
         if (view != null && canvas.isHardwareAccelerated) renderer?.register(view, role)
-        val tintAlpha = if (tintOnly) style.tintAlpha
-            else (255 + (style.tintAlpha - 255) * (renderer?.revealFraction ?: 0f)).toInt()
-        val material = materialState.frame(if (role != null) renderer?.materialOpacityOf(role) ?: 1f else 1f)
-        val backdropWeight = material?.backdrop ?: 1f
-        val fillWeight = material?.fill ?: 1f
-        val tintFull = tintAlpha * frameAlpha / 255
-        val overlayAlpha = (tintFull * fillWeight).roundToInt()
-        // Preserve the host's ARGB opacity without allocating an offscreen saveLayer for each frame.
-        // Material opacity thins the frost (sample) and the haze (tint) separately: the fog clears.
-        // While it moves the full-radius frost cross-fades; once settled a frost at the real radius stays opaque.
-        val radiusWeight = material?.radiusBackdrop ?: 1f
-        val fullSample = FrostedMotionSurfaceAlpha.sampleAlpha(frameAlpha, tintFull)
-        val level = if (material == null) MaterialOpacityPolicy.BLUR_LEVELS else MaterialOpacityPolicy.blurLevel(material.blurRadius)
-        val thin = if (level < MaterialOpacityPolicy.BLUR_LEVELS) renderer?.thinFrost(level) else null
-        val sampleAlpha = (fullSample * (if (thin != null) radiusWeight else backdropWeight)).roundToInt()
-        val sampling = maxOf(backdropWeight, radiusWeight) > MaterialOpacityPolicy.SAMPLING_EPSILON
-        var sampled = tintOnly || sampling && renderer?.drawSample(canvas, rect, drawRadius, view, sampleAlpha, thin) == true
-        // 悬浮表面再叠一层实时透镜采样：静态磨砂在下，穿过胶囊的内容在上，色罩最后。
-        if (style.live && sampling && view != null && renderer != null) {
-            val wanted = if (material == null || !renderer.materialSettled) 1f
-                else MaterialOpacityPolicy.settledBlurScale(material.blurRadius)
-            val liveThin = wanted < 1f && renderer.liveBlurScale(view) == wanted
-            val liveAlpha = (fullSample * (if (liveThin) radiusWeight else backdropWeight)).roundToInt()
-            if (renderer.drawLiveSample(canvas, rect, drawRadius, view, liveAlpha)) sampled = true
-            renderer.setLiveBlurScale(view, wanted)
-        }
-        if (style.live && !sampling && view != null) renderer?.stopLiveSample(view)
-        // Unsampled, the fallback stands in for the frost and thins out with it.
-        val unsampledAlpha = (tintFull * fillWeight + (frameAlpha - tintFull) * backdropWeight).roundToInt()
-        fill.color = ColorUtils.setAlphaComponent(drawColor, if (sampled) overlayAlpha else unsampledAlpha)
-        canvas.drawRoundRect(rect, drawRadius, drawRadius, fill)
-        // Motion hosts own their collapsing stroke. A second full-opacity edge would flash at handoff.
-        // 边缘高光默认关闭（alpha 全 0）时直接跳过描边，省一次 drawRoundRect。
-        if (motionProvider == null && (style.upperEdgeAlpha > 0 || style.lowerEdgeAlpha > 0)) {
-            edgeRect.set(rect)
-            edgeRect.inset(edge.strokeWidth / 2, edge.strokeWidth / 2)
-            if (edgeTop != rect.top || edgeBottom != rect.bottom) {
-                edgeTop = rect.top; edgeBottom = rect.bottom
-                edgeMatrix.setScale(1f, rect.height().coerceAtLeast(1f))
-                edgeMatrix.postTranslate(0f, rect.top)
-                edgeShader.setLocalMatrix(edgeMatrix)
+        try {
+            val tintAlpha = if (tintOnly) style.tintAlpha
+                else (255 + (style.tintAlpha - 255) * (renderer?.revealFraction ?: 0f)).toInt()
+            val material = materialState.frame(if (role != null) renderer?.materialOpacityOf(role) ?: 1f else 1f)
+            val backdropWeight = material?.backdrop ?: 1f
+            val fillWeight = material?.fill ?: 1f
+            val tintFull = tintAlpha * frameAlpha / 255
+            val overlayAlpha = (tintFull * fillWeight).roundToInt()
+            // Preserve the host's ARGB opacity without allocating an offscreen saveLayer for each frame.
+            // Material opacity thins the frost (sample) and the haze (tint) separately: the fog clears.
+            // While it moves the full-radius frost cross-fades; once settled a frost at the real radius stays opaque.
+            val radiusWeight = material?.radiusBackdrop ?: 1f
+            val fullSample = FrostedMotionSurfaceAlpha.sampleAlpha(frameAlpha, tintFull)
+            val level = if (material == null) MaterialOpacityPolicy.BLUR_LEVELS else MaterialOpacityPolicy.blurLevel(material.blurRadius)
+            val thin = if (level < MaterialOpacityPolicy.BLUR_LEVELS) renderer?.thinFrost(level) else null
+            val sampleAlpha = (fullSample * (if (thin != null) radiusWeight else backdropWeight)).roundToInt()
+            val sampling = maxOf(backdropWeight, radiusWeight) > MaterialOpacityPolicy.SAMPLING_EPSILON
+            var sampled = tintOnly || sampling && renderer?.drawSample(canvas, rect, drawRadius, view, sampleAlpha, thin) == true
+            // 悬浮表面再叠一层实时透镜采样：静态磨砂在下，穿过胶囊的内容在上，色罩最后。
+            if (style.live && sampling && view != null && renderer != null) {
+                val wanted = if (material == null || !renderer.materialSettled) 1f
+                    else MaterialOpacityPolicy.settledBlurScale(material.blurRadius)
+                val liveThin = wanted < 1f && renderer.liveBlurScale(view) == wanted
+                val liveAlpha = (fullSample * (if (liveThin) radiusWeight else backdropWeight)).roundToInt()
+                if (renderer.drawLiveSample(canvas, rect, drawRadius, view, liveAlpha)) sampled = true
+                renderer.setLiveBlurScale(view, wanted)
             }
-            edge.alpha = (frameAlpha * (material?.edge ?: 1f)).roundToInt()
-            canvas.drawRoundRect(edgeRect, (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f),
-                (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f), edge)
+            if (style.live && !sampling && view != null) renderer?.stopLiveSample(view)
+            // Unsampled, the fallback stands in for the frost and thins out with it.
+            val unsampledAlpha = (tintFull * fillWeight + (frameAlpha - tintFull) * backdropWeight).roundToInt()
+            fill.color = ColorUtils.setAlphaComponent(drawColor, if (sampled) overlayAlpha else unsampledAlpha)
+            canvas.drawRoundRect(rect, drawRadius, drawRadius, fill)
+            // Motion hosts own their collapsing stroke. A second full-opacity edge would flash at handoff.
+            // 边缘高光默认关闭（alpha 全 0）时直接跳过描边，省一次 drawRoundRect。
+            if (motionProvider == null && (style.upperEdgeAlpha > 0 || style.lowerEdgeAlpha > 0)) {
+                edgeRect.set(rect)
+                edgeRect.inset(edge.strokeWidth / 2, edge.strokeWidth / 2)
+                if (edgeTop != rect.top || edgeBottom != rect.bottom) {
+                    edgeTop = rect.top; edgeBottom = rect.bottom
+                    edgeMatrix.setScale(1f, rect.height().coerceAtLeast(1f))
+                    edgeMatrix.postTranslate(0f, rect.top)
+                    edgeShader.setLocalMatrix(edgeMatrix)
+                }
+                edge.alpha = (frameAlpha * (material?.edge ?: 1f)).roundToInt()
+                canvas.drawRoundRect(edgeRect, (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f),
+                    (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f), edge)
+            }
+        } finally {
+            renderer?.clearRegisteredForDraw()
         }
     }
 

@@ -242,6 +242,7 @@ public object LiquidBackgroundStore {
     private enum class CopyResult { SUCCESS, TOO_LARGE, FAILED }
 
     private fun copyExternalInput(context: Context, uri: Uri, destination: File): CopyResult {
+        if (Thread.currentThread().isInterrupted) return CopyResult.FAILED
         val declaredLength = runCatching {
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
         }.getOrNull()
@@ -256,6 +257,9 @@ public object LiquidBackgroundStore {
                     val buffer = ByteArray(COPY_BUFFER_BYTES)
                     var total = 0L
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) {
+                            return@runCatching CopyResult.FAILED
+                        }
                         val read = source.read(buffer)
                         if (read < 0) break
                         total += read

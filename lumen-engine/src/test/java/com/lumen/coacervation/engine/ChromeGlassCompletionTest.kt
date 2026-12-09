@@ -117,4 +117,14 @@ class ChromeGlassCompletionTest {
         assertTrue(source("material/FrostedChromeGlassApi31")
             .contains("content.eval(clamp(source, origin + float2(0.5), origin + size - float2(0.5)))"))
     }
+
+    @Test fun liquidNodeGlassDecouplesPureAluHighlightsFromNodeMargin() {
+        val window = SourceContract.read("liquid/LiquidRefractionBackendApi33.kt")
+        assertTrue(window.contains("@file:JvmName(\"LiquidOpticalUniformsApi33\")"))
+        val reach = window.substringAfter("float2 edgeMargin").substringBefore("float2 refractedCoord")
+        assertTrue(reach.indexOf("float backdropEdgeReach") in 0 until reach.indexOf("if (nodeInput > 0.5)"))
+        val highlights = window.substringAfter("if (fresnelStrength > 0.001)")
+        assertTrue(highlights.contains("* fresnelStrength * edgeBoost * backdropEdgeReach"))
+        assertTrue(highlights.contains("* specularStrength * edgeBoost * backdropEdgeReach"))
+    }
 }

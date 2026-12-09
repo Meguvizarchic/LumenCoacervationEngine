@@ -107,6 +107,11 @@ internal class ActivitySkinSession private constructor(
     private var failureNotificationPosted = false
     private var onFailure: (() -> Unit)? = null
     private var failureRoot: View? = null
+    private val liquidFallbackListener = LiquidFallbackListener { failedOwner ->
+        if (!isClosed && !rendererFailureHandled && liquidOwner != null && liquidOwner != failedOwner) {
+            retireStaleSession()
+        }
+    }
 
     @MainThread
     fun bindRoot(
@@ -266,6 +271,7 @@ internal class ActivitySkinSession private constructor(
             SkinRepository.releaseLiquidRenderSession(owner)
         }
         effectiveSkin = SkinId.MATERIAL_YOU
+        SkinRepository.removeFallbackListener(liquidFallbackListener)
         liquidRenderer?.close()
         failureRoot?.let(materialRenderer::bindRoot)
         scheduleFailureNotification()
@@ -274,6 +280,7 @@ internal class ActivitySkinSession private constructor(
     private fun retireStaleSession() {
         rendererFailureHandled = true
         effectiveSkin = SkinId.MATERIAL_YOU
+        SkinRepository.removeFallbackListener(liquidFallbackListener)
         liquidRenderer?.close()
         failureRoot?.let(materialRenderer::bindRoot)
         liquidOwner?.let(SkinRepository::releaseLiquidRenderSession)
@@ -298,6 +305,7 @@ internal class ActivitySkinSession private constructor(
         if (isClosed) return
         isClosed = true
         LumenMemoryPressureHub.removeListener(this)
+        SkinRepository.removeFallbackListener(liquidFallbackListener)
         onFailure = null
         failureRoot = null
         liquidRenderer?.close()
@@ -341,7 +349,12 @@ internal class ActivitySkinSession private constructor(
                     effectTuning, backgroundContext = activity.applicationContext),
                 initialLiquidFailure = initializationFailed,
                 initialLiquidFailureResult = initialFailureResult
-            ).also(LumenMemoryPressureHub::addListener)
+            ).also { session ->
+                LumenMemoryPressureHub.addListener(session)
+                if (session.liquidOwner != null) {
+                    SkinRepository.addFallbackListener(session.liquidFallbackListener)
+                }
+            }
         }
     }
 }

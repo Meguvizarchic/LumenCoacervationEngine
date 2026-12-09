@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.liquid
 
 import android.app.Activity
+import android.view.Display
 import android.view.View
 import androidx.annotation.MainThread
 import kotlin.math.abs
@@ -44,6 +45,11 @@ internal class LiquidRefreshRateController(
     private var appliedPreferredRefreshRate: Float? = null
     private var originalPreferredDisplayModeId: Int? = null
     private var appliedPreferredDisplayModeId: Int? = null
+    private var cachedDisplayId = Int.MIN_VALUE
+    private var cachedPhysicalWidth = -1
+    private var cachedPhysicalHeight = -1
+    private var cachedMatchingModes: List<Display.Mode> = emptyList()
+    private var cachedSupportedRates: List<Float> = emptyList()
 
     /** 根据 display mode 与热状态请求窗口刷新率，并同步 ADPF 目标周期。 */
     @Suppress("DEPRECATION")
@@ -55,15 +61,44 @@ internal class LiquidRefreshRateController(
         configureCalls++
         val display = root.display ?: return
         val currentMode = display.mode
-        val matchingModes = display.supportedModes.asSequence()
-            .filter {
-                it.physicalWidth == currentMode.physicalWidth &&
-                    it.physicalHeight == currentMode.physicalHeight
+        resolveSupportedModes(display, currentMode)
+        applyConfiguration(display, cachedMatchingModes, cachedSupportedRates, thermalStatus)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveSupportedModes(display: Display, currentMode: Display.Mode) {
+        val displayId = display.displayId
+        val width = currentMode.physicalWidth
+        val height = currentMode.physicalHeight
+        if (displayId == cachedDisplayId && width == cachedPhysicalWidth && height == cachedPhysicalHeight &&
+            cachedSupportedRates.isNotEmpty()
+        ) {
+            return
+        }
+        val allModes = display.supportedModes
+        val matching = ArrayList<Display.Mode>(allModes.size)
+        val rates = ArrayList<Float>(allModes.size)
+        for (i in allModes.indices) {
+            val mode = allModes[i]
+            if (mode.physicalWidth == width && mode.physicalHeight == height) {
+                matching.add(mode)
+                rates.add(mode.refreshRate)
             }
-            .toList()
-        val supportedRates = matchingModes.asSequence()
-            .map { it.refreshRate }
-            .toList()
+        }
+        cachedDisplayId = displayId
+        cachedPhysicalWidth = width
+        cachedPhysicalHeight = height
+        cachedMatchingModes = matching
+        cachedSupportedRates = rates
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyConfiguration(
+        display: Display,
+        matchingModes: List<Display.Mode>,
+        supportedRates: List<Float>,
+        thermalStatus: Int
+    ) {
         val requestedRefreshRate = LiquidRealtimeCapturePolicy.targetRefreshRate(
             currentRefreshRate = display.refreshRate,
             supportedRefreshRates = supportedRates
@@ -85,9 +120,15 @@ internal class LiquidRefreshRateController(
             originalPreferredRefreshRate = attributes.preferredRefreshRate
             originalPreferredDisplayModeId = attributes.preferredDisplayModeId
         }
-        val targetMode = matchingModes
-            .filter { abs(it.refreshRate - targetRefreshRate) <= 0.5f }
-            .maxByOrNull { it.refreshRate }
+        var targetMode: Display.Mode? = null
+        for (i in 0 until matchingModes.size) {
+            val mode = matchingModes[i]
+            if (abs(mode.refreshRate - targetRefreshRate) <= 0.5f &&
+                (targetMode == null || mode.refreshRate > targetMode.refreshRate)
+            ) {
+                targetMode = mode
+            }
+        }
         val targetModeId = targetMode?.modeId ?: 0
         if (abs(attributes.preferredRefreshRate - targetRefreshRate) >= 0.01f ||
             attributes.preferredDisplayModeId != targetModeId
@@ -128,6 +169,11 @@ internal class LiquidRefreshRateController(
     fun resetSession() {
         throughput.reset()
         throughputCap = null
+        cachedDisplayId = Int.MIN_VALUE
+        cachedPhysicalWidth = -1
+        cachedPhysicalHeight = -1
+        cachedMatchingModes = emptyList()
+        cachedSupportedRates = emptyList()
     }
 
     /**
@@ -145,22 +191,22 @@ internal class LiquidRefreshRateController(
         val boundRoot = root ?: return
         val display = boundRoot.display ?: return
         val currentMode = display.mode
-        val supported = display.supportedModes.asSequence()
-            .filter {
-                it.physicalWidth == currentMode.physicalWidth &&
-                    it.physicalHeight == currentMode.physicalHeight
-            }
-            .map { it.refreshRate }
-            .toList()
+        resolveSupportedModes(display, currentMode)
         val next = LiquidCaptureThroughputPolicy.stepDownTarget(
             currentTargetFps = targetRefreshRate,
             measuredFps = throughput.measuredFramesPerSecond,
-            supportedRefreshRates = supported
+            supportedRefreshRates = cachedSupportedRates
         )
         throughput.reset()
         if (next >= targetRefreshRate - 0.5f) return
         throughputCap = next
-        configure(boundRoot)
+        configureCalls++
+        applyConfiguration(
+            display,
+            cachedMatchingModes,
+            cachedSupportedRates,
+            performance?.currentThermalStatus ?: LiquidPerformancePolicy.THERMAL_STATUS_NONE
+        )
     }
 
     /** 只还原自己申请过、且此刻仍是自己那个值的窗口属性。 */

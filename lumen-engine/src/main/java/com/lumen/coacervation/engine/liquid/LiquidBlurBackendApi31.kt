@@ -12,6 +12,7 @@ import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import com.lumen.coacervation.engine.glow.FilteredLayerRefresh
 import com.lumen.coacervation.engine.model.LiquidRenderBackend
+import kotlin.math.roundToInt
 
 /** API 31+ 独立 backdrop 模糊；RenderEffect 只作用于共享背景 RenderNode。 */
 @RequiresApi(31)
@@ -94,12 +95,18 @@ internal class LiquidBlurBackendApi31(
     ) {
         val node = checkNotNull(renderNode) { "Liquid blur backdrop is not bound" }
         drawnSinceSwap = true
-        // 模糊后端没有边缘光学项，方向不参与；contentAlpha 直接让真实下层内容透入。
-        node.alpha = contentAlpha.coerceIn(0f, 1f)
+        // 共享节点恒保持 1f，避免 API 31–32 同帧不同透明度表面互相覆盖 RenderNode.alpha。
+        node.alpha = 1f
+        val alphaInt = (contentAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        if (alphaInt == 0 || bounds.isEmpty) return
         clipBounds.set(bounds)
         clipPath.reset()
         clipPath.addRoundRect(clipBounds, radiusPx, radiusPx, Path.Direction.CW)
-        val saveCount = canvas.save()
+        val saveCount = if (alphaInt < 255) {
+            canvas.saveLayerAlpha(clipBounds.left, clipBounds.top, clipBounds.right, clipBounds.bottom, alphaInt)
+        } else {
+            canvas.save()
+        }
         try {
             canvas.clipPath(clipPath)
             if (localToBackdrop != null && localToBackdrop.invert(backdropToLocal)) {

@@ -63,4 +63,15 @@ class LiquidImageDecoderIsolationTest {
         assertTrue(decoder.contains("@DoNotInline"))
         assertTrue(decoder.contains("ImageDecoder.decodeBitmap"))
     }
+
+    @Test fun api28DecoderLetsOutOfMemoryErrorPropagateAndCopyChecksInterruption() {
+        val root = sequenceOf(File("src/main/java"), File("lumen-engine/src/main/java")).first(File::isDirectory)
+        val folder = File(root, "com/lumen/coacervation/engine/background")
+        val decoder = File(folder, "LiquidImageDecoderApi28.kt").readText()
+        assertFalse(decoder.contains("runCatching"))
+        assertTrue(decoder.contains("catch (_: Exception)"))
+        val store = File(folder, "LiquidBackgroundStore.kt").readText()
+        val copy = store.substringAfter("private fun copyExternalInput(").substringBefore("private fun decodeAndNormalize(")
+        assertTrue(copy.contains("Thread.currentThread().isInterrupted"))
+    }
 }

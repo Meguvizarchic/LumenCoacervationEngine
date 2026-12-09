@@ -10,7 +10,7 @@ import java.io.File
 @RequiresApi(28)
 internal object LiquidImageDecoderApi28 {
     @DoNotInline
-    fun decode(file: File): Bitmap? = runCatching {
+    fun decode(file: File): Bitmap? = try {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
             val orientedSize = LiquidBackgroundSizingPolicy.resolveNormalizedSize(
                 info.size.width,
@@ -20,5 +20,7 @@ internal object LiquidImageDecoderApi28 {
             decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
             decoder.setTargetSize(orientedSize.width, orientedSize.height)
         }
-    }.getOrNull()
+    } catch (_: Exception) {
+        null
+    }
 }

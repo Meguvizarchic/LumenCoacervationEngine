@@ -115,10 +115,31 @@ class LatestPreparationTest {
     @Test fun thrownOperationStillSchedulesTheNewestPendingOperation() {
         val h = Harness()
         h.queue.submit({ h.submit(2); throw IllegalStateException("fixture") }) { h.delivered.add(it) }
-        try { h.worker.remove().run(); fail() } catch (_: IllegalStateException) { }
+        h.worker.remove().run()
         assertEquals(1, h.worker.size)
         h.worker.remove().run(); h.main.remove().run()
         assertEquals(listOf(2), h.delivered)
+    }
+
+    @Test fun nonFatalFailurePublishesUnavailableAndFatalErrorRethrowsWithoutRetainingRecipient() {
+        val h = Harness()
+        h.queue.submit({ throw LinkageError("missing-api") }) { h.delivered.add(it) }
+        h.worker.remove().run()
+        h.main.remove().run()
+        assertEquals(listOf(-1), h.delivered)
+
+        h.delivered.clear()
+        h.queue.submit({ h.submit(7); throw InternalError("fatal-vm") }) { h.delivered.add(it) }
+        try { h.worker.remove().run(); fail() } catch (_: InternalError) { }
+        assertEquals(1, h.worker.size)
+        h.worker.remove().run(); h.main.remove().run()
+        assertEquals(listOf(7), h.delivered)
+
+        val leaked = Harness()
+        leaked.queue.submit({ throw InternalError("fatal-no-replacement") }) { leaked.delivered.add(it) }
+        try { leaked.worker.remove().run(); fail() } catch (_: InternalError) { }
+        assertTrue(leaked.main.isEmpty())
+        assertTrue(leaked.delivered.isEmpty())
     }
 
     @Test fun throwingCallbackCannotRecyclePublishedOutputOrBlockFutureDelivery() {

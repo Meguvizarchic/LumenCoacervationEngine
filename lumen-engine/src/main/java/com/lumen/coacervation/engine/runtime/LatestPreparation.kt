@@ -33,7 +33,21 @@ internal class LatestPreparation<T : Any>(
     private val dispatch = Runnable {
         val request = synchronized(lock) { pending.also { pending = null } }
         try {
-            if (request != null) publish(request, request.prepare.run())
+            if (request != null) {
+                val value = try {
+                    request.prepare.run()
+                } catch (error: Throwable) {
+                    val stale = synchronized(lock) {
+                        val dropped = closed || request.generation != generation || recipient == null
+                        if (!dropped && isFatalError(error, allowLinkageError = true)) recipient = null
+                        dropped
+                    }
+                    rethrowIfFatal(error, allowLinkageError = true)
+                    if (!stale) publish(request, unavailable())
+                    return@Runnable
+                }
+                publish(request, value)
+            }
         } finally {
             val again = synchronized(lock) {
                 if (pending == null || closed) { scheduled = false; false } else true

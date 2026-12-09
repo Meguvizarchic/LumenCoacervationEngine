@@ -6,6 +6,7 @@ import com.lumen.coacervation.engine.liquid.LiquidRealtimeCaptureStore
 import com.lumen.coacervation.engine.model.SkinId
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.SkinRepository
+import com.lumen.coacervation.engine.runtime.isolate
 
 /**
  * 引擎的持久化命名。引擎只在宿主应用的私有目录里存三类东西：材质选择与健康状态、实时取样开关、
@@ -95,10 +96,12 @@ public object LumenEngine {
     @JvmOverloads
     public fun selectMaterial(context: Context, material: SkinId, realtimeCapture: Boolean? = null): Boolean {
         if (SkinRepository.resolveRequestedSkin(context) != material) {
-            val result = runCatching { SkinRepository.beginSelection(context, material) }.getOrNull()
+            val result = isolate { SkinRepository.beginSelection(context, material) }.getOrNull()
             if (result?.persisted != true) return false
         }
-        if (realtimeCapture != null) LiquidRealtimeCaptureStore.setEnabled(context, realtimeCapture)
+        if (realtimeCapture != null && !LiquidRealtimeCaptureStore.setEnabled(context, realtimeCapture)) {
+            return false
+        }
         return true
     }
 

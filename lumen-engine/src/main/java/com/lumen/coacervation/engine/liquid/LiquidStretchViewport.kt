@@ -220,6 +220,7 @@ public class LiquidStretchViewport private constructor(
      * 拖动、甩动、松手回弹都走滚动容器原来的逻辑，内容收不到按下/点击/长按。
      */
     private var catchingStretch = false
+    private var touchNestedScrollActive = false
 
     /** 接住回弹的手势不属于内容：全局长按弹性不得给手指下的控件点亮按压高光。 */
     override val claimsCurrentGesture: Boolean get() = catchingStretch
@@ -239,7 +240,9 @@ public class LiquidStretchViewport private constructor(
         }
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val wasCatching = catchingStretch
             catchingStretch = false
+            if (wasCatching && !touchNestedScrollActive) releaseEffects()
         }
         return handled
     }
@@ -346,9 +349,11 @@ public class LiquidStretchViewport private constructor(
         axes: Int,
         type: Int
     ): Boolean {
-        val allowed = isAllowedNow() && axes and ViewCompat.SCROLL_AXIS_VERTICAL != 0
-        if (!allowed) finishStretch()
-        return allowed
+        if (!isAllowedNow()) {
+            finishStretch()
+            return false
+        }
+        return axes and ViewCompat.SCROLL_AXIS_VERTICAL != 0
     }
 
     override fun onNestedScrollAccepted(
@@ -358,6 +363,7 @@ public class LiquidStretchViewport private constructor(
         type: Int
     ) {
         nestedParentHelper.onNestedScrollAccepted(child, target, axes, type)
+        if (type == ViewCompat.TYPE_TOUCH) touchNestedScrollActive = true
         // NestedScrollView starts TYPE_TOUCH on DOWN, before an axis is known. A top-level
         // viewport must leave that stream available to a horizontal pager. The scroll view
         // will disallow interception itself once a vertical drag actually starts. Inline
@@ -375,6 +381,7 @@ public class LiquidStretchViewport private constructor(
     override fun onStopNestedScroll(target: View, type: Int) {
         nestedParentHelper.onStopNestedScroll(target, type)
         val isTouch = type == ViewCompat.TYPE_TOUCH
+        if (isTouch) touchNestedScrollActive = false
         if (LiquidStretchOverscrollPolicy.shouldReleaseOnStop(
                 isTouch = isTouch,
                 nonTouchAbsorbed = nonTouchAbsorbed,
@@ -596,6 +603,7 @@ public class LiquidStretchViewport private constructor(
     }
 
     override fun onDetachedFromWindow() {
+        touchNestedScrollActive = false
         finishStretch()
         ancestorViewport?.get()?.nestedViewports?.remove(nestedReference)
         ancestorViewport = null
