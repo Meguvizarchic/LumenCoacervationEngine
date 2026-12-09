@@ -69,6 +69,8 @@
 
 1.5.4 实施等价的配置缓存、静止刷新率归还及按窗口的弹性位移通知，并增加独立工作量快照和可选 View 重载。新增公开 API 通常属于次版本，本轮按用户明确指定使用 1.5.4，作为编号例外；原有构造、data class 的 copy/默认参数、无参通知和旧 GlowEngine 实现保持二进制兼容，契约版本仍为 1，持久化协议及 minSdk 27 保持。
 
+> **历史 ABI 勘误（1.4.6 → 1.5.0 `LumenActivityDelegate` 三参构造）**：1.5.0 在 `LumenActivityDelegate` 主构造的 `effectTuningProvider` 之前插入了 `controlShadowProvider`；因两者类型擦除后均为 `Function0`，两参旧二进制保持兼容，但 1.1.0–1.4.6 编译的**三参二进制**升级到 1.5.0+ 会因槽位错配在首次读取 `controlShadow` 时抛 `ClassCastException`（默认参数合成构造则报 `NoSuchMethodError`）。鉴于 1.5.0–1.6.x 已连续发布多版，**保持 1.5+ 参数顺序不再回退**；跨 1.4.x 升级的三参宿主请使用命名参数重新编译。后续新增公开构造参数严禁插在同擦除类型默认参数之前。
+
 ## 2. 契约版本
 
 `CONTRACT_VERSION` 只在以下情况递增，并且同时升主版本：

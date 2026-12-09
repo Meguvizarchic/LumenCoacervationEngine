@@ -54,7 +54,7 @@
 
 ### `LumenActivityDelegate(activity: Activity, paletteProvider: () -> LumenPalette, controlShadowProvider: () -> LumenControlShadowOptions = { LumenControlShadowOptions.DISABLED }, effectTuningProvider: () -> LumenEffectTuning = { LumenEffectTuning.DEFAULT })`
 
-`effectTuningProvider` 自 1.1.0；`controlShadowProvider` 自 1.5.0，插在 `effectTuningProvider` **前面**，既有尾随 lambda 写法不变。构造函数带 `@JvmOverloads`，两参数的写法与旧二进制保持可用。
+`effectTuningProvider` 自 1.1.0；`controlShadowProvider` 自 1.5.0，插在 `effectTuningProvider` **前面**，既有两参写法及带尾随 lambda 的调用保持源码可用，构造函数带 `@JvmOverloads`，两参数旧二进制保持可用。**注意（1.4.x → 1.5.0+ 二进制不兼容）**：由于 `controlShadowProvider` 与 `effectTuningProvider` 经 JVM 泛型擦除后同为 `Function0`，在 1.1.0–1.4.6 期间以**三参数**编译的旧二进制直接升级到 1.5.0+ 时，3 参构造会把旧 `effectTuningProvider` 落入 `controlShadowProvider` 槽位并在首次读取 `controlShadow` 时抛出 `ClassCastException`（带默认参数掩码的 Kotlin 调用会报 `NoSuchMethodError`）。跨 1.4 → 1.5+ 升级的 3 参调用方必须重新编译（推荐使用命名参数 `effectTuningProvider = ...`）；现有 1.5+ 参数顺序已长期稳定，不得回退以免破坏 1.5.0 及之后全部二进制。
 
 | 分组 | 成员 | 标准 |
 |---|---|---|

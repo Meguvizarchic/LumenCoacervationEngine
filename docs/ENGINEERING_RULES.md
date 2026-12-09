@@ -55,9 +55,9 @@ ART 执行 `check-cast` 和 `instance-of` 时，**先解析类型、再判断 nu
 | API | 隔离类 |
 |---|---|
 | 28 | `LiquidImageDecoderApi28` |
-| 29 | `LiquidThermalMonitorApi29`、`AcrylicBlendApi29`（Fluent 亚克力的 `BlendMode.LUMINOSITY` / `COLOR`）、`DrawableSceneApi29`（共享 Drawable 的 RenderNode 录制与回放） |
+| 29 | `LiquidThermalMonitorApi29`、`AcrylicBlendApi29`（Fluent 亚克力的 `BlendMode.LUMINOSITY` / `COLOR`）、`DrawableSceneApi29`（共享 Drawable 的 RenderNode 录制与回放）；lumen-motion：`SystemGestureInsetsApi29`（系统手势边缘 inset 读取）、`AnimationMatrixApi29`（`PageTextChain` 内的视图动画矩阵隔离桥） |
 | 31 | `GlowContentCaptureApi31`、`GlowChromeGlassApi31`、`GlowChromeBlurApi31`、`LiquidBlurBackendApi31`、`LiquidChromeBackdropApi31`、`LiquidPerformanceHintApi31`、`FrostedChromeGlassApi31`、`SurfaceCaptureApi31`（局部视效会话的节点采样）；lumen-motion：`ScreenCornersApi31`（当前窗口的系统圆角） |
-| 33 | `LiquidRefractionBackendApi33`、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33` |
+| 33 | `LiquidRefractionBackendApi33`、`LiquidOpticalUniformsApi33`（`@file:JvmName` 门面，承载 `RuntimeShader.applyLiquidOpticalUniforms`）、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33` |
 | 34 | lumen-motion：`SliderHdrHighlightApi34`（滑块 HDR 高光：显示器 HDR/SDR 余量与扩展范围径向渐变） |
 | 37 | `RenderTargetBackdropApi37`（37.2 当前渲染目标的原生 backdrop；另有完整 SDK 版本门控，详见 [NATIVE_BACKDROP.md](NATIVE_BACKDROP.md)） |
 
@@ -80,7 +80,7 @@ python tools/audit_checkcast.py sample/build/outputs/apk/debug/sample-debug.apk 
 - 出现在 `*ApiNN` 隔离类里，或者所在类只在 SDK 判断之后才会被加载：安全。
 - 出现在普通类里、会被无条件执行：缺陷，**必须**修掉。
 
-宿主也可以用这个脚本审计自己的代码，第 5 个参数传入宿主自己的类前缀。
+宿主也可以用这个脚本审计自己的代码，第 5 个参数传入宿主自己的类前缀；审计 R8 混淆包时需传入 `--mapping <mapping.txt>`（未匹配到自有类时脚本会输出告警并以非零码退出，防止混淆包静默漏检）。
 
 ## 3. 不使用反射
 
