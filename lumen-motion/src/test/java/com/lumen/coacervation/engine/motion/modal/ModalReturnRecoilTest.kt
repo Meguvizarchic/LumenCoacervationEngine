@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine.motion.modal
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import com.lumen.coacervation.engine.motion.InterruptibleMotionContinuation
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.MotionRect
@@ -224,34 +226,36 @@ class ModalReturnRecoilTest {
     }
 
     @Test fun presenterStartsImmediatelyWhileDialogIsAliveAndRejectsStaleOrDetachedSources() {
-        val present = MotionSource.function("present")
-        assertBefore(present, "++presentationGeneration", "activeDialog?.dismiss()")
+        val presenter = MotionSource.file("LumenModalPresenter")
+        val present = MotionSource.functions(presenter, "present").single()
+        present.assertOrdered("++presentationGeneration", "activeDialog?.dismiss()")
         assertTrue(present.contains("returnRecoilAnchor?.get()?.let { ElasticReturnRecoil.cancel(it) }"))
-        assertEquals(2, Regex(Regex.escape("recoilGeneration = presentationGeneration")).findAll(present).count())
-        val start = MotionSource.functions(present, "startReturnRecoil").single()
+        assertEquals(2, Regex("recoilGeneration = presentationGeneration").findAll(presenter).count())
+        val start = MotionSource.functions(presenter, "startReturnRecoil").single()
         assertTrue(start.contains("val source = returnRecoilAnchor?.get() ?: return null"))
         assertTrue(start.contains("presentationGeneration != recoilGeneration"))
         assertTrue(start.contains("activity.isFinishing || activity.isDestroyed"))
         assertTrue(start.contains("!dialog.isShowing || dialog.window?.decorView?.isAttachedToWindow != true"))
         assertTrue(start.contains("!source.isAttachedToWindow || !source.isShown"))
-        assertTrue(present.contains("ElasticReturnRecoil.start(source, landing, onPositionChanged = { view ->"))
-        assertTrue(present.contains("fun startReturnRecoil(landing: ReturnRecoilLanding)"))
+        assertTrue(start.contains("fun startReturnRecoil(landing: ReturnRecoilLanding)"))
         assertTrue(start.contains("return ElasticReturnRecoil.start(source, landing, onPositionChanged = { view ->"))
         assertTrue("The control's own text is pressed on its own curve", start.contains("it.pressTextsIn(source)"))
         assertTrue(start.contains("lumen.notifyPositionChanged(view)"))
         assertFalse(start.contains("post"))
         assertFalse(start.contains("dismiss"))
-        assertFalse(present.contains("pendingReturnRecoil"))
-        assertFalse(present.contains("queueReturnRecoil"))
-        assertEquals(2, Regex(Regex.escape("it.onReturnRecoil = ::startReturnRecoil")).findAll(present).count())
-        assertEquals(2, Regex(Regex.escape("dismissAfterFinalFrame(dialog) {\n" +
-            "                        (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()"))
-            .findAll(present).count())
-        assertTrue(present.contains("bubbleController?.invalidateReturnRecoil()"))
-        assertTrue(present.contains("morphController?.invalidateReturnRecoil()"))
-        assertTrue(present.contains("root.addOnLayoutChangeListener(recoilLayoutListener)"))
-        assertTrue(present.contains("container.addOnLayoutChangeListener(recoilLayoutListener)"))
-        val dismiss = present.after("dialog.setOnDismissListener {").before("activeDialog = dialog")
+        assertFalse(presenter.contains("pendingReturnRecoil"))
+        assertFalse(presenter.contains("queueReturnRecoil"))
+        assertEquals(2, Regex("it\\.onReturnRecoil = (?:context)?::startReturnRecoil").findAll(presenter).count())
+        val flat = presenter.normalizedWhitespace()
+        assertEquals(2, Regex(Regex.escape(
+            "dismissAfterFinalFrame(dialog) { (context.pendingAnchoredAfterClose.getAndSet(null) ?: context.onBackDismiss).invoke() }"
+        )).findAll(flat).count())
+        val wire = MotionSource.functions(presenter, "showAndWireModal").single()
+        assertTrue(wire.contains("bubbleController?.invalidateReturnRecoil()"))
+        assertTrue(wire.contains("morphController?.invalidateReturnRecoil()"))
+        assertTrue(wire.contains("root.addOnLayoutChangeListener(recoilLayoutListener)"))
+        assertTrue(wire.contains("container.addOnLayoutChangeListener(recoilLayoutListener)"))
+        val dismiss = wire.after("dialog.setOnDismissListener {").before("activeDialog = dialog")
         assertTrue(dismiss.contains("morphController?.cancelMotion()"))
         assertTrue(dismiss.contains("bubbleController?.cancelMotion()"))
         assertFalse(dismiss.contains("startReturnRecoil"))
@@ -267,8 +271,9 @@ class ModalReturnRecoilTest {
         val present = MotionSource.functions(source, "present").single()
         assertTrue(present.contains("val capturedRecoilAnchor = subPanelRecoilAnchors.remove(dialog)"))
         assertTrue(present.contains("val returnRecoilAnchor = anchor?.let { WeakReference(it) } ?: capturedRecoilAnchor"))
-        assertTrue(present.contains("ModalTitleMotion.create(anchor,"))
-        assertFalse(present.contains("ModalTitleMotion.create(returnRecoilAnchor,"))
+        val containerModal = MotionSource.functions(source, "presentContainerModal").single()
+        assertTrue(containerModal.contains("ModalTitleMotion.create(anchor,"))
+        assertFalse(source.contains("ModalTitleMotion.create(returnRecoilAnchor,"))
         for (lightTheme in listOf(false, true)) {
             assertEquals(1f, BubbleLayerMotionSpec.sourceIconWeight(0f, lightTheme), 0f)
             assertEquals(0f, BubbleLayerMotionSpec.proxyIconOpacity(0f, lightTheme), 0f)
@@ -291,8 +296,6 @@ class ModalReturnRecoilTest {
     }
 
     private fun assertBefore(source: String, first: String, second: String) {
-        assertTrue("Missing $first", source.contains(first))
-        assertTrue("Missing $second", source.contains(second))
-        assertTrue("$first must precede $second", source.indexOf(first) < source.indexOf(second))
+        source.assertOrdered(first, second)
     }
 }

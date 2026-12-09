@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.pager
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,7 +28,7 @@ class SettingsPageInterruptionContractTest {
         assertFalse(inline.contains("onPositionChanged ="))
         assertTrue(inline.contains("PageTextChain(this, headings)"))
         val detach = MotionSource.functions(inline, "onDetachedFromWindow").single()
-        assertTrue(detach.indexOf("textChain?.dispose()") < detach.indexOf("super.onDetachedFromWindow()"))
+        detach.assertOrdered("textChain?.dispose()", "super.onDetachedFromWindow()")
         assertTrue(detach.contains("textChain = null"))
         assertTrue(MotionSource.functions(inline, "onAttachedToWindow").single().contains("resetTextChain()"))
         assertTrue(MotionSource.functions(inline, "onViewRemoved").single().contains("textChain?.onPositionChanged()"))
@@ -38,7 +39,7 @@ class SettingsPageInterruptionContractTest {
     @Test fun rtlPaddingResolutionCannotReenterThePageReset() {
         val rtl = MotionSource.functions(pager, "onRtlPropertiesChanged").single()
         assertTrue(rtl.contains("if (!isLaidOut || resettingRtl) return"))
-        assertTrue(rtl.indexOf("resettingRtl = true") < rtl.indexOf("resetToSelection()"))
+        rtl.assertOrdered("resettingRtl = true", "resetToSelection()")
         assertTrue(rtl.after("finally {").contains("resettingRtl = false"))
     }
 
@@ -47,11 +48,11 @@ class SettingsPageInterruptionContractTest {
         val begin = MotionSource.functions(pager, "beginScrub").single()
         assertTrue(begin.contains("stopMotion()") && begin.contains("scrubbing = true"))
         // 接手前先收掉自己的触摸状态，否则两套手势状态会互相卡住。
-        assertTrue(begin.indexOf("stopMotion()") < begin.indexOf("clearGesture()"))
+        begin.assertOrdered("stopMotion()", "clearGesture()")
         // 外部拖动期间整条祖先链的"禁止拦截"归外部控件：先置位再收手势，
         // clearGesture 才知道这条禁令不归自己放行（ViewGroup 每层只有一个布尔，替它放行会让
         // 外层滚动容器在下一个 MOVE 抢走滑块自己的拖动）。
-        assertTrue(begin.indexOf("scrubbing = true") < begin.indexOf("clearGesture()"))
+        begin.assertOrdered("scrubbing = true", "clearGesture()")
         val clear = MotionSource.functions(pager, "clearGesture").single()
         assertTrue(clear.contains("if (!scrubbing) parent?.requestDisallowInterceptTouchEvent(false)"))
         val scrub = MotionSource.functions(pager, "scrubTo").single()
@@ -60,7 +61,7 @@ class SettingsPageInterruptionContractTest {
         assertTrue(end.contains("settle(PageMotionPolicy.selected(position.roundToInt(), childCount), speed)"))
         // 外部拖动进行中改用导航切页：必须先把拖动态收掉。
         val select = MotionSource.functions(pager, "selectPage").single()
-        assertTrue(select.indexOf("scrubbing = false") < select.indexOf("settle("))
+        select.assertOrdered("scrubbing = false", "settle(")
         assertTrue(select.contains("motionLifecycle.finishUserGesture()"))
         val code = MotionSource.code(pager)
         assertFalse(code.contains("LumenRecoil"))
@@ -77,7 +78,7 @@ class SettingsPageInterruptionContractTest {
     @Test fun horizontalTakeoverStartsFromTheCurrentAnimatedPosition() {
         val own = pager.after("private fun tryOwnGesture(event: MotionEvent) {").before("override fun onTouchEvent(")
         val takeover = own.after("gestureOwned = true")
-        assertTrue(takeover.indexOf("stopMotion()") < takeover.indexOf("dragStart = position"))
+        takeover.assertOrdered("stopMotion()", "dragStart = position")
         assertTrue(takeover.contains("downX = event.getX(pointer)"))
         assertTrue(takeover.contains("motionAnchorY = downY"))
     }
@@ -117,14 +118,14 @@ class SettingsPageInterruptionContractTest {
         val restore = chain.after("private fun restore(state: PageState) {").before("private fun isClipBoundary(")
         assertTrue(restore.contains("for (view in state.relaxed) if (!view.clipChildren) view.clipChildren = true"))
         assertTrue(restore.contains("for (view in state.paddingRelaxed) if (!view.clipToPadding) view.clipToPadding = true"))
-        assertTrue(restore.contains("Api29.matches(item.view, item.writtenMatrix)"))
-        assertTrue(restore.contains("Api29.set(item.view, item.originalMatrix)"))
+        assertTrue(restore.contains("AnimationMatrixApi29.matches(item.view, item.writtenMatrix)"))
+        assertTrue(restore.contains("AnimationMatrixApi29.set(item.view, item.originalMatrix)"))
         assertTrue(chain.after("fun dispose() {").contains("pages.clear(releasePage)"))
         val apply = MotionSource.functions(chain, "apply").single()
         // View.getAnimationMatrix allocates even when null. Ownership comparison belongs to
         // actual loan return, never to each nonzero animation update.
-        assertFalse(apply.contains("Api29.matches("))
-        assertFalse(apply.contains("Api29.snapshot("))
+        assertFalse(apply.contains("AnimationMatrixApi29.matches("))
+        assertFalse(apply.contains("AnimationMatrixApi29.snapshot("))
         assertTrue(apply.contains("if (offset == 0f) {\n            restoreMatrix(item)"))
     }
 

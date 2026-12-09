@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 class FrostedMaterialLifecycleTest {
@@ -57,11 +58,11 @@ class FrostedMaterialLifecycleTest {
         fun source(path: String) = SourceContract.read("src/main/java/com/lumen/coacervation/engine/$path")
         val renderer = source("material/FrostedMaterialRenderer.kt")
         val request = renderer.after("private fun requestBackdrop").before("private fun acceptBackdrop")
-        assertTrue(request.indexOf("!lifecycle.canWork") < request.indexOf("worker.submit"))
+        request.assertOrdered("!lifecycle.canWork", "worker.submit")
         val delivery = renderer.after("private fun acceptBackdrop").before("internal fun drawSample")
-        assertTrue(delivery.indexOf("!lifecycle.accepts(token)") < delivery.indexOf("frame = result"))
+        delivery.assertOrdered("!lifecycle.accepts(token)", "frame = result")
         val registration = renderer.after("internal fun register").before("fun notifyPositionChanged")
-        assertTrue(registration.indexOf("!lifecycle.canWork") < registration.indexOf("surfaces[view]"))
+        registration.assertOrdered("!lifecycle.canWork", "surfaces[view]")
         assertFalse(renderer.contains(".recycle()"))
         assertTrue(renderer.contains("val recipient = WeakReference(this)"))
         // 休眠的柔光回退引擎必须同样跟随生命周期（Liquid 可能在前台会话中途失败切过来）：

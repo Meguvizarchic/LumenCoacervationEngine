@@ -29,9 +29,9 @@ class ModalAnchorRegressionTest {
         // 这里钉的是"每次形变都重新解析来源"，不是某一行的写法：来源解析收进了
         // `resolveAnchorOnScreen()`（为了让"另一张弹窗里的 ⓘ"也能当锚点），
         // 但**实时 View 仍然优先、仍然每次重取**，缓存来源会让旋转后用上陈旧矩形。
-        val present = MotionSource.function("present")
-        assertTrue(present.contains("resolveAnchorOnScreen()?.let { currentAnchor ->"))
-        assertTrue(present.contains("anchor?.let(::anchorBounds) ?: capturedAnchorBounds"))
+        val containerModal = MotionSource.functions(source("LumenModalPresenter"), "presentContainerModal").single()
+        assertTrue(containerModal.contains("resolveAnchorOnScreen()?.let { currentAnchor ->"))
+        assertTrue(containerModal.contains("anchor?.let(::anchorBounds) ?: capturedAnchorBounds"))
     }
 
     @Test fun visibleRootBoundsMapThroughScreenBeforeEnteringAnotherWindow() {

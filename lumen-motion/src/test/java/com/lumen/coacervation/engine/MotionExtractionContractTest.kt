@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,13 +54,15 @@ class MotionExtractionContractTest {
 
     /** 两条真机顺序：返回回调在 show() 之后注册；窗口动画在 setContentView 之后关掉。 */
     @Test fun presenterKeepsTheWindowOrderingLessons() {
-        val present = MotionSource.function("present")
-        val show = present.indexOf("dialog.show()")
-        assertTrue(show > 0)
-        assertTrue(present.indexOf("registerBackCallback()\n", show) > show)
-        assertTrue(present.indexOf("dialog.window?.setWindowAnimations(0)") > present.indexOf("dialog.setContentView(windowFrame)"))
+        val presenter = MotionSource.file("LumenModalPresenter")
+        val wire = MotionSource.functions(presenter, "showAndWireModal").single()
+        assertTrue("registerBackCallback must be invoked after dialog.show()",
+            wire.after("dialog.show()").contains("registerBackCallback()"))
+        assertEquals(0, Regex("(?<!fun )registerBackCallback\\(\\)").findAll(wire.before("dialog.show()")).count())
+        val window = MotionSource.functions(presenter, "configureModalWindow").single()
+        window.assertOrdered("dialog.setContentView(windowFrame)", "dialog.window?.setWindowAnimations(0)")
         // 宿主自己的 OnDismissListener 会被覆盖：收尾一律在这里做（适配标准 §13.1）。
-        assertEquals(1, Regex("dialog\\.setOnDismissListener").findAll(present).count())
+        assertEquals(1, Regex("dialog\\.setOnDismissListener").findAll(presenter).count())
     }
 
     /** 来源几何按目标页分开登记；目标页控制器每次都现解析，不缓存来源。 */

@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 class FrostedMotionSurfaceIntegrationTest {
@@ -67,7 +68,7 @@ class FrostedMotionSurfaceIntegrationTest {
         assertTrue(draw.contains("motionProvider.copyLiquidMotionBounds(rect)"))
         assertTrue(draw.contains("drawRadius = motionProvider.liquidMotionCornerRadiusPx()"))
         assertTrue(draw.contains("drawColor = motionProvider.liquidMotionFallbackColor()"))
-        assertTrue(draw.indexOf("if (rect.isEmpty") > draw.indexOf("motionProvider.copyLiquidMotionBounds(rect)"))
+        draw.assertOrdered("motionProvider.copyLiquidMotionBounds(rect)", "if (rect.isEmpty")
         assertTrue(draw.contains("drawSample(canvas, rect, drawRadius, view, sampleAlpha, thin)"))
         // 运动宿主自己的描边优先；普通宿主只在边缘高光开启时补描边（默认关闭）。
         assertTrue(draw.contains(

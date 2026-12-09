@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,7 +49,7 @@ class MaterialOpacityContractTest {
         assertTrue(preDraw.contains("if (!entry.needsBackdrop()) continue"))
         val weights = session.after("fun applyMaterialWeights(").before("fun resolveMaterialOpacity()")
         assertTrue(weights.contains("if (wasSampling && !needsBackdrop()) group?.sampler?.unregister(target)"))
-        val draw = session.after("override fun draw(canvas: Canvas) {\n            val host = entry.host.get()")
+        val draw = session.normalizedWhitespace().after("override fun draw(canvas: Canvas) { val host = entry.host.get()")
         assertTrue(draw.contains("c.sampling.backend != LumenSurfaceBackend.STATIC && entry.needsBackdrop()) {"))
         // An intentionally unsampled surface is not reported as a pending frame.
         assertTrue(draw.contains("c.sampling.backend != LumenSurfaceBackend.STATIC && !clearGlass) reason = LumenSurfaceFailure.FRAME_PENDING"))
@@ -67,8 +68,9 @@ class MaterialOpacityContractTest {
         val renderer = SourceContract.read("liquid/LiquidActivityRenderer.kt")
         // One refraction shader serves every surface: a draw without its own material would inherit the previous one.
         assertTrue(Regex("\\.drawBackdrop\\(").findAll(renderer).count() == 2)
-        assertTrue(renderer.contains("panelDriver.setMaterial(material)\n                        panelDriver.drawBackdrop("))
-        assertTrue(renderer.contains("driver.setMaterial(material)\n                        driver.drawBackdrop("))
+        val normalized = renderer.normalizedWhitespace()
+        assertTrue(normalized.contains("panelDriver.setMaterial(material) panelDriver.drawBackdrop("))
+        assertTrue(normalized.contains("driver.setMaterial(material) driver.drawBackdrop("))
         val backend = SourceContract.read("liquid/LiquidRefractionBackendApi33.kt")
         assertTrue(backend.after("checkNotNull(source) { \"Liquid refraction backdrop is not bound\" }")
             .trimStart().startsWith("applyMaterialUniforms()"))
@@ -187,7 +189,7 @@ class MaterialOpacityContractTest {
         val set = control.after("public fun setMaterialOpacity(value: Float, legibility").before("override fun materialOpacity")
         // Elevation and outline change only when their 1/32 step changes: the platform shadow is not rebuilt per frame.
         assertTrue(set.contains("if (changed and FluentControlDrawable.ELEVATION_CHANGED != 0) applyElevation()"))
-        assertTrue(set.contains("if (changed and FluentControlDrawable.OUTLINE_CHANGED != 0) host.get()?.invalidateOutline()"))
+        assertTrue(set.contains("if (changed and FluentControlDrawable.OUTLINE_CHANGED != 0) lease.hostView?.invalidateOutline()"))
         assertTrue(control.contains("* density * drawable.shadowElevation"))
         val drawable = SourceContract.read("fluent/FluentControlDrawable.kt")
         assertTrue(drawable.contains("outline.alpha = alphaValue / 255f * shadowOutline"))

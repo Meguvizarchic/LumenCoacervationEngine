@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import com.lumen.coacervation.engine.fluent.FluentNoiseTexture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +16,7 @@ import java.io.File
 class FluentControlContractTest {
     private val drawable = SourceContract.read("fluent/FluentControlDrawable.kt")
     private val control = SourceContract.read("host/LumenFluentControl.kt")
+    private val lease = SourceContract.read("host/DrawOnlyBackdropLease.kt")
 
     @Test fun noiseTileHasAConstantBudgetAndIsDeterministic() {
         assertEquals(64 * 64 * 4, FluentNoiseTexture.BYTES)
@@ -58,9 +61,7 @@ class FluentControlContractTest {
 
     @Test fun backdropIsCompositedOverAnOpaqueBaseAndRecordingIsSkipped() {
         val draw = drawable.after("override fun draw(canvas: Canvas)").before("private fun drawAcrylic")
-        val base = draw.indexOf("canvas.drawRect(rect, fill)")
-        val backdrop = draw.indexOf("binding.draw(canvas, alphaValue / 255f)")
-        assertTrue(base in 0 until backdrop)
+        draw.assertOrdered("canvas.drawRect(rect, fill)", "binding.draw(canvas, alphaValue / 255f)")
         assertTrue(draw.contains("binding != null && !binding.isRecordingContent"))
         // The Drawable alpha reaches the backdrop, and the opaque base gives way together with the backdrop weight
         // (before 1.5.6 the base faded while the blurred backdrop stayed opaque).
@@ -79,7 +80,7 @@ class FluentControlContractTest {
     @Test fun solidStrokeAlphaComesFromTheColourToken() {
         val draw = drawable.after("override fun draw(canvas: Canvas)").before("private fun drawAcrylic")
         assertTrue(draw.contains("if (strokeShader == null) strokePaint.color = withAlpha(stroke.body, alpha(stroke.body) * alphaValue / 255)"))
-        assertFalse(draw.contains("strokePaint.alpha = alphaValue\n        if"))
+        assertFalse(draw.normalizedWhitespace().contains("strokePaint.alpha = alphaValue if"))
     }
 
     @Test fun closeRestoresOnlyWhatTheControlStillOwns() {
@@ -87,7 +88,8 @@ class FluentControlContractTest {
         assertTrue(close.contains("if (view.background === drawable) replaceBackground(view, original)"))
         assertTrue(close.contains("view.elevation == ownedElevation"))
         assertTrue(close.contains("restoreShadowColor(view)"))
-        assertTrue(close.contains("binding?.close()"))
+        assertTrue(close.contains("lease.close()"))
+        assertTrue(lease.after("fun release()").before("internal inline fun ensure").contains("binding?.close()"))
         assertTrue(close.contains("drawable.release()"))
         val restore = control.after("private fun restoreShadowColor").before("private fun isDark")
         assertTrue(restore.contains("if (view.outlineSpotShadowColor == owned)"))
@@ -95,15 +97,23 @@ class FluentControlContractTest {
     }
 
     @Test fun listenersHaveRemovalPathsAndRespectObserverLiveness() {
-        assertTrue(control.contains("observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)"))
-        assertTrue(control.contains("view.removeOnAttachStateChangeListener(attach)"))
-        assertTrue(control.contains("override fun onViewAttachedToWindow(v: View) { observe(v); refreshPolicy() }"))
+        assertTrue(control.contains("DrawOnlyBackdropLease(view, session, source, observeWindowFocus = true)"))
+        assertTrue(control.contains("lease.start(view)"))
+        assertTrue(lease.contains("observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focusListener)"))
+        assertTrue(lease.contains("view?.removeOnAttachStateChangeListener(attach)"))
+        assertTrue(lease.normalizedWhitespace().contains(
+            "override fun onViewAttachedToWindow(v: View) { if (closed) return observe(v) onPolicyInvalidated() }"))
     }
 
     @Test fun sessionBudgetRejectionDegradesLocally() {
-        val bind = control.after("private fun ensureBinding").before("private fun releaseBinding")
+        val bind = lease.after("internal inline fun ensure(").before("internal fun prepareEnsure(")
         assertTrue(bind.contains("catch (_: IllegalArgumentException)"))
-        assertTrue(bind.contains("bindRejected = true"))
+        assertTrue(bind.contains("markRejected()"))
+        assertTrue(lease.contains("if (!owner.hasSurfaceCapacity)"))
+        assertTrue(lease.contains("isBindRejected = true"))
+        val refresh = control.after("private fun refreshPolicy()").before("private fun surfaceOptions()")
+        assertTrue(refresh.contains("lease.release()"))
+        assertTrue(refresh.contains("lease.ensure {"))
     }
 
     @Test fun drawOnlyBindingsShareOneRecordingPerSourceView() {
@@ -117,7 +127,7 @@ class FluentControlContractTest {
 
     @Test fun noReflectionOrHiddenApi() {
         val dir = File(SourceContract.file("fluent/FluentControlDrawable.kt").parentFile.path)
-        val sources = dir.listFiles()!!.filter { it.extension == "kt" }.map { it.readText() } + control
+        val sources = dir.listFiles()!!.filter { it.extension == "kt" }.map { it.readText() } + control + lease
         for (text in sources) for (forbidden in listOf("Class.forName", "getDeclaredField", "getDeclaredMethod", "runCatching"))
             assertFalse(text.contains(forbidden))
     }

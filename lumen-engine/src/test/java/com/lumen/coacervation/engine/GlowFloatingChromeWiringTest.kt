@@ -5,8 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
-import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 
 /**
  * 2026-09-23 悬浮栏可读性改造 A 期的装配约束：生命周期与底图同源。
@@ -57,8 +58,7 @@ class GlowFloatingChromeWiringTest {
         // 探针在软件画布上录内容：若表面也登记，footprint 的"上次录制位置"被刷新却没有重录，
         // 滚动后该表面不再失效，玻璃里的背景停在旧位置（Phase A review 发现）。
         val drawables = source("liquid/LiquidSurfaceDrawables.kt")
-        assertTrue(drawables.contains("if (canvas.isHardwareAccelerated) {\n" +
-            "                renderer.registerSurfaceView("))
+        assertTrue(drawables.normalizedWhitespace().contains("if (canvas.isHardwareAccelerated) { renderer.registerSurfaceView("))
         assertEquals(1, Regex("registerSurfaceView\\(").findAll(drawables).count())
     }
 

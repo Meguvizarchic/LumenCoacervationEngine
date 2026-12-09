@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 
 /**
  * 2026-09-23 悬浮栏可读性改造 B 期：内容节点玻璃的装配约束。
@@ -25,7 +27,7 @@ class GlowChromeBackdropWiringTest {
         assertTrue(draw.contains("!canvas.isHardwareAccelerated"))
         assertTrue(draw.contains("Build.VERSION.SDK_INT < Build.VERSION_CODES.S"))
         // 录制失败也必须结束录制；录完只把节点画一次。
-        assertTrue(draw.contains("super.dispatchDraw(recording)\n        } finally {\n            active.end()"))
+        assertTrue(draw.normalizedWhitespace().contains("super.dispatchDraw(recording) } finally { active.end()"))
         assertTrue(draw.contains("active.drawInto(canvas)"))
         // 节点不能比原来的 clipChildren=false 更严。
         assertTrue(target.contains("RenderNode(\"Lumen-GlowContent\").apply { setClipToBounds(false) }"))
@@ -51,10 +53,10 @@ class GlowChromeBackdropWiringTest {
         // 只接管主窗口里的悬浮栏；弹窗表面仍走稳定底图的光学副本。
         assertTrue(renderer.contains(
             "val chrome = if (role == SurfaceRole.FLOATING && host != null && !foreignWindow) chromeBackdrops[host] else null"))
-        assertTrue(renderer.contains("val drewChrome = chrome != null && host != null &&\n" +
-            "                        drawChromeBackdrop(chrome, canvas, bounds, effectiveRadiusPx,\n" +
-            "                            (alpha * material.backdrop).roundToInt(), host)\n" +
-            "                    if (!drewChrome) {"))
+        assertTrue(renderer.normalizedWhitespace().contains(
+            "val drewChrome = chrome != null && host != null && " +
+                "drawChromeBackdrop(chrome, canvas, bounds, effectiveRadiusPx, " +
+                "(alpha * material.backdrop).roundToInt(), host) if (!drewChrome) {"))
         val chromeDraw = renderer.after("private fun drawChromeBackdrop(").before("\n    }\n")
         // 自带 runCatching：drawWithFallback 不能把它算成主后端失败。
         assertTrue(chromeDraw.contains("return runCatching {"))
@@ -68,14 +70,11 @@ class GlowChromeBackdropWiringTest {
         val chrome = source("$base/glow/GlowFloatingChrome.kt")
         val sync = chrome.after("private fun syncBackdrops(").before("\n    }\n")
         val disabled = sync.after("} else {")
-        assertTrue(disabled.indexOf("setSurfaceBackdrop(surface.host, null)") <
-            disabled.indexOf("target.contentCaptureEnabled = false"))
+        disabled.assertOrdered("setSurfaceBackdrop(surface.host, null)", "target.contentCaptureEnabled = false")
         val enabled = sync.before("} else {")
-        assertTrue(enabled.indexOf("target.contentCaptureEnabled = true") <
-            enabled.indexOf("setSurfaceBackdrop(surface.host, target)"))
+        enabled.assertOrdered("target.contentCaptureEnabled = true", "setSurfaceBackdrop(surface.host, target)")
         val dispose = chrome.after("fun dispose() {").before("\n    }\n")
-        assertTrue(dispose.indexOf("setSurfaceBackdrop(surface.host, null)") <
-            dispose.indexOf("target.contentCaptureEnabled = false"))
+        dispose.assertOrdered("setSurfaceBackdrop(surface.host, null)", "target.contentCaptureEnabled = false")
         assertFalse(chrome.contains("setSurfaceBackdrop(it, target)"))
         // 按钮节点只给声明支持完整相对矩阵的引擎；Liquid 不额外增加三个效果层。
         assertTrue(enabled.contains("supportsDescendantSurfaceBackdrop"))

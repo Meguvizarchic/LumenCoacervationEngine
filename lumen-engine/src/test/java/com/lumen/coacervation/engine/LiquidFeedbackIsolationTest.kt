@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 class LiquidFeedbackIsolationTest {
@@ -26,10 +27,10 @@ class LiquidFeedbackIsolationTest {
     @Test fun sourceWiringFreezesMasksBeforeCaptureAndSanitationReplacesOwnedOutput() {
         val renderer = source("LiquidActivityRenderer")
         val request = renderer.after("private fun requestRealtimeCapture(").before("private fun handleRealtimeCaptureResult")
-        assertTrue(request.indexOf("buildSuppressionMask") < request.indexOf("PixelCopy.request"))
+        request.assertOrdered("buildSuppressionMask", "PixelCopy.request")
         val result = renderer.after("private fun handleRealtimeCaptureResult").before("private fun applyCaptureThroughputSample")
         // 2026-09-23 抑制在截图线程完成；提交端必须先看它的结论再绑定。
-        assertTrue(result.indexOf("request.outcome") in 0 until result.indexOf("bindPreparedBackendsToBackdrop"))
+        result.assertOrdered("request.outcome", "bindPreparedBackendsToBackdrop")
         assertTrue(renderer.after("private fun postProcessRealtimeCapture(").contains("sanitizeRealtimeCapture"))
         // 2026-09-23 遮罩构建随抑制器拆到 LiquidFeedbackSuppressor（凝光视效引擎重构）。
         val mask = source("LiquidFeedbackSuppressor").after("fun buildSuppressionMask(")
@@ -281,9 +282,8 @@ class LiquidFeedbackIsolationTest {
         val draw = viewport.after("override fun draw(canvas: Canvas)")
             .substringBefore("override fun onStartNestedScroll", "MISSING")
         assertNotEquals("MISSING", draw)
-        assertTrue(draw.contains("canvas.isHardwareAccelerated"))
-        val guarded = draw.after("isHardwareAccelerated")
-        assertTrue(guarded.indexOf("topEffect.draw(canvas)") < guarded.indexOf("topEffect.draw(canvas)") + 400)
+        assertTrue(draw.contains("effectsDrawable"))
+        draw.assertOrdered("canvas.isHardwareAccelerated", "topEffect.draw(canvas)")
     }
 
     /**

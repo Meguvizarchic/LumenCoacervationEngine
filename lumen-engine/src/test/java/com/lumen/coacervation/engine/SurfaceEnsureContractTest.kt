@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,9 +21,11 @@ class SurfaceEnsureContractTest {
         assertTrue(reuse.contains("entries.firstOrNull { it.installsBackground && it.host.get() === view } ?: return null"))
         assertTrue(reuse.contains("if (!sameSource || installed && view.background !== entry.drawable) return null"))
         assertTrue(reuse.contains("updateEntry(entry, surface)"))
-        assertTrue(reuse.contains("updateEntryEnhancements(entry, enhancements)"))
+        assertTrue(reuse.contains("if (enhancements != null) updateEntryEnhancements(entry, enhancements)"))
         // 来源分组规则与 bindSource 一致：同一 View 来源每次新建的 ViewContentSource 视为同一组。
-        assertTrue(reuse.contains("group.source.coordinateView === source.coordinateView &&\n                group.source is ViewContentSource && source is ViewContentSource"))
+        assertTrue(reuse.normalizedWhitespace().contains(
+            "group.source.coordinateView === source.coordinateView && " +
+                "group.source is ViewContentSource && source is ViewContentSource"))
     }
 
     @Test fun publicUpdateAndEnsureShareOneInPlacePathAndHandlesAreCached() {

@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.runtime
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import com.lumen.coacervation.engine.host.LumenPreparedBackdropCache
 import com.lumen.coacervation.engine.liquid.LiquidBackdropSizingPolicy
 import com.lumen.coacervation.engine.material.ModernMaterialPolicy
@@ -163,7 +164,7 @@ class PreparedBackdropCacheTest {
         val close = renderer.after("    override fun close() {")
         assertTrue(close.before("val root = boundRoot").contains("prewarmSlot.getAndSet(PREWARM_TAKEN)"))
         // 只在构造成功后由会话触发，不得写进 init。
-        assertFalse(renderer.contains("init {\n        prewarm"))
+        assertFalse(renderer.normalizedWhitespace().contains("init { prewarm"))
         assertTrue(SourceContract.read("runtime/ActivitySkinSession.kt").contains("?.also(LiquidActivityRenderer::prewarmBackdrop)"))
     }
 }

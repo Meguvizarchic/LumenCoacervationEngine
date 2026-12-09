@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 /**
@@ -88,7 +89,7 @@ class FrostedChromeGlassTest {
         val live = renderer.after("internal fun drawLiveSample(").before("\n    }\n")
         assertTrue(live.contains("canvas.isHardwareAccelerated && drawChromeGlass("))
         // 接管成功才摘掉软件采样；节点暂不可用时照常登记，栏不会一帧空白。
-        assertTrue(live.indexOf("live.unregister(view)") < live.indexOf("live.register(view)"))
+        live.assertOrdered("live.unregister(view)", "live.register(view)")
         assertTrue(renderer.contains("underlay = null"))
         val set = renderer.after("override fun setSurfaceBackdrop(").before("\n    }\n")
         assertTrue(set.contains("runCatching { FrostedChromeGlassApi31.create(density) }"))

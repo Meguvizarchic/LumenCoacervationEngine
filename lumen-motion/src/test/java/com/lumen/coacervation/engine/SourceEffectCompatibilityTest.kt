@@ -84,6 +84,7 @@ class SourceEffectCompatibilityTest {
         assertTrue(presenter.contains("public var anchorCornerMode: MorphCornerMode = MorphCornerMode.DECLARED"))
         val present = MotionSource.function("present")
         assertTrue(present.contains("val cornerMode = anchorCornerMode"))
-        assertTrue(present.contains("liveAnchor?.declaredCornerRadius() ?: anchorCornerRadiusPx, cornerMode)"))
+        val containerModal = MotionSource.functions(presenter, "presentContainerModal").single()
+        assertTrue(containerModal.contains("liveAnchor?.declaredCornerRadius() ?: anchorCornerRadiusPx, cornerMode)"))
     }
 }

@@ -40,8 +40,8 @@ class LayoutLimitContractTest {
     }
 
     @Test fun bubbleIsPlacedInTheActivityWindowNotTheWholeScreen() {
-        val present = MotionSource.function("present")
-        val placement = present.after("val bubblePlacement = if (").before("val originalPaddingTop")
+        val presenter = MotionSource.file("LumenModalPresenter")
+        val placement = MotionSource.functions(presenter, "computeInitialBubblePlacement").single()
         assertTrue(placement.contains("val decor = activity.window.decorView"))
         assertTrue(placement.contains("decor::getLocationOnScreen"))
         assertFalse(placement.contains("displayMetrics.widthPixels.toFloat()"))

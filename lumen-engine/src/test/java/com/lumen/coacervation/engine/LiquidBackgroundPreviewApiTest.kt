@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,7 +12,7 @@ class LiquidBackgroundPreviewApiTest {
     @Test fun publicPreviewDecodingUsesEngineBudgetAndExplicitPalette() {
         val store = SourceContract.read("background/LiquidBackgroundStore.kt")
         val preview = store.after("fun decodePreview(").before("internal fun decodeBackdrop(")
-        assertTrue(store.contains("@WorkerThread\n    fun decodePreview("))
+        assertTrue(store.normalizedWhitespace().contains("@WorkerThread fun decodePreview("))
         assertTrue(preview.contains("Looper.myLooper() !== Looper.getMainLooper()"))
         assertTrue(preview.contains("viewWidth <= 0 || viewHeight <= 0"))
         assertTrue(preview.contains("resolvePreview(viewWidth, viewHeight)"))

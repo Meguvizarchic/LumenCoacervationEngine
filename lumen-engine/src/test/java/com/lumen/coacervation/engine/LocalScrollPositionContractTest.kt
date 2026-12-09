@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,7 +38,7 @@ class LocalScrollPositionContractTest {
         assertTrue(recording.substring(restore, finish).contains("} finally {"))
         assertTrue(recording.contains("recordingScrolls.finishRecord(!closed && !paused, applyDeferredScroll)"))
         val callback = session.after("private val applyDeferredScroll:").before("private var listener:")
-        assertTrue(callback.contains("runCatching { notifyScrollPositionChanged(host) }"))
+        assertTrue(callback.contains("isolate { notifyScrollPositionChanged(host) }"))
         assertFalse(callback.contains("drawContent("))
         val close = session.after("override fun close()").before("private inner class Group(")
         assertTrue(close.contains("recordingScrolls.clear()"))
@@ -127,14 +128,11 @@ class LocalScrollPositionContractTest {
             mark.contains("val moved = !resolved || sourcePosition.needsRefresh(sourcePositionValues)"))
         assertTrue("内容没变且源与目标都没被移动时必须整体拦下，不回到每帧置脏",
             mark.contains("if (changed) {") && mark.contains("if (!moved && !targetsMoved) return"))
-        assertTrue("内容真的变了时必须先走整组失效并直接返回",
-            mark.indexOf("if (changed) {") < mark.indexOf("if (!moved && !targetsMoved) return"))
-        assertTrue("纯位移只重采采样器，不得重录内容",
-            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("sampler.invalidate()"))
-        assertFalse("纯位移不得置脏重录内容",
-            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("dirty = true"))
-        assertFalse("纯位移不得推进 contentVersion",
-            mark.substring(mark.indexOf("if (!moved && !targetsMoved) return")).contains("timeline.contentChanged()"))
+        mark.assertOrdered("if (changed) {", "if (!moved && !targetsMoved) return", "内容真的变了时必须先走整组失效并直接返回")
+        val afterGuard = mark.after("if (!moved && !targetsMoved) return")
+        assertTrue("纯位移只重采采样器，不得重录内容", afterGuard.contains("sampler.invalidate()"))
+        assertFalse("纯位移不得置脏重录内容", afterGuard.contains("dirty = true"))
+        assertFalse("纯位移不得推进 contentVersion", afterGuard.contains("timeline.contentChanged()"))
         // 快照必须独立于按帧缓存：不得读写 geometryEpoch，否则会把上一帧的缓存带进比较。
         // 只看"读写"而不看字面出现：切片里还带着下一个函数的 KDoc，它按名字引用了按帧缓存。
         assertFalse("源位置快照不得读写按帧缓存",
@@ -192,7 +190,7 @@ class LocalScrollPositionContractTest {
         assertTrue(release.contains("captureGeometry.clear()"))
         val recorder = SourceContract.read("host/SurfaceCaptureApi31.kt")
             .after("fun record(").before("fun draw(")
-        assertTrue(recorder.indexOf("source.drawContent(canvas)") < recorder.indexOf("recordedWidth = width"))
-        assertTrue(recorder.indexOf("recordedWidth = width") < recorder.indexOf("return true"))
+        recorder.assertOrdered("source.drawContent(canvas)", "recordedWidth = width")
+        recorder.assertOrdered("recordedWidth = width", "return true")
     }
 }

@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 class LiquidCaptureRequestStateTest {
@@ -50,10 +51,10 @@ class LiquidCaptureRequestStateTest {
         val relative = "src/main/java/com/lumen/coacervation/engine/liquid/LiquidActivityRenderer.kt"
         val source = SourceContract.read(relative)
         val callback = source.after("private fun handleRealtimeCaptureResult(").before("private fun applyCaptureThroughputSample")
-        assertTrue(callback.indexOf("realtimeCaptureInFlight !== request") < callback.indexOf("realtimeCaptureInFlight = null"))
+        callback.assertOrdered("realtimeCaptureInFlight !== request", "realtimeCaptureInFlight = null")
         // 2026-09-23 截图后处理移到截图线程：主线程提交先验票，再采信后台结论。
-        assertTrue(callback.indexOf("Completion.CURRENT") < callback.indexOf("request.outcome"))
-        assertTrue(callback.indexOf("Completion.CURRENT") < callback.indexOf("val workStartedNanos"))
+        callback.assertOrdered("Completion.CURRENT", "request.outcome")
+        callback.assertOrdered("Completion.CURRENT", "val workStartedNanos")
         assertTrue(callback.contains("root.width != request.width || root.height != request.height"))
         assertTrue(source.contains("handleRealtimeCaptureResult(request, result)"))
         // 2026-09-23 抑制器拆出（凝光视效引擎重构）：请求借出的遮罩原样交给抑制器应用。

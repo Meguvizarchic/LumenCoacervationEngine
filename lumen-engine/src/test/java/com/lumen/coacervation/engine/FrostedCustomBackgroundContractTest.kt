@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,8 +20,7 @@ class FrostedCustomBackgroundContractTest {
         assertFalse(worker.contains("SkinRepository"))
         val factory = renderer.after("private object ModernBackdropFactory").before("private class ModernSurfaceDrawable")
         assertTrue(factory.contains("ModernMaterialPolicy.sampleSize(width, height)"))
-        assertTrue(factory.indexOf("customBackground?.invoke(w, h)") >= 0)
-        assertTrue(factory.indexOf("customBackground?.invoke(w, h)") < factory.indexOf("AmbientBackdropScene.paint"))
+        factory.assertOrdered("customBackground?.invoke(w, h)", "AmbientBackdropScene.paint")
         assertFalse(renderer.contains("PixelCopy"))
     }
 
@@ -28,7 +29,7 @@ class FrostedCustomBackgroundContractTest {
         val root = renderer.after("fun bindRoot(view: View)").before("override fun surface")
         assertTrue(root.contains("val current = rootBackdrop"))
         val release = renderer.after("fun releaseMemory()").before("fun stop()")
-        assertTrue(release.contains("if (!lifecycle.canWork) {\n            rootBackdrop = null"))
+        assertTrue(release.normalizedWhitespace().contains("if (!lifecycle.canWork) { rootBackdrop = null"))
         assertTrue(release.contains("frame = null; sampleShader = null; samplePaint.shader = null"))
     }
 

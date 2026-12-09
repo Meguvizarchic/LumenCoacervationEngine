@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.containsIgnoringWhitespace
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -10,9 +12,8 @@ class LumenSurfaceContractTest {
     @Test fun frostedLensKeepsPressAndRippleDisplacementWithinTheCombinedBudget() {
         val shader = SourceContract.read("host/DirectSurfaceProgramApi33.kt")
             .after("half4 main(float2 coord){").before("color=saturation(color);")
-        assertTrue(shader.contains("(pressSlope+waves)*sigma"))
-        assertTrue(shader.contains("displacement+=softPoint(p)-p"))
-        assertTrue(shader.indexOf("displacement+=softPoint(p)-p") < shader.indexOf("float travel=length(displacement)"))
+        assertTrue(shader.containsIgnoringWhitespace("(pressSlope + waves) * sigma"))
+        shader.assertOrdered("displacement+=softPoint(p)-p", "float travel=length(displacement)")
         assertTrue(shader.contains("materialBackground(p+displacement)"))
         assertFalse(shader.contains("background(softLens.x>0.5?softPoint(p)"))
     }
@@ -56,10 +57,8 @@ class LumenSurfaceContractTest {
         assertTrue("命中判定不变",feedback.contains("if (parent === view)"))
         assertTrue("仍然尊重 excludesSurfaces",feedback.contains("if (!source.excludesSurfaces)"))
         val failure=s.after("private fun failure(host: View, entry: Entry)").before("private inner class Entry(")
-        assertTrue("窗口归属仍排在自反馈之前",
-            failure.indexOf("LumenSurfaceFailure.DIFFERENT_WINDOW")<failure.indexOf("group.selfFeedback()"))
-        assertTrue("自反馈仍排在几何判定之前",
-            failure.indexOf("group.selfFeedback()")<failure.indexOf("LumenSurfaceFailure.INVALID_GEOMETRY"))
+        failure.assertOrdered("LumenSurfaceFailure.DIFFERENT_WINDOW", "group.selfFeedback()", "窗口归属仍排在自反馈之前")
+        failure.assertOrdered("group.selfFeedback()", "LumenSurfaceFailure.INVALID_GEOMETRY", "自反馈仍排在几何判定之前")
         assertTrue("failure 仍按 excludesSurfaces 走缓存判定",
             failure.contains("if (!source.excludesSurfaces && group.selfFeedback()) return LumenSurfaceFailure.SELF_FEEDBACK"))
     }
@@ -107,8 +106,7 @@ class LumenSurfaceContractTest {
     @Test fun softwareCaptureFiltersEachSurfaceBeforePreparingOrRecordingIt() {
         val s=SourceContract.read("material/LiveBackdropSampler.kt")
         val collect=s.after("private fun collectJobs(").before("private fun schedulePendingSample(")
-        val throttle=collect.indexOf("entry.cadence.remainingMs(")
-        assertTrue(throttle >= 0 && collect.indexOf("prepare(view, entry,") > throttle)
+        collect.assertOrdered("entry.cadence.remainingMs(", "prepare(view, entry,")
         assertTrue(collect.contains("if (result != null) for (index in plans.indices) plans[index].cadence.sampled(now)"))
         val trailing=s.after("private val trailingSample = Runnable").before("private var inFlight")
         assertFalse(trailing.contains("dirty = true"))

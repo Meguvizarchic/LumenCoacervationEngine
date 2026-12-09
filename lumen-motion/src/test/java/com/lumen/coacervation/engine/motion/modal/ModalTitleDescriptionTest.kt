@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine.motion.modal
 
 import com.lumen.coacervation.engine.contract.MotionSource
+import com.lumen.coacervation.engine.contract.assertOrdered
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -40,8 +41,8 @@ class ModalTitleDescriptionTest {
     @Test fun closeRestoresDescriptionsBeforeHandingBackTheNativeText() {
         val source = MotionSource.file("ModalTitleMotion")
         val closed = MotionSource.functions(source, "closed").single()
-        assertTrue(closed.indexOf("descriptions.apply(0f)") < closed.indexOf("descriptions.dispose()"))
-        assertTrue(closed.indexOf("descriptions.dispose()") < closed.indexOf("restoreSourceText()"))
+        closed.assertOrdered("descriptions.apply(0f)", "descriptions.dispose()")
+        closed.assertOrdered("descriptions.dispose()", "restoreSourceText()")
         val expanded = MotionSource.functions(source, "expanded").single()
         assertFalse(expanded.contains("descriptions.dispose()"))
         assertFalse(expanded.contains("restoreSourceText()"))
@@ -53,15 +54,13 @@ class ModalTitleDescriptionTest {
         assertTrue(finish.contains("registerFrameCommitCallback"))
         assertTrue(finish.contains("unregisterFrameCommitCallback"))
         assertTrue(finish.contains("handler.postDelayed(release, 80L)"))
-        assertTrue(finish.indexOf("descriptions.restoreNative()") < finish.indexOf("source.invalidate()"))
+        finish.assertOrdered("descriptions.restoreNative()", "source.invalidate()")
         val controller = MotionSource.functions(MotionSource.file("IconAnchoredMotionController"), "finish").single()
         assertTrue(controller.contains("title.finishAfterSourceDraw(complete)"))
         assertTrue(controller.contains("if (session.owns(token))"))
-        assertTrue(controller.indexOf("startReturnRecoil()") < controller.indexOf("title.finishAfterSourceDraw(complete)"))
+        controller.assertOrdered("startReturnRecoil()", "title.finishAfterSourceDraw(complete)")
         val start = MotionSource.functions(MotionSource.file("IconAnchoredMotionController"), "startReturnRecoil").single()
-        val emit = start.indexOf("onReturnRecoil?.invoke")
-        val follow = start.indexOf("title?.let(driver::follow)")
-        assertTrue("源帧等待只保护标题交接，不能延迟回弹", emit >= 0 && emit < follow)
+        start.assertOrdered("onReturnRecoil?.invoke", "title?.let(driver::follow)", "源帧等待只保护标题交接，不能延迟回弹")
         val descriptions = MotionSource.file("ModalTitleDescriptions")
         assertTrue(descriptions.contains("windowX - rootLocation[0], windowY - rootLocation[1]"))
     }
@@ -71,7 +70,7 @@ class ModalTitleDescriptionTest {
         assertFalse(MotionSource.functions(controller, "prepareFirstFrame").single().contains("titleMotion?.prepare"))
         val entry = MotionSource.functions(controller, "startEntry").single()
         assertTrue(entry.contains("layer.postOnAnimation"))
-        assertTrue(entry.indexOf("state != MotionState.ENTERING") < entry.indexOf("titleMotion?.prepare(0f)"))
+        entry.assertOrdered("state != MotionState.ENTERING", "titleMotion?.prepare(0f)")
         val title = MotionSource.file("ModalTitleMotion")
         val draw = MotionSource.functions(title, "onDraw").single()
         assertTrue(draw.contains("if (sourceBorrowPending)"))

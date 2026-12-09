@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.interaction
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import java.io.File
 import org.junit.Assert.assertFalse
@@ -33,9 +34,7 @@ class ElasticCaptureGateTest {
         // removeVisual 会把 highlightHost 清空；命中控件必须在它之后赋值。
         // 提前赋值时每次新按压 highlightHost 都是 null，捕获门槛退回到形变组
         // （GitHub 图标是外层 FrameLayout，永不 pressed），长按拖动被静默清掉。
-        assertTrue(begin.contains("highlightHost = view"))
-        assertTrue(begin.indexOf("highlightHost = view") >
-            begin.indexOf("removeVisual(restore = true, releaseLease = true)"))
+        begin.assertOrdered("removeVisual(restore = true, releaseLease = true)", "highlightHost = view")
     }
 
     @Test fun crossChildRecaptureOnlyHandsOffTheChildVisualWithinTheExistingGroupLease() {
@@ -43,7 +42,7 @@ class ElasticCaptureGateTest {
         val begin = MotionSource.functions(controller, "begin").single()
         val continuing = begin.after("if (continuing) {").before("} else {")
         assertTrue(continuing.contains("if (highlightHost !== view)"))
-        assertTrue(continuing.indexOf("highlight?.forView(view)") < continuing.indexOf("releaseHighlight()"))
+        continuing.assertOrdered("highlight?.forView(view)", "releaseHighlight()")
         assertTrue(continuing.contains("view.addOnAttachStateChangeListener(targetAttachListener)"))
         for (forbidden in listOf("removeVisual(", "leases.acquire(", "pressAxis.reset(",
             "handoffScaleX.reset(", "handoffScaleY.reset(", "recoilHandoff =", "overflowPortal =")) {
@@ -59,15 +58,13 @@ class ElasticCaptureGateTest {
         val controller = MotionSource.file("ElasticInteractionController")
         val begin = MotionSource.functions(controller, "begin").single()
         val capture = "recoilHandoff = previousOwner?.returnRecoil == true"
-        assertTrue(begin.contains(capture))
-        assertTrue(begin.indexOf(capture) < begin.indexOf("previousOwner?.relinquish?.invoke()"))
-        assertTrue(begin.indexOf("ElasticViewTransforms.yieldDepth(group)") < begin.indexOf("val observed = ElasticViewTransforms.capture(group)"))
-        assertTrue(begin.contains("val observed = ElasticViewTransforms.capture(group)"))
+        begin.assertOrdered(capture, "previousOwner?.relinquish?.invoke()")
+        begin.assertOrdered("ElasticViewTransforms.yieldDepth(group)", "val observed = ElasticViewTransforms.capture(group)")
         val handoff = begin.after("if (recoilHandoff) {").before("} else {")
         assertTrue(handoff.contains("pressAxis.reset()"))
         assertTrue(handoff.contains("recoilPose = observed"))
         val residuals = begin.after("if (recoilPose != null) {").before("if (!continuing) {")
-        assertTrue(begin.indexOf("if (recoilPose != null)") > begin.indexOf("limit = ElasticDeformationTuning.travelLimit("))
+        begin.assertOrdered("limit = ElasticDeformationTuning.travelLimit(", "if (recoilPose != null)")
         assertTrue(residuals.contains("ElasticMotionPolicy.scale(pressAxis.value, xAxis.value, yAxis.value, limit, scale)"))
         for (axis in listOf("X", "Y")) {
             val lower = axis.lowercase()
@@ -89,8 +86,7 @@ class ElasticCaptureGateTest {
         val returning = "if (candidate === view && leases.owner(candidate)?.returnRecoil == true) return candidate"
         val regrab = "if (recoilHandoff && candidate === target && leases.owner(candidate) === transformOwner) return candidate"
         for (priority in listOf(returning, regrab)) {
-            assertTrue(resolve.contains(priority))
-            assertTrue(resolve.indexOf(priority) < resolve.indexOf("ElasticMotionGroupPolicy.promotionDepth("))
+            resolve.assertOrdered(priority, "ElasticMotionGroupPolicy.promotionDepth(")
         }
         val hit = MotionSource.functions(controller, "hitTarget").single()
         assertTrue("后代的按压不能掐掉祖先还在弹的回弹：回弹目标只认自己那一层",

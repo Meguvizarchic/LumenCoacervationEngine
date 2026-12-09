@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.motion
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.interaction.ElasticDepthPose
 import com.lumen.coacervation.engine.interaction.ElasticSpringAxis
@@ -513,8 +514,7 @@ class ReturnRecoilPolicyTest {
         val acquire = MotionSource.functions(leases, "acquire").single()
         assertTrue(acquire.contains("raw.translationX - it.layeredX, raw.translationY - it.layeredY"))
         val takeover = acquire.after("if (owner.returnRecoil) observed else {").before("return entries.acquire")
-        assertTrue(takeover.indexOf("yieldDepth(view)") < takeover.indexOf("capture(view)"))
-        assertTrue(takeover.contains("yieldDepth(view)") && takeover.contains("capture(view)"))
+        takeover.assertOrdered("yieldDepth(view)", "capture(view)")
         val setFactor = MotionSource.functions(layer, "setFactor").single()
         assertTrue(setFactor.contains("ownsDepth(view, this)") && setFactor.contains("prepare(view) !== this"))
         val withdraw = MotionSource.functions(layer, "withdraw").single()
@@ -543,10 +543,10 @@ class ReturnRecoilPolicyTest {
         assertTrue(stop.contains("ElasticViewTransforms.restore(view, lease.writtenX + lease.layeredX"))
         assertTrue(stop.contains("lease.original.translationX + lease.layeredX, lease.original.translationY + lease.layeredY"))
         assertFalse(stop.contains("yieldDepth") || stop.contains("releaseDepth"))
-        assertTrue(stop.indexOf("leases.release(view, lease)") < stop.indexOf("onPositionChanged(view)"))
+        stop.assertOrdered("leases.release(view, lease)", "onPositionChanged(view)")
         val start = MotionSource.functions(driver, "start").single { it.startsWith("fun start()") }
         assertTrue(start.contains("!alive(view) || !translationHolds(view)"))
-        assertTrue(start.indexOf("!alive(view)") < start.indexOf("rebase(view)"))
+        start.assertOrdered("!alive(view)", "rebase(view)")
     }
 
     @Test fun recoilTuningIsGovernedByOneConfigAtEveryEntry() {
@@ -691,7 +691,7 @@ class ReturnRecoilPolicyTest {
         val controller = MotionSource.file("ContainerMorphController")
         assertTrue(controller.contains("driver.pressTextsIn(entry)"))
         val finish = controller.after("private fun finishAfterMotion()").before("private fun resetRecoilMomentum(")
-        assertTrue(finish.indexOf("startSourceRecoil()?.release()") < finish.indexOf("host.postOnAnimation"))
+        finish.assertOrdered("startSourceRecoil()?.release()", "host.postOnAnimation")
         val apply = controller.after("private fun applyMotionExpansion(").before("private fun completeExpandedMotion(")
         assertTrue(apply.contains("startSourceRecoil()?.press("))
         assertEquals(.1f, ReturnRecoilPolicy.PRE_CONTACT_EXPANSION, 0f)

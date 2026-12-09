@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.runtime.LiquidFailureNotificationPolicy
 import com.lumen.coacervation.engine.runtime.SkinPreferenceState
@@ -149,8 +150,7 @@ class ActivitySkinSessionFailurePolicyTest {
 
         val schedule = source.after("private fun scheduleFailureNotification()").before("override fun close()")
         val gate = "if (!failureFallbackPersisted || failureNotified || failureNotificationPosted) return"
-        assertTrue(schedule.contains(gate))
-        assertTrue(schedule.indexOf(gate) < schedule.indexOf("root.post"))
+        schedule.assertOrdered(gate, "root.post")
         assertTrue(schedule.contains("if (isClosed || failureNotified) return@post"))
     }
 

@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,8 +16,9 @@ class ChromeEdgeContractTest {
     private val chrome = SourceContract.read("glow/GlowFloatingChrome.kt")
 
     @Test fun surfacesMayHaveNoScrollEdge() {
-        assertTrue(chrome.contains("        val edge: GlowScrollEdge?,"))
-        assertTrue(chrome.contains("fun attach(\n        host: View,\n        edge: GlowScrollEdge?,"))
+        val normalized = chrome.normalizedWhitespace()
+        assertTrue(normalized.contains("val edge: GlowScrollEdge?,"))
+        assertTrue(normalized.contains("fun attach(host: View, edge: GlowScrollEdge?,"))
     }
 
     @Test fun barsSharingAnEdgeDissolveAsOneUnion() {

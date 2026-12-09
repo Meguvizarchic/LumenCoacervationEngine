@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.motion.modal
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.motion.InterruptibleMotionContinuation
 import com.lumen.coacervation.engine.motion.MotionRect
@@ -16,10 +17,9 @@ class ModalTitleHandoffTest {
     @Test fun destinationIsCapturedBeforeTheContentsTemporaryEntryTranslation() {
         val controller = MotionSource.file("IconAnchoredMotionController")
         val first = MotionSource.functions(controller, "prepareFirstFrame").single()
-        assertTrue(first.indexOf("captureTargetPosition()") >= 0)
-        assertTrue(first.indexOf("captureTargetPosition()") < first.indexOf("apply(0f)"))
+        first.assertOrdered("captureTargetPosition()", "apply(0f)")
         val exit = MotionSource.functions(controller, "prepareExitFrame").single()
-        assertTrue(exit.indexOf("captureTargetPosition()") < exit.indexOf("titleMotion?.prepare(expansion)"))
+        exit.assertOrdered("captureTargetPosition()", "titleMotion?.prepare(expansion)")
         val title = MotionSource.file("ModalTitleMotion")
         val prepare = MotionSource.functions(title, "prepare").single()
         assertTrue(prepare.contains("if (!targetPositionCaptured) captureTargetPosition()"))
@@ -285,16 +285,14 @@ class ModalTitleHandoffTest {
      * 真机 `dumpsys window windows` 里 `anim=` 依旧非零。
      */
     @Test fun theDialogWindowAnimationIsDisabledAfterSetContentView() {
-        // 不能钉 `private fun`：弹窗外移后这个底座已放宽成 internal，
-        // 而 substringAfter 失配会返回整份文件，断言照样通过、护栏静默失效。
-        val present = MotionSource.function("present")
-        val setContent = present.indexOf("dialog.setContentView(windowFrame)")
-        val disable = present.indexOf("dialog.window?.setWindowAnimations(0)")
-        assertTrue("setContentView not found", setContent > 0)
-        assertTrue("window animation must be disabled", disable > 0)
-        assertTrue("must be disabled after setContentView", disable > setContent)
+        val window = MotionSource.functions(source("LumenModalPresenter"), "configureModalWindow").single()
+        window.assertOrdered(
+            "dialog.setContentView(windowFrame)",
+            "dialog.window?.setWindowAnimations(0)",
+            "window animation must be disabled after setContentView"
+        )
         // 别再写回 apply{} 块里（那个块在 setContentView 之前）。
-        val windowBlock = present.after("dialog.window?.apply {").before("}")
+        val windowBlock = window.after("dialog.window?.apply {").before("dialog.setContentView(windowFrame)")
         assertFalse(windowBlock.contains("setWindowAnimations"))
     }
 
@@ -306,8 +304,8 @@ class ModalTitleHandoffTest {
         assertTrue(draw.contains("layout.getLineTop(0)"))
         assertTrue(draw.contains("layout.getLineBottom(0)"))
         // 裁剪必须发生在进入 layout 坐标系之后、绘制之前。
-        assertTrue(draw.indexOf("-layout.getLineBaseline(0)") < draw.indexOf("clipRect("))
-        assertTrue(draw.indexOf("clipRect(") < draw.indexOf("layout.draw(this)"))
+        draw.assertOrdered("-layout.getLineBaseline(0)", "clipRect(")
+        draw.assertOrdered("clipRect(", "layout.draw(this)")
         // 目标标题仍必须独占一行，来源才允许多行。
         assertTrue(code.contains("targetLayout.lineCount != 1 || layout.lineCount < 1"))
         assertTrue(code.contains("titleLineMatches(source.text.toString(), title)"))
@@ -360,8 +358,8 @@ class ModalTitleHandoffTest {
         assertTrue(draw.contains("paint.color = borrowedColor"))
         assertTrue(draw.contains("finally {"))
         // 顶色必须发生在绘制之前，还原必须发生在绘制之后。
-        assertTrue(draw.indexOf("blendARGB(") < draw.indexOf("layout.draw(this)"))
-        assertTrue(draw.indexOf("layout.draw(this)") < draw.lastIndexOf("paint.color = borrowedColor"))
+        draw.assertOrdered("blendARGB(", "layout.draw(this)")
+        assertTrue(draw.after("layout.draw(this)").contains("paint.color = borrowedColor"))
         // 仍然只有一次原生绘制，不重排、不建第二支画笔。
         assertEquals(1, Regex("layout\\.draw\\(this\\)").findAll(draw).count())
         for (forbidden in listOf("StaticLayout", "drawText", "Bitmap", "requestLayout")) {

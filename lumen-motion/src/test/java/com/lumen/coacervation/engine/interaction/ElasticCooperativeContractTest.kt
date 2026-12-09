@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.interaction
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.afterLast
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,9 +25,10 @@ class ElasticCooperativeContractTest {
         // 从协作控件的父容器起禁止拦截：控件与卡片之间的中间容器也不能把事件截走。
         assertTrue(move.contains("interceptParent = cooperativeOwner?.parent ?: target?.parent"))
         // 立禁令时另记一份"亲手立过的那一层"：中途 clear() 只收回 interceptParent，终止路径靠它兜底放行。
-        assertTrue(move.contains("cooperativeInterceptParent = interceptParent"))
-        assertTrue(move.indexOf("cooperativeInterceptParent = interceptParent") <
-            move.indexOf("interceptParent?.requestDisallowInterceptTouchEvent(true)"))
+        move.assertOrdered(
+            "cooperativeInterceptParent = interceptParent",
+            "interceptParent?.requestDisallowInterceptTouchEvent(true)"
+        )
         assertTrue(move.contains("dragTo(event.rawX - downX, event.rawY - downY, event.eventTime)"))
         assertTrue(move.contains("return original(event)"))
         assertFalse(move.contains("ACTION_CANCEL"))
@@ -45,7 +47,7 @@ class ElasticCooperativeContractTest {
         assertTrue(teardown.contains("cooperativeOwner = null"))
         assertTrue(teardown.contains("releaseIntercept(allowCooperativeRelease = streamEnded || !cooperativeHeld)"))
         // 协作标志必须先清空再决定放行与否，顺序反了 releaseIntercept 会拿到旧状态。
-        assertTrue(teardown.indexOf("cooperative = false") < teardown.indexOf("releaseIntercept("))
+        teardown.assertOrdered("cooperative = false", "releaseIntercept(")
     }
 
     /**
@@ -61,10 +63,8 @@ class ElasticCooperativeContractTest {
         // 终止一定放得掉：interceptParent 被中途收尾清空后，用"亲手立过禁令的那一层"兜底。
         assertTrue(release.contains("val parent = interceptParent ?: cooperativeInterceptParent"))
         // 兜底记录只能在真正放行之后清空；写在早退之前，中途收尾就把它一起清掉了。
-        assertTrue(release.indexOf("if (!allowCooperativeRelease) return") <
-            release.indexOf("cooperativeInterceptParent = null"))
-        assertTrue(release.indexOf("cooperativeInterceptParent = null") <
-            release.indexOf("parent?.requestDisallowInterceptTouchEvent(false)"))
+        release.assertOrdered("if (!allowCooperativeRelease) return", "cooperativeInterceptParent = null")
+        release.assertOrdered("cooperativeInterceptParent = null", "parent?.requestDisallowInterceptTouchEvent(false)")
         // 手势进行中的收尾（几何失效、gate YIELD、多指、失焦、portal 失败、动画被关）一律不放行。
         val clear = MotionSource.functions(controller, "clear").single()
         assertTrue(clear.contains("clearGesture(streamEnded = false)"))
@@ -129,10 +129,8 @@ class ElasticCooperativeContractTest {
         // 3. 放行入口：记录已空时用兜底那层，且兜底只在真正放行时才清空。
         val release = MotionSource.code(MotionSource.functions(controller, "releaseIntercept").single())
         assertTrue(release.contains("val parent = interceptParent ?: cooperativeInterceptParent"))
-        assertTrue(release.indexOf("if (!allowCooperativeRelease) return") <
-            release.indexOf("cooperativeInterceptParent = null"))
-        assertTrue(release.indexOf("cooperativeInterceptParent = null") <
-            release.indexOf("parent?.requestDisallowInterceptTouchEvent(false)"))
+        release.assertOrdered("if (!allowCooperativeRelease) return", "cooperativeInterceptParent = null")
+        release.assertOrdered("cooperativeInterceptParent = null", "parent?.requestDisallowInterceptTouchEvent(false)")
 
         // 4. 非协作路径逐字等价：不写兜底字段，仍只认 interceptParent。
         val nonCooperative = dispatch.after("if (!suppressRemainder) {")
@@ -150,7 +148,7 @@ class ElasticCooperativeContractTest {
         assertTrue(hit.contains("val gestureOwner = view.tag == COOPERATIVE_TAG"))
         assertTrue(hit.contains("!gestureOwner && (view is AbsSeekBar"))
         // 协作容器要先下钻：内部被排除或自管的子控件仍然阻断它；没有子控件命中时容器自身才命中。
-        assertTrue(hit.indexOf("if (view is ViewGroup) {") < hit.indexOf("if (gestureOwner) return Hit(view, x, y)"))
+        hit.assertOrdered("if (view is ViewGroup) {", "if (gestureOwner) return Hit(view, x, y)")
 
         val group = MotionSource.functions(controller, "resolveCooperativeGroup").single()
         assertTrue(group.contains("var node = owner.parent as? View"))

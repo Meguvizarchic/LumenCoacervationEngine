@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.*
 import org.junit.Test
@@ -36,7 +37,7 @@ class ViewportContentSourceContractTest {
         assertTrue(source.after("public fun sync(): Boolean").before("bounds.clear()").contains("if (closed) return false"))
         val close = source.after("override fun close()").before("private fun isWithin")
         assertTrue(close.contains("if (closed) return"))
-        assertTrue(close.indexOf("closed = true") < close.indexOf(".overlay.remove(it)"))
+        close.assertOrdered("closed = true", ".overlay.remove(it)")
         val draw = source.after("private fun draw(canvas: Canvas, foregroundOnly: Boolean)").before("override fun close()")
         assertTrue(draw.after("} finally {").contains("canvas.restoreToCount(saved)"))
         assertTrue(draw.after("} finally {").contains("drawing = false"))

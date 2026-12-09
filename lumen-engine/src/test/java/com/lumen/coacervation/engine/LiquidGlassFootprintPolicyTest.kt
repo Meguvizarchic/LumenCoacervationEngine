@@ -1,6 +1,7 @@
 package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import com.lumen.coacervation.engine.liquid.LiquidEffectProfile
 import com.lumen.coacervation.engine.liquid.LiquidGlassFootprintPolicy
 import com.lumen.coacervation.engine.liquid.LiquidTokenResolver
@@ -54,9 +55,9 @@ class LiquidGlassFootprintPolicyTest {
         val backend = SourceContract.read("liquid/LiquidBlurBackendApi31.kt")
         assertTrue(backend.contains("backdropScaleX = source.fullWidth.toFloat() / source.bitmap.width.toFloat()"))
         assertTrue(backend.contains("backdropScaleY = source.fullHeight.toFloat() / source.bitmap.height.toFloat()"))
-        assertTrue(backend.contains("blurRadiusPx / maxOf(backdropScaleX, backdropScaleY)\n            ).coerceAtLeast(0.1f)"))
-        assertTrue(backend.contains("RenderEffect.createBlurEffect(\n                nextBlurRadius,\n                nextBlurRadius,\n" +
-            "                Shader.TileMode.CLAMP"))
+        val normalized = backend.normalizedWhitespace()
+        assertTrue(normalized.contains("blurRadiusPx / maxOf(backdropScaleX, backdropScaleY)).coerceAtLeast(0.1f)"))
+        assertTrue(normalized.contains("RenderEffect.createBlurEffect(nextBlurRadius, nextBlurRadius, Shader.TileMode.CLAMP"))
         // 实时档 22dp、density 2.75、1080×2400 → 671×1491：r = 37.6，σ = 22.2，ceil(3σ) = 67（设备实测 ≤ 65）。
         assertEquals(67, LiquidGlassFootprintPolicy.blurReachTexels(22f * 2.75f, 1080, 2400, 671, 1491))
         assertEquals(107, LiquidGlassFootprintPolicy.blurReachTexels(22f * 2.75f, 1080, 2400, 1080, 2400))

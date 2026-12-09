@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import com.lumen.coacervation.engine.glow.FilteredLayerRefresh
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,7 +56,7 @@ class FilteredLayerRefreshContractTest {
         assertTrue(refresh.contains("!isWithin(entry.host.get(), content)) entry.invalidateFrame()"))
         assertTrue(refresh.contains("for (i in 0 until entries.size)"))
         // The geometry branch is unchanged on every API level.
-        assertTrue(record.contains("current.recordedHeight, current.scaleX, current.scaleY)) {\n"))
+        assertTrue(record.normalizedWhitespace().contains("current.recordedHeight, current.scaleX, current.scaleY)) {"))
     }
 
     @Test fun floatingChromeRedrawsBarsWhenContentChangesOnAndroid12() {

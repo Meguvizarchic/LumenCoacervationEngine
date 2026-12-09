@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.modal
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -29,7 +30,7 @@ class BubbleLayerIntegrationTest {
 
     @Test fun bubbleBorrowsTheModalSkinInsteadOfReplacingItWithAnOpaquePath() {
         val main = source("LumenModalPresenter")
-        val bubble = main.after("fun applyBubbleSurface(").before("val morphLayer =")
+        val bubble = MotionSource.functions(main, "presentBubbleModal").single()
         assertFalse(bubble.contains("BubbleSurfaceDrawable("))
         assertTrue(bubble.contains("modalBackground ?: lumen.modalBackground"))
         assertTrue(bubble.contains("lumen.modalBackground(surfaceColor, 0f)"))
@@ -97,27 +98,24 @@ class BubbleLayerIntegrationTest {
      * 赢下手势派发；而三键返回走 `Dialog.dispatchKeyEvent` → `mOnKeyListener`，仍有动画。
      */
     @Test fun systemBackGestureIsRegisteredAfterTheWindowIsAttached() {
-        // 按花括号配对精确取这一个函数：原来的"到 createContainer 为止"会随着
-        // 邻居搬迁或可见性放宽而失配，而 substringBefore 失配后返回原串，窗口会悄悄
-        // 扩大到整份文件——断言照样通过，护栏静默失效。
-        val present = MotionSource.function("present")
-        val show = present.indexOf("dialog.show()")
-        val register = present.indexOf("registerBackCallback()", show)
-        assertTrue("dialog.show() not found", show > 0)
-        assertTrue("back callback must be registered after dialog.show()", register > show)
+        val presenter = source("LumenModalPresenter")
+        val wire = MotionSource.functions(presenter, "showAndWireModal").single()
+        assertTrue("back callback must be registered after dialog.show()",
+            wire.after("dialog.show()").contains("registerBackCallback()"))
         // 注册前不能有第二处抢跑
-        assertEquals(-1, present.substring(0, show).indexOf(".registerOnBackInvokedCallback("))
+        assertFalse(wire.before("dialog.show()").contains(".registerOnBackInvokedCallback("))
+        assertEquals(0, Regex("(?<!fun )registerBackCallback\\(\\)").findAll(wire.before("dialog.show()")).count())
         // 注销必须冲着当时注册成功的那个 dispatcher，而不是重新取一次
-        assertTrue(present.contains("val dispatcher = registeredBackDispatcher"))
-        assertTrue(present.contains("PredictiveBackApi33.unregister(dispatcher, callback)"))
+        assertTrue(wire.contains("val dispatcher = registeredBackDispatcher"))
+        assertTrue(wire.contains("PredictiveBackApi33.unregister(dispatcher, callback)"))
         // "不许重新取一次"现在可以正面断言：取 dispatcher 的动作整体搬进了隔离层，
         // 这个函数里不该再出现它（2026-09-11 的 NoClassDefFoundError 修复，API 33
         // 类型只许留在 PredictiveBackApi33 里）。
-        assertEquals(-1, present.indexOf("onBackInvokedDispatcher"))
+        assertFalse(presenter.contains("onBackInvokedDispatcher"))
         // 失败不许再静默
-        assertTrue(present.contains("register OnBackInvokedCallback failed"))
+        assertTrue(wire.contains("register OnBackInvokedCallback failed"))
         // 三键/按键回退路径保留
-        assertTrue(present.contains("keyCode == KeyEvent.KEYCODE_BACK"))
+        assertTrue(wire.contains("keyCode == KeyEvent.KEYCODE_BACK"))
     }
 
     /**
@@ -138,8 +136,8 @@ class BubbleLayerIntegrationTest {
             .before("val bubbleLayoutListener")
         assertTrue(code.contains("bubbleGeometryPending || geometryChanged || actualBoundsChanged"))
         assertTrue(code.contains("!layoutChanged && !container.isLayoutRequested"))
-        assertTrue(code.indexOf("bubbleLayer?.setAnchor(localAnchor)") < code.indexOf("handleWindowSizeChange()"))
-        assertTrue(code.indexOf("container.layoutParams = params") < code.indexOf("handleWindowSizeChange()"))
+        code.assertOrdered("bubbleLayer.setAnchor(localAnchor)", "handleWindowSizeChange()")
+        code.assertOrdered("container.layoutParams = params", "handleWindowSizeChange()")
         assertTrue(code.contains("previousBubbleBottom = container.bottom"))
     }
 }

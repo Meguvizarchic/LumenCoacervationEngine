@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.containsIgnoringWhitespace
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,14 +24,14 @@ class FrostedSdrToneContractTest {
         val shader = SourceContract.read("material/FrostedChromeGlassApi31.kt")
         assertTrue(shader.contains("half3(0.0), half3(color.a)"))
         val glass = SourceContract.read("host/SurfaceCaptureApi31.kt").after("val renderer =")
-        assertTrue(glass.indexOf("FrostedChromeLensApi33.effect") < glass.indexOf("if (sampling.fadeEnabled)"))
+        glass.assertOrdered("FrostedChromeLensApi33.effect", "if (sampling.fadeEnabled)")
     }
 
     @Test fun directShaderAcceptsTheCurveAndKeepsTheHoldBoundary() {
         val direct = SourceContract.read("host/DirectSurfaceProgramApi33.kt")
-        assertTrue(direct.contains("c.sampling.fadeCurve==LumenSurfaceFadeCurve.LINEAR"))
+        assertTrue(direct.containsIgnoringWhitespace("c.sampling.fadeCurve == LumenSurfaceFadeCurve.LINEAR"))
         assertTrue(direct.contains("uniform float fadeLinear;"))
-        assertTrue(direct.contains("if(q<=fade.y)dissolve=1.0;"))
-        assertTrue(direct.contains("fadeLinear>0.5?t:t*t*(3.0-2.0*t)"))
+        assertTrue(direct.containsIgnoringWhitespace("if (q <= fade.y) dissolve = 1.0;"))
+        assertTrue(direct.containsIgnoringWhitespace("fadeLinear > 0.5 ? t : t * t * (3.0 - 2.0 * t)"))
     }
 }

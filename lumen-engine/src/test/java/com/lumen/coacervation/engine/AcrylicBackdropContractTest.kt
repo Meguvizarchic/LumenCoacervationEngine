@@ -2,7 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.containsIgnoringWhitespace
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,7 +28,8 @@ class AcrylicBackdropContractTest {
         val lens = glass.after("private val lens: Any?").before("val renderer =")
         assertTrue(lens.contains("!preserveBackdropColors && Build.VERSION.SDK_INT"))
         val renderer = glass.after("val renderer =").before("override fun close()")
-        assertTrue(renderer.contains("options.material==LumenSurfaceMaterial.FROSTED&&lens==null&&!preserveBackdropColors"))
+        assertTrue(renderer.containsIgnoringWhitespace(
+            "options.material == LumenSurfaceMaterial.FROSTED && lens == null && !preserveBackdropColors"))
         assertTrue(renderer.contains("LensRefractionPolicy.LUMINANCE_GAIN"))
         assertTrue(renderer.contains("LensRefractionPolicy.LUMINANCE_BIAS"))
     }
@@ -40,6 +43,6 @@ class AcrylicBackdropContractTest {
         assertTrue(job.contains("preserveBackdropColors = entry.preserveBackdropColors"))
         val process = sampler.after("fun process(job: LensJob)").before("fun close()")
         assertTrue(process.contains("if (!job.preserveBackdropColors) LensRefractionPolicy.illuminate(job.out)"))
-        assertTrue(process.indexOf("LensRefractionPolicy.illuminate") < process.indexOf("val profile = job.profile"))
+        process.assertOrdered("LensRefractionPolicy.illuminate", "val profile = job.profile")
     }
 }

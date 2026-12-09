@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.prism
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,8 +23,8 @@ class PrismContractTest {
             assertFalse(path, source.contains("RuntimeShader"))
             assertFalse(path, source.contains("RenderEffect"))
         }
-        assertTrue(SourceContract.read("prism/PrismLensApi33.kt").contains("@RequiresApi(33)\ninternal object PrismLensApi33"))
-        assertTrue(SourceContract.read("prism/PrismHighlightApi33.kt").contains("@RequiresApi(33)\ninternal class PrismHighlightApi33"))
+        assertTrue(SourceContract.read("prism/PrismLensApi33.kt").normalizedWhitespace().contains("@RequiresApi(33) internal object PrismLensApi33"))
+        assertTrue(SourceContract.read("prism/PrismHighlightApi33.kt").normalizedWhitespace().contains("@RequiresApi(33) internal class PrismHighlightApi33"))
         assertTrue(drawable.contains("if (Build.VERSION.SDK_INT >= 33 && value.highlight.enabled && value.highlight.falloff > 0f) {"))
     }
 

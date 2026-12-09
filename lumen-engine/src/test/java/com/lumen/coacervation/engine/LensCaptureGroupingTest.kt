@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 
 /**
@@ -81,10 +82,16 @@ class LensCaptureGroupingTest {
         val grouped = sampler.after("private fun capture(").before("private fun job(")
         assertTrue("单成员组必须保持带完整变换录制（与合并前逐字节相同）",
             grouped.contains("if (memberCount == 1)") && grouped.contains("recording.concat(entry.sourceToTarget)"))
-        assertTrue("多成员组的回放变换必须与单成员录制同一次序，最后平移回组原点",
-            grouped.indexOf("entry.replay.setScale(") < grouped.indexOf("entry.replay.preConcat(entry.sourceToTarget)") &&
-                grouped.indexOf("entry.replay.preConcat(entry.sourceToTarget)") <
-                grouped.indexOf("entry.replay.preTranslate(originX.toFloat(), originY.toFloat())"))
+        grouped.assertOrdered(
+            "entry.replay.setScale(",
+            "entry.replay.preConcat(entry.sourceToTarget)",
+            "多成员组的回放变换必须与单成员录制同一次序"
+        )
+        grouped.assertOrdered(
+            "entry.replay.preConcat(entry.sourceToTarget)",
+            "entry.replay.preTranslate(originX.toFloat(), originY.toFloat())",
+            "多成员组的回放变换最后平移回组原点"
+        )
         // 分组结果留在复用缓冲里：按下标读，且重叠判定不得每批新分配闭包。
         assertTrue("分组结果必须按下标读，不每批分配 List<IntArray>",
             grouped.contains("LensCaptureGrouping.groupSize(index)") && grouped.contains("LensCaptureGrouping.member(index, position)"))

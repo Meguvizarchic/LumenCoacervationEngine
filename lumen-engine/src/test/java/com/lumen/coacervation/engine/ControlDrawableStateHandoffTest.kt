@@ -2,9 +2,9 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import java.io.File
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -31,11 +31,9 @@ class ControlDrawableStateHandoffTest {
         val pass = controlsSource().after("public fun style(")
 
         val switchBranch = pass.after("is SwitchCompat -> {").before("is CheckBox ->")
-        assertTrue("开关换 drawable 后必须刷新状态", switchBranch.contains("refreshDrawableState()"))
-        assertTrue(switchBranch.indexOf("thumbDrawable = choice(") < switchBranch.indexOf("refreshDrawableState()"))
+        switchBranch.assertOrdered("thumbDrawable = choice(", "refreshDrawableState()", "开关换 drawable 后必须刷新状态")
 
         val checkBoxBranch = pass.after("is CheckBox -> {").before("is EditText ->")
-        assertTrue("复选框换 drawable 后必须刷新状态", checkBoxBranch.contains("refreshDrawableState()"))
-        assertTrue(checkBoxBranch.indexOf("buttonDrawable = choice(") < checkBoxBranch.indexOf("refreshDrawableState()"))
+        checkBoxBranch.assertOrdered("buttonDrawable = choice(", "refreshDrawableState()", "复选框换 drawable 后必须刷新状态")
     }
 }

@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.modal
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,8 +18,7 @@ class ModalSkinPositionContractTest {
     private val main = MotionSource.file("LumenModalPresenter")
 
     @Test fun defaultModalEntryNotifiesSkinEveryFrameAndAtTheEnd() {
-        val entry = main.after("container.post {\n            container.animate()\n                .scaleX(1f).scaleY(1f).alpha(1f)")
-            .before("private companion object")
+        val entry = MotionSource.functions(main, "presentPlainModal").single()
         val update = entry.after(".setUpdateListener {").before(".withEndAction {")
         assertTrue(update.contains("lumen.notifyPositionChanged()"))
         assertTrue(entry.after(".withEndAction {").contains("lumen.notifyPositionChanged()"))
@@ -30,9 +30,10 @@ class ModalSkinPositionContractTest {
     }
 
     @Test fun predictiveBackScaleAndBounceNotifySkin() {
-        val progress = main.after("container.scaleX = 1f - 0.05f * progress").before("onCancelled = {")
+        val wire = MotionSource.functions(main, "showAndWireModal").single()
+        val progress = wire.after("container.scaleX = 1f - 0.05f * progress").before("onCancelled = {")
         assertTrue(progress.contains("lumen.notifyPositionChanged()"))
-        val bounce = main.after("container.scaleX = 1f - 0.05f * progress")
+        val bounce = wire.after("container.scaleX = 1f - 0.05f * progress")
             .after("onCancelled = {").before("onInvoked = {")
         assertTrue(bounce.contains("lumen.notifyPositionChanged()"))
         // 黏性监听器：回弹显式设置时必须带上原本隐式沿用的模糊与压暗推进。
@@ -46,7 +47,7 @@ class ModalSkinPositionContractTest {
         val frame = motion.after("content.translationX = frame.contentTranslationXPx").before("titleMotion?.apply(clamped)")
         assertTrue(frame.contains("onContentMoved()"))
         val settle = motion.after("private fun settleExpanded()").before("content.elevation = contentElevation")
-        assertTrue(settle.indexOf("content.translationY = 0f") < settle.indexOf("onContentMoved()"))
+        settle.assertOrdered("content.translationY = 0f", "onContentMoved()")
         assertTrue(main.contains("onContentMoved = { lumen.notifyPositionChanged() }"))
     }
 

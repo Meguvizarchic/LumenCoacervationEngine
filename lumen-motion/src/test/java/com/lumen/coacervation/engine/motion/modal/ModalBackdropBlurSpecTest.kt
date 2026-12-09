@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.modal
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,12 +91,8 @@ class ModalBackdropBlurSpecTest {
         val code = source("ModalBackdropBlur")
         // 开关是第一道门：不开就连系统能力都不去问。
         val body = code.after("fun createOrNull(").before("val maxRadiusPx")
-        assertTrue(
-            body.indexOf("!userEnabled) return null") < body.indexOf("!materialYouSkin) return null")
-        )
-        assertTrue(
-            body.indexOf("!userEnabled) return null") < body.indexOf("isCrossWindowBlurEnabled")
-        )
+        body.assertOrdered("!userEnabled) return null", "!materialYouSkin) return null")
+        body.assertOrdered("!userEnabled) return null", "isCrossWindowBlurEnabled")
         val main = source("LumenModalPresenter")
         assertTrue(main.contains("userEnabled = style.backdropBlur"))
     }

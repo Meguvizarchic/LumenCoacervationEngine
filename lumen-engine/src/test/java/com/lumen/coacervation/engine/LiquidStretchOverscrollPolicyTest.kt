@@ -11,6 +11,7 @@ import java.io.File
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 
 class LiquidStretchOverscrollPolicyTest {
 
@@ -204,7 +205,7 @@ class LiquidStretchOverscrollPolicyTest {
         val dispatch = viewport.after("override fun dispatchTouchEvent(").before("override fun onInterceptTouchEvent(")
         assertTrue("只有真的接住了回弹才接管", dispatch.contains("stopEffectsForTouch()") &&
             viewport.contains("private fun stopEffectsForTouch(): Boolean") && viewport.contains("return stopped"))
-        assertTrue("不允许回弹时照旧清零，不接管", dispatch.contains("finishStretch()\n                false"))
+        assertTrue("不允许回弹时照旧清零，不接管", dispatch.normalizedWhitespace().contains("finishStretch() false"))
         assertTrue("手势结束必须复位接管标记", dispatch.indexOf("super.dispatchTouchEvent(event)") in
             0 until dispatch.indexOf("catchingStretch = false"))
         assertTrue(viewport.contains("catchingStretch || super.onInterceptTouchEvent(event)"))

@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.modal
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -37,12 +38,14 @@ class BubbleMotionIntegrationTest {
     @Test
     fun `dialog placement uses actual root coordinates and keeps first close callback`() {
         val source = source("LumenModalPresenter")
-        assertTrue(source.contains("bubbleSourceLocation[0] - bubbleRootLocation[0]"))
-        assertTrue(source.contains("bubbleSourceLocation[1] - bubbleRootLocation[1]"))
-        assertTrue(source.contains("bubbleLayer?.setAnchor(localAnchor)"))
-        assertTrue(source.contains("bubbleLayer?.setPlacement(placement)"))
-        assertTrue(source.contains("if (!bubbleController.isClosing) {\n                    recoilGeneration = presentationGeneration\n                    pendingAnchoredAfterClose.set(after)\n                }"))
+        val bubble = MotionSource.functions(source, "presentBubbleModal").single()
+        val flat = bubble.normalizedWhitespace()
+        assertTrue(bubble.contains("bubbleSourceLocation[0] - bubbleRootLocation[0]"))
+        assertTrue(bubble.contains("bubbleSourceLocation[1] - bubbleRootLocation[1]"))
+        assertTrue(bubble.contains("bubbleLayer.setAnchor(localAnchor)"))
+        assertTrue(bubble.contains("bubbleLayer.setPlacement(placement)"))
+        assertTrue(flat.contains("if (!bubbleController.isClosing) { context.recoilGeneration = presentationGeneration context.pendingAnchoredAfterClose.set(after) }"))
         assertTrue(source.contains("removeOnGlobalLayoutListener(bubbleLayoutListener)"))
-        assertTrue(source.contains("updateBubbleGeometry() || container.isLayoutRequested"))
+        assertTrue(bubble.contains("updateBubbleGeometry() || container.isLayoutRequested"))
     }
 }

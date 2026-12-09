@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.*
 import org.junit.Test
@@ -17,7 +18,7 @@ class MicaContractTest {
             "RenderEffect", "RuntimeShader", "ModernBackdropBlur", "postDelayed", "scheduleSelf"))
             assertFalse(forbidden, draw.contains(forbidden))
         assertTrue(draw.contains("if (transition.isRunning(now)) invalidateSelf()"))
-        assertTrue(draw.indexOf("canvas.drawRect(rect, fill)") < draw.indexOf("canvas.drawRect(rect, imagePaint)"))
+        draw.assertOrdered("canvas.drawRect(rect, fill)", "canvas.drawRect(rect, imagePaint)")
     }
 
     @Test fun prepareIsWorkerOnlyAndNeverRetainsOrRecyclesBorrowedInput() {

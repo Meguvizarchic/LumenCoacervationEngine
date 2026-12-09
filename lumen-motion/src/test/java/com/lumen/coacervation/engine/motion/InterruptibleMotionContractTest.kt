@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphContentTiming
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphSpec
@@ -112,7 +113,7 @@ class NavigationMotionPolicyTest {
         for (page in listOf("ContainerMorphController")) {
             val code = source(page)
             val prepare = code.after("private fun prepareExitMotion(").before("private fun requestClose(")
-            assertTrue(prepare.indexOf("InterruptibleMotionPolicy.preserveFrame(motionState)") < prepare.indexOf("resolveMotionGeometry("))
+            prepare.assertOrdered("InterruptibleMotionPolicy.preserveFrame(motionState)", "resolveMotionGeometry(")
             assertTrue(prepare.before("resolveMotionGeometry(").contains("return"))
             assertTrue(code.contains("!motionSession.owns(entryToken)"))
             assertTrue(code.contains("!motionSession.owns(finishToken)"))

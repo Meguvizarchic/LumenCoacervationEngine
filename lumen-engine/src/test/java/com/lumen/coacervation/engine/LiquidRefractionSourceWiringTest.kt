@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine
 
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -90,7 +91,7 @@ class LiquidRefractionSourceWiringTest {
         val crisp = custom.after("if (crispRefraction) return LiquidBackdropSource(").before("val pixels")
         assertTrue(crisp.contains("crispRefraction = true)"))
         assertFalse(crisp.contains("opticalBitmap ="))
-        assertTrue(custom.indexOf("if (crispRefraction) return") < custom.indexOf("LiquidOpticalSamplingPolicy.soften("))
+        custom.assertOrdered("if (crispRefraction) return", "LiquidOpticalSamplingPolicy.soften(")
         assertFalse(custom.contains("resolvePresentation"))
         val renderer = source("LiquidActivityRenderer")
         assertFalse(renderer.contains("resolvePresentation"))

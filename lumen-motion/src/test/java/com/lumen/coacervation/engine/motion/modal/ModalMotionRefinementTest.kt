@@ -3,6 +3,7 @@ package com.lumen.coacervation.engine.motion.modal
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -144,13 +145,16 @@ class ModalMotionRefinementTest {
      * （实测面板外背景 BGR 25.7/29.3/26.1 → 42.0/48.0/42.7，底页文字透出）。
      */
     @Test fun coveringASubPanelKeepsTheParentScrimAlive() {
-        val present = MotionSource.function("present")
-        assertTrue("必须从 scrims 认出父面板的压暗层", present.contains("scrims[parent]"))
+        val presenter = source("LumenModalPresenter")
+        val covered = MotionSource.functions(presenter, "resolveCoveredContent").single()
+        assertTrue("必须从 scrims 认出父面板的压暗层", covered.contains("scrims[parent]"))
         assertTrue("淡出目标必须是非 scrim 的那个卡片层",
-            present.contains("firstOrNull { it !== parentScrim }"))
-        val coveredIndex = present.indexOf("val coveredContent")
-        val decorIndex = present.indexOf("parent.window?.decorView", coveredIndex)
-        assertTrue("decorView 只能作为拿不到卡片层时的兜底", coveredIndex in 0 until decorIndex)
+            covered.contains("firstOrNull { it !== parentScrim }"))
+        covered.assertOrdered(
+            "firstOrNull { it !== parentScrim }",
+            "parent.window?.decorView",
+            "decorView 只能作为拿不到卡片层时的兜底"
+        )
     }
 
     private fun source(name: String): String {
@@ -206,12 +210,12 @@ class ModalMotionRefinementTest {
         assertTrue(applyFrame.contains("invalidateOutline()"))
         assertTrue(layer.after("private fun updateRestingSurface(").contains("invalidateOutline()"))
         // 飞行标题浮层必须高于承载层（否则形变期被面板盖住），且自身空 outline 不投影。
-        val present = MotionSource.function("present")
-        assertTrue(present.contains("title.elevation = morphLayer.elevation + 1f"))
+        val containerModal = MotionSource.functions(source("LumenModalPresenter"), "presentContainerModal").single()
+        assertTrue(containerModal.contains("title.elevation = morphLayer.elevation + 1f"))
         val title = source("ModalTitleMotion")
         assertTrue(title.contains("outline.alpha = 0f"))
         // 普通面板移交卡片 elevation；覆盖式面板（cover != null）不新增阴影。
-        assertTrue(present.contains("surfaceElevation = if (cover == null) container.elevation else 0f"))
+        assertTrue(containerModal.contains("surfaceElevation = if (cover == null) container.elevation else 0f"))
         // 控制器不再逐帧搬移 elevation（常量由层构造期持有）。
         val controller = source("IconAnchoredMotionController")
         assertFalse(controller.contains("layer.elevation ="))
@@ -235,20 +239,22 @@ class ModalMotionRefinementTest {
             assertTrue(value <= previous + 1e-6f)
             previous = value
         }
-        val present = MotionSource.function("present")
+        val presenter = source("LumenModalPresenter")
+        val resolveCovered = MotionSource.functions(presenter, "resolveCoveredContent").single()
         // 只有覆盖场景才淡父面板；普通弹窗没有父面板可淡。
-        assertTrue(present.contains("val coveredContent = if (cover != null) coveredParent?.let"))
+        assertTrue(presenter.contains("val coveredContent = resolveCoveredContent(cover, coveredParent)"))
+        assertTrue(resolveCovered.contains("if (cover == null) return null"))
         // 淡的必须是**卡片层整层**：气泡面板的表面连同描边是 BubblePanelLayer 画的，容器自己
         // background = null，只淡容器会让文字变淡、描边纹丝不动（实测 103 没有回到 87）。
         // 但也**不能**淡整张 decorView——父面板的 scrim 在里面，跟着淡掉背景压暗就整个消失
         // （2026-09-22 真机实测：面板外 BGR 25.7/29.3/26.1 → 42.0/48.0/42.7）。
-        assertTrue(present.contains("firstOrNull { it !== parentScrim }"))
-        assertFalse(present.contains("coveredParent?.window?.decorView?.findViewById"))
+        assertTrue(resolveCovered.contains("firstOrNull { it !== parentScrim }"))
+        assertFalse(presenter.contains("coveredParent?.window?.decorView?.findViewById"))
         // 入场与退场两条 onFrame 都要驱动它，否则收起时父面板不会淡回来。
         assertEquals(2, Regex("coveredContent\\?\\.alpha = IconAnchoredMotionSpec\\.coveredParentAlpha")
-            .findAll(present).count())
+            .findAll(presenter).count())
         // 硬关会停在半路，父面板不能留着半透明的 alpha。
-        assertTrue(present.contains("coveredContent?.alpha = 1f"))
+        assertTrue(presenter.contains("coveredContent?.alpha = 1f"))
     }
 
     @Test fun reversalKeepsEntryShapeUntilStableEndpoint() {
@@ -268,26 +274,27 @@ class ModalMotionRefinementTest {
      */
     @Test fun modalScrimCoversTheSystemBars() {
         val main = source("LumenModalPresenter")
-        val present = main.after("public fun present(")
+        val present = MotionSource.functions(main, "present").single()
+        val buildFrame = MotionSource.functions(main, "buildWindowFrame").single()
         // 压暗层挂在最外层窗口层上，卡片层 root 按系统栏内缩，几何仍以 root 为原点。
-        val frame = present.after("val windowFrame = FrameLayout(activity).apply {")
+        val frame = buildFrame.after("val windowFrame = FrameLayout(activity).apply {")
             .before("ViewCompat.setOnApplyWindowInsetsListener(windowFrame)")
-        assertTrue(frame.indexOf("scrim?.let {") in 0 until frame.indexOf("addView(root,"))
-        val rootInit = present.after("val root = ModalCardRoot(activity).apply {")
-            .before("val windowFrame = FrameLayout(activity).apply {")
-        assertFalse("压暗层不能再挂在内缩后的 root 里", rootInit.contains("scrim?.let"))
-        val insets = present.after("ViewCompat.setOnApplyWindowInsetsListener(windowFrame)")
-            .before("// 子面板贴到父面板矩形上。")
+        frame.assertOrdered("scrim?.let {", "addView(root,")
+        assertTrue(present.contains("val root = ModalCardRoot(activity)"))
+        assertFalse("压暗层不能再挂在内缩后的 root 里", present.contains("root.addView(scrim"))
+        val insets = buildFrame.after("ViewCompat.setOnApplyWindowInsetsListener(windowFrame)")
         assertTrue(insets.contains("WindowInsetsCompat.Type.systemBars() or"))
         assertTrue(insets.contains("params.setMargins(safe.left, safe.top, safe.right, safe.bottom)"))
-        assertTrue(present.contains("dialog.setContentView(windowFrame)"))
-        assertTrue(present.contains("WindowCompat.setDecorFitsSystemWindows(this, false)"))
-        assertTrue(present.contains("fitInsetsTypes = 0"))
-        assertTrue(present.contains("addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)"))
-        assertTrue(present.contains("statusBarColor = Color.TRANSPARENT"))
-        assertTrue(present.contains("fitAncestor.fitsSystemWindows = false"))
+        val window = MotionSource.functions(main, "configureModalWindow").single()
+        assertTrue(window.contains("dialog.setContentView(windowFrame)"))
+        assertTrue(window.contains("WindowCompat.setDecorFitsSystemWindows(this, false)"))
+        assertTrue(window.contains("fitInsetsTypes = 0"))
+        assertTrue(window.contains("addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)"))
+        assertTrue(window.contains("statusBarColor = Color.TRANSPARENT"))
+        assertTrue(window.contains("fitAncestor.fitsSystemWindows = false"))
         // 覆盖式子面板淡的是父面板压暗层之外的那一层（现在就是 root），不能淡整窗。
-        assertTrue(present.contains("firstOrNull { it !== parentScrim }"))
+        val resolveCovered = MotionSource.functions(main, "resolveCoveredContent").single()
+        assertTrue(resolveCovered.contains("firstOrNull { it !== parentScrim }"))
     }
 
     /**
@@ -295,10 +302,10 @@ class ModalMotionRefinementTest {
      * 尾段会叠亮后跳暗，前移又让外轮廓先回缩再展开）。透明度只在完全盖满时收共边描边。
      */
     @Test fun coveredParentIsClippedByTheGrowingChildInsteadOfFadingEarly() {
-        val present = MotionSource.function("present")
-        assertTrue(present.contains("val root = ModalCardRoot(activity).apply {"))
-        assertTrue(present.contains("(coveredContent as? ModalCardRoot)?.excludeMotionSurface(morphLayer, morphLayer.alpha)"))
-        assertTrue(present.contains("(coveredContent as? ModalCardRoot)?.clearExclusion()"))
+        val presenter = source("LumenModalPresenter")
+        assertTrue(presenter.contains("val root = ModalCardRoot(activity)"))
+        assertTrue(presenter.contains("(coveredContent as? ModalCardRoot)?.excludeMotionSurface(morphLayer, morphLayer.alpha)"))
+        assertTrue(presenter.contains("(coveredContent as? ModalCardRoot)?.clearExclusion()"))
         val root = source("ModalCardRoot")
         assertTrue(root.contains("canvas.clipOutPath(exclusion)"))
         // 区域内与子面板交叉淡变，不是一刀切（子面板开头几乎透明，一刀切会露出压暗层）。
@@ -313,15 +320,16 @@ class ModalMotionRefinementTest {
      * 关闭末帧 notifyAnimEnd 7–11ms）。气泡与图标锚点两条路径都要走。
      */
     @Test fun closingDefersWindowRemovalPastTheFinalFrame() {
-        val present = MotionSource.function("present")
-        assertEquals(2, Regex(Regex.escape("dismissAfterFinalFrame(dialog) {")).findAll(present).count())
+        val presenter = source("LumenModalPresenter")
+        // 气泡、图标锚点与无锚点退场三条路径都走延迟移窗。
+        assertEquals(3, Regex(Regex.escape("dismissAfterFinalFrame(dialog) {")).findAll(presenter).count())
         val helper = MotionSource.function("dismissAfterFinalFrame")
         assertTrue(helper.contains("decor.postOnAnimation { finish() }"))
         assertTrue(helper.contains("if (dialog.isShowing) runCatching { dialog.dismiss() }"))
         // 只延迟移窗；来源四边回弹在收拢端启动，不能跟着 dismiss 再等一帧。
         assertFalse(helper.contains("ReturnRecoil"))
-        assertFalse(present.contains("pendingReturnRecoil"))
-        assertEquals(2, Regex(Regex.escape("it.onReturnRecoil = ::startReturnRecoil")).findAll(present).count())
+        assertFalse(presenter.contains("pendingReturnRecoil"))
+        assertEquals(2, Regex("it\\.onReturnRecoil = (?:context)?::startReturnRecoil").findAll(presenter).count())
     }
 
 
@@ -337,7 +345,7 @@ class ModalMotionRefinementTest {
         val scrim = main.after("private fun scrimColor(): Int {").before("private fun resolveIconAnchoredGeometry(")
         assertTrue(scrim.contains("ColorUtils.calculateLuminance(palette.surface) < 0.5) style.darkScrimColor"))
         assertTrue(scrim.contains("ColorUtils.blendARGB(palette.background, Color.BLACK, style.lightScrimDarken)"))
-        assertTrue(MotionSource.function("present").contains("setBackgroundColor(scrimColor())"))
+        assertTrue(MotionSource.functions(main, "createModalScrim").single().contains("setBackgroundColor(scrimColor())"))
         // 来源工程写成"任一材质生效则 0，否则 12dp"——两个条件互补，恒为 0；抽离后直接写 0。
         val container = MotionSource.function("createContainer")
         assertTrue(container.contains("elevation = 0f"))
@@ -371,7 +379,7 @@ class ModalMotionRefinementTest {
         assertTrue(proxy.after("fun settleExpanded()").before("fun dispose()").contains("slotPaint.alpha = 0"))
         val layer = source("BubblePanelLayer")
         assertTrue(layer.contains("icon?.drawSlotIcon(canvas, surfaceShape)"))
-        assertTrue(layer.indexOf("icon?.drawSlotIcon(canvas, surfaceShape)") < layer.indexOf("icon?.drawIcon(canvas)"))
+        layer.assertOrdered("icon?.drawSlotIcon(canvas, surfaceShape)", "icon?.drawIcon(canvas)")
         assertTrue(layer.contains("if (!tailPath.isEmpty) surfaceShape.addPath(tailPath)"))
     }
 

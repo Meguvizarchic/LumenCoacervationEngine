@@ -1,6 +1,8 @@
 package com.lumen.coacervation.engine.motion.pager
 
 import com.lumen.coacervation.engine.contract.SourceContract
+import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,11 +32,9 @@ class PagePositionRefreshTest {
         assertTrue(apply.contains("if (child.translationX != translation)"))
         assertTrue(apply.contains("if (child.visibility != visibility)"))
         assertEquals(2, Regex("positionChanged = true").findAll(apply).count())
-        val notify = apply.indexOf("if (positionChanged) {")
-        assertTrue(apply.indexOf("onPagePositionChanged()", notify) > notify)
-        assertTrue(apply.indexOf("onPositionChanged()", notify) > apply.indexOf("onPagePositionChanged()", notify))
-        assertTrue(notify > apply.indexOf("child.translationX = translation"))
-        assertTrue(notify > apply.indexOf("child.visibility = visibility"))
+        apply.assertOrdered("child.translationX = translation", "if (positionChanged) {")
+        apply.assertOrdered("child.visibility = visibility", "if (positionChanged) {")
+        apply.after("if (positionChanged) {").assertOrdered("onPagePositionChanged()", "onPositionChanged()")
         assertFalse(apply.contains("requestLayout("))
         assertFalse(apply.contains("postInvalidateOnAnimation("))
     }

@@ -2,6 +2,7 @@ package com.lumen.coacervation.engine.interaction
 
 import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,11 +18,11 @@ class ElasticTextOverflowContractTest {
         .after("private fun hitTarget(").before("private fun isSwitchLike")
 
     @Test fun touchScrollableTextIsRejectedBeforeTheScrollCheck() {
-        val rejection = hitTarget.indexOf("(view is TextView && (view.isTextSelectable || view.movementMethod != null))")
-        val editText = hitTarget.indexOf("view is EditText")
-        val scrollCheck = hitTarget.indexOf("view.canScrollVertically(1)")
-        assertTrue(rejection in 0 until scrollCheck)
-        assertTrue(editText in 0 until scrollCheck)
+        hitTarget.assertOrdered(
+            "(view is TextView && (view.isTextSelectable || view.movementMethod != null))",
+            "view.canScrollVertically(1)"
+        )
+        hitTarget.assertOrdered("view is EditText", "view.canScrollVertically(1)")
     }
 
     @Test fun overflowingPlainTextStaysEligible() {

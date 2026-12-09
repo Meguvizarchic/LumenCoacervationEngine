@@ -7,8 +7,10 @@ import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import com.lumen.coacervation.engine.contract.SourceContract
-import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
+import com.lumen.coacervation.engine.contract.before
+import com.lumen.coacervation.engine.contract.normalizedWhitespace
 
 class LiquidRefreshOptimizationTest {
     @Test fun `horizontal thumb travel does not rebuild the vertical gradient`() {
@@ -146,22 +148,24 @@ class LiquidRefreshOptimizationTest {
         // 否则回调链会在某条路径上断掉，实时采集永久停住。
         assertTrue("在途时不得逐帧轮询", frame.contains("if (realtimeCaptureInFlight == null) postRealtimeFrameCallback()"))
         val completion = renderer.after("private fun handleRealtimeCaptureResult(").before("val completion = captureRequests.complete(")
-        assertTrue("完成时必须重新挂上逐帧回调", completion.contains("realtimeCaptureInFlight = null") &&
-            completion.indexOf("if (!realtimeIdle) postRealtimeFrameCallback()") > completion.indexOf("realtimeCaptureInFlight = null"))
+        completion.assertOrdered(
+            "realtimeCaptureInFlight = null",
+            "if (!realtimeIdle) postRealtimeFrameCallback()",
+            "完成时必须重新挂上逐帧回调"
+        )
         assertEquals("在途请求只能在完成回调里清空", 1, Regex("""realtimeCaptureInFlight = null""").findAll(renderer).count())
 
         // 2026-10-25 功耗：静止探测复用。只有探测能复用、复用前提由序号相邻 + 遮罩签名 + 底图/基准同一保证；
         // 完整路径必须在抑制前留下原始截图；非探测截图让复用失效；复用的截图被判为有变化时必须先从基准恢复。
         val post = renderer.after("@AnyThread\nprivate fun postProcessRealtimeCapture(").before("\n}")
-        assertTrue(post.indexOf("if (request.probe) {") in 0 until post.indexOf("feedback.reuseIdenticalProbe(request.serial"))
-        assertTrue(post.indexOf("feedback.rememberProbeRaw(request.source)") in 0 until post.indexOf("sanitizeRealtimeCapture"))
-        assertTrue(post.contains("} else {\n        feedback.forgetProbe()"))
+        post.assertOrdered("if (request.probe) {", "feedback.reuseIdenticalProbe(request.serial")
+        post.assertOrdered("feedback.rememberProbeRaw(request.source)", "sanitizeRealtimeCapture")
+        assertTrue(post.normalizedWhitespace().contains("} else { feedback.forgetProbe()"))
         val suppressor = source("LiquidFeedbackSuppressor")
         assertTrue(suppressor.contains("serial != probeSerial + 1"))
         assertTrue(suppressor.contains("probeStable !== stableBackdrop || probeBaseline !== baseline"))
         val issue = renderer.after("private fun requestRealtimeCapture(").before("private fun handleRealtimeCaptureResult(")
-        assertTrue("签名只在请求真正发出后提交", issue.indexOf("feedback.commitMaskSignature()") >
-            issue.indexOf("val request = LiquidCaptureRequest(ticket"))
+        issue.assertOrdered("val request = LiquidCaptureRequest(ticket", "feedback.commitMaskSignature()", "签名只在请求真正发出后提交")
         val handled = renderer.after("private fun handleRealtimeCaptureResult(").before("if (unchanged) {")
         assertTrue(handled.contains("if (!unchanged && request.reusedProbe && !restoreSuppressedFromBaseline(request))"))
 
@@ -169,11 +173,12 @@ class LiquidRefreshOptimizationTest {
         // 位置未知、或 REFRACTION 下回弹拉伸时退回整图比较；截图线程先比整图、不同才比区域。
         val region = renderer.after("private fun buildGlassRegion(").before("private fun restoreSuppressedFromBaseline(")
         assertTrue(region.contains("if (!hasProvenFootprint(backend)) return null"))
-        assertTrue(renderer.contains("backend == LiquidRenderBackend.REFRACTION || backend == LiquidRenderBackend.BLUR\n"))
+        assertTrue(renderer.normalizedWhitespace().contains("backend == LiquidRenderBackend.REFRACTION || backend == LiquidRenderBackend.BLUR"))
         assertTrue(region.contains("val deltaPx = if (refraction) glassSamplingDeltaPx else 0f"))
         assertTrue(region.contains("val blurTexels = if (refraction) 0 else LiquidGlassFootprintPolicy.blurReachTexels(glassBlurRadiusPx,"))
-        assertTrue(region.contains("if (refraction) {\n                stretchCoordinates.resolve(surface, root, regionStretch)\n" +
-            "                if (regionStretch[1] > 0f && regionStretch[2] != 0f) return null"))
+        assertTrue(region.normalizedWhitespace().contains(
+            "if (refraction) { stretchCoordinates.resolve(surface, root, regionStretch) " +
+                "if (regionStretch[1] > 0f && regionStretch[2] != 0f) return null"))
         assertTrue(region.contains("mapping, deltaPx, scaleX, scaleY, bitmap.width, bitmap.height, rects, index, blurTexels)"))
         assertTrue(region.contains("if (!footprint.hasOrigin) return null"))
         // 已由内容节点玻璃画出的悬浮栏不读截图，不计入；它的输入是内容节点 + 稳定底图。
@@ -192,8 +197,8 @@ class LiquidRefreshOptimizationTest {
         assertTrue(post.contains("request.glassRegionEqual = request.sameAsBaseline || (region != null &&"))
         // 只在玻璃区域外有变化：照常绑定并失效表面（玻璃逐像素不变），但不唤醒、不计吞吐，走静止门控。
         val verdict = renderer.after("val glassUnchanged = LiquidRealtimeCapturePolicy.isUnchanged(").before("// 失败会拉长下一次完成间隔")
-        assertTrue(verdict.contains("if (!glassUnchanged) {\n                        identicalCaptureStreak = 0"))
-        assertTrue(verdict.indexOf("refreshRate.wake(root)") < verdict.indexOf("runCatching { captureSource.bitmap.prepareToDraw() }"))
+        assertTrue(verdict.normalizedWhitespace().contains("if (!glassUnchanged) { identicalCaptureStreak = 0"))
+        verdict.assertOrdered("refreshRate.wake(root)", "runCatching { captureSource.bitmap.prepareToDraw() }")
         assertTrue(verdict.contains("if (glassUnchanged) refreshRate.resetThroughput()"))
         assertTrue(verdict.contains("if (glassUnchanged) onIdenticalCapture()"))
         // 窗口绘制唤醒在 REFRACTION/BLUR 下先走探测：玻璃区域真的变了才进入活跃并申请刷新率。
@@ -213,7 +218,7 @@ class LiquidRefreshOptimizationTest {
         val renderer = source("LiquidActivityRenderer")
         val request = renderer.after("private fun requestRealtimeCapture(")
             .before("private fun handleRealtimeCaptureResult(")
-        assertTrue("PixelCopy 回调不得再投到主线程", request.contains("callbackHandler\n") &&
+        assertTrue("PixelCopy 回调不得再投到主线程", request.normalizedWhitespace().contains("pixelCopyFinishedListener, callbackHandler)") &&
             request.contains("val callbackHandler = captureWorker() ?: mainHandler"))
         assertTrue("后处理在回调线程执行、之后才回主线程提交",
             request.indexOf("postProcessRealtimeCapture(suppressor, request, result)") in
