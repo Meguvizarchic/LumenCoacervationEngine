@@ -237,7 +237,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | 声明 | 说明 | 标准 |
 |---|---|---|
 | `LumenElasticInteraction(activity, lumen, isExcluded = { tag == EXCLUDED_TAG }, effectTuning = { lumen.effectTuning }, springSpec = LumenSpringSpec.DEFAULT, rubberCurve = ElasticRubberCurve.TANH)` | `dispatch(event, superDispatch)`、`clear()`、`installDialog(dialog): () -> Unit`、`dispose()`；`effectTuning` 自 1.1.0，每次按下时读取；`springSpec`/`rubberCurve` 自 1.5.0 | §12、§2.5 |
-| `ElasticInteractionController.EXCLUDED_TAG` / `CONTAINER_TAG` / `COOPERATIVE_TAG` | 不参与弹性 / 只承载、自己不形变 / 自带手势但让外层卡片形变（事件流不被 CANCEL 打断） | §12.1 |
+| `ElasticInteractionController.EXCLUDED_TAG` / `CONTAINER_TAG` / `COOPERATIVE_TAG` | 不参与弹性 / 只承载、自己不形变 / 自带手势但让外层卡片形变（事件流不被 CANCEL 打断）。**协作控件必须自管禁止/放行父容器拦截**：控制器在协作态下不会替它在中途放行，只在终止路径（CANCEL / UP）放行；不自管的控件在本次手势内祖先不会接管，残留由下一个 `ACTION_DOWN` 的 `resetTouchState()` 复位 | §12.1 |
 | `ElasticInteractionController(root, notifyPositionChanged, isExcluded, highlightColor, effectTuning = { LumenEffectTuning.DEFAULT }, springSpec = LumenSpringSpec.DEFAULT, rubberCurve = ElasticRubberCurve.TANH)` | 底层控制器（一个窗口一个）；宿主通常用上面的封装。`effectTuning` 自 1.1.0；`springSpec`/`rubberCurve` 自 1.5.0 | §12 |
 | `ElasticTravelPolicy { AVOID_NEIGHBORS, PARENT_BOUNDS }`；`LumenElasticInteraction.travelPolicy` / `ElasticInteractionController.travelPolicy`（自 1.1.0） | 默认避让相邻控件；父容器模式保留原列表交叠行程。下次按下时生效，已开始的拖动/回弹不改变；Activity 封装同时传给其弹窗 | §14.7 |
 | `LumenSpringSpec(stiffness, dampingRatio)`、`LumenSpringSpec.DEFAULT`、`LumenSpringSpec.ofResponseBounce(responseSeconds, bounce)`（自 1.5.0） | 长按回弹的弹簧规格；`ofResponseBounce` 用"周期+弹跳"设计口语换算（`stiffness=(2π/response)²`、`dampingRatio=1−bounce`，与厂商弹簧库同语义）。范围校验；恒欠阻尼 | §12 |

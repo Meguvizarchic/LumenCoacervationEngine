@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `LumenSegmentScrubBar.onVisualMovement: ((View) -> Unit)?`：本控件与滑块的位移/缩放真的变了的那一帧回调，宿主接 `notifySurfaceTransformChanged`（§4）；不接则不产生任何回调。
+- `LumenNavigationBar` 的棱镜帧（`prismFrame()`）现在会在选中框真的移动时触发 `onVisualMovement()`——宿主把引擎表面接到选中框上时采样原点跟着走；已接该回调的宿主会多收棱镜逐帧回调。
+
+### 行为变化
+
+- `COOPERATIVE_TAG` 语义收紧：协作控件必须自管禁止/放行父容器拦截，控制器只在终止路径（CANCEL / UP）放行，不再在手势中途替它放行。
+- `LumenPagePager.beginScrub()` 期间不再放行分页器自己的禁止拦截（外部拖动接管期间，禁令归控件所有）。
+- 局部会话的窗口级布局/滚动监听不再无条件置脏重录、也不再推进 `contentVersion`；依赖「任何窗口布局都重录」的宿主应改用 `notifyScrollPositionChanged(scrollHost)`。
+
 ### 修复
 
 - 快速上下滑动时文字会在控件上下侧若隐若现：1.6.5 引入的 300ms「表面变换活跃窗口」把真实滚动也豁免掉了整窗实时采样抑制，而全局长按弹性在每次按下与每次让位都会续期这个窗口，连续滑动时几乎全程落在豁免内，滞后一帧的截屏继续被折射进玻璃。窗口已删除：真实滚动（窗口滚动监听、`notifyScrollPositionChanged`）恢复无条件抑制；「只是表面自己被变换」不换源的保证改由刷新批次的 TRANSFORM 标记承担（`notifySurfaceTransformChanged` 不再续期时间窗）。取舍：排序拖到边缘触发 RecyclerView 自动滚动时现在会整窗抑制（内容确实在玻璃下移动），快速滑动恢复抑制与降级着色。

@@ -53,7 +53,8 @@ class InlineSliderScrubTest {
             assertTrue("The slider must report intermediate positions: ${f.scrubPositions}", f.scrubPositions.any { it in 0.1f..0.9f })
             // 拖到 1.45 段：页面必须跟着走（>0.5），又不能一路滑到下一页（<1.9）。
             // 上限留出余量：滑块内部按自己的 slotWidth 换算，与用例里的 width/3 有细微差别，实测峰值约 1.54。
-            assertTrue("The page must follow the thumb, not jump at release: $maxPage", maxPage in 0.5f..1.9f)
+            // 收到 1.7：既容忍映射差异，又仍然拦得住"一路滑到下一页"（2）。
+            assertTrue("The page must follow the thumb, not jump at release: $maxPage", maxPage in 0.5f..1.7f)
             assertEquals(1, f.sliderSelected())
             assertEquals(1, f.pager.selectedPage)
             assertEquals(1f, f.pager.pagePosition, .0001f)

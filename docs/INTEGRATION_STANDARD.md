@@ -219,7 +219,7 @@
 - 翻页器、弹窗这类同一帧里会同时改 `translation` 和 `visibility` 的宿主，**必须**在两者**都**应用之后再通知。否则引擎会按半新半旧的几何采样一帧，出现一帧错位。
 - `notifyPositionChanged()` 很廉价，只是标记脏并按帧合并。同一帧里多次调用不会重复工作，宿主不需要自己节流；滚动的同步通知与它分开，不提前刷新尚未完成的动画变换。
 - 从 1.5.4 起，宿主**可以**传 `notifyPositionChanged(changedView)` 缩小到该 View 所在的已知窗口；它仍刷新该窗口内所有需要更新的表面，并非只刷新 View 子树。未知或脱离窗口的 View 使用原全窗口保底。旧无参入口继续有效；内置长按弹性交互自动传递窗口提示，宿主不必修改原接入。
-- 只是**表面自己被变换**、它下面的内容并没有滑动时（长按拖动排序的行、抬起缩放），宿主**应当**改用 `notifySurfaceTransformChanged(changedView)`：引擎照常按新原点重录，但**不**因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下。行拖动期间窗口滚动（含 `RecyclerView` 的自动滚动）同样不触发整窗抑制。内容真的在表面下方滑动时仍然用 `notifyPositionChanged` / `notifyScrollPositionChanged`。排序的接法见 §12.5。
+- 只是**表面自己被变换**、它下面的内容并没有滑动时（长按拖动排序的行、抬起缩放），宿主**应当**改用 `notifySurfaceTransformChanged(changedView)`：引擎照常按新原点重录，但**不**因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下。这条保证只覆盖"只有表面自己在动"的批次；一旦同一帧里混有真实滚动（窗口滚动监听或 `notifyScrollPositionChanged`，包括排序拖到边缘时 `RecyclerView` 的自动滚动），引擎照常整窗抑制——内容确实在玻璃下方移动，不抑制会把滞后一帧的截屏折射进玻璃。内容真的在表面下方滑动时仍然用 `notifyPositionChanged` / `notifyScrollPositionChanged`。排序的接法见 §12.5。
 - `onDispatchTouchEvent(event)` 的转发时机见 §2.1。
 
 ## 5. 表面
@@ -504,7 +504,7 @@ root（bindRoot）
   - 可选中文本；
   - 能通过触摸滚动的控件（滚动容器、带 `movementMethod` 的文本）。文字超出自身高度但不能滚动的普通 `TextView` 与按钮（大字号、高密度屏常见）仍参与弹性（自 1.4.4）。
 - **自己处理按压/拖动的控件必须打 `ElasticInteractionController.EXCLUDED_TAG`**，否则两套手势会互相抢。包括：`LumenNavigationBar`、`LumenSegmentScrubBar`、`ItemTouchHelper` 管理的列表行、宿主自己的拖动控件。`LumenSlider` 由引擎自动排除（§12.4）。
-- **自带手势的控件也可以让外层卡片一起形变**：给它打 `ElasticInteractionController.COOPERATIVE_TAG`（不要同时打 `EXCLUDED_TAG`，后者优先）。长按后拖动时，控件保留完整事件流（不发 CANCEL、不吞后续事件），形变由它外面最近一层有表面的卡片承担——卡片下沉、跟手、拉伸、回弹，控件自己的拖动、点击、选中照常进行。任何自管手势的控件都适用（引擎或宿主），包括 `LumenSegmentScrubBar`、`LumenSlider`、`SeekBar`；控件自己跟手位移或缩放不会让形变失效。快速拖动（按住不足 160ms 就移动）时全局弹性照常让位，只剩控件自己的手势。
+- **自带手势的控件也可以让外层卡片一起形变**：给它打 `ElasticInteractionController.COOPERATIVE_TAG`（不要同时打 `EXCLUDED_TAG`，后者优先）。长按后拖动时，控件保留完整事件流（不发 CANCEL、不吞后续事件），形变由它外面最近一层有表面的卡片承担——卡片下沉、跟手、拉伸、回弹，控件自己的拖动、点击、选中照常进行。任何自管手势的控件都适用（引擎或宿主），包括 `LumenSegmentScrubBar`、`LumenSlider`、`SeekBar`；控件自己跟手位移或缩放不会让形变失效。**协作控件必须自管禁止/放行父容器拦截**：控制器在协作态下不会替它在中途放行，只在终止路径（CANCEL / UP）放行；不自管的控件在本次手势内祖先不会接管，残留由下一个 `ACTION_DOWN` 的 `resetTouchState()` 复位。快速拖动（按住不足 160ms 就移动）时全局弹性照常让位，只剩控件自己的手势。
 - 普通装饰角标**应当**保持不可点击、不消费触摸，让命中继续落到图标或可点击包装；**不应**给它设置 `EXCLUDED_TAG`，该标记会阻断覆盖区域及其可点击祖先的弹性命中。需要图标与角标一起形变时，用共同的可点击包装或表面归属组承载两者；任意兄弟布局不会自动组成一个形变组。有独立手势的角标仍遵守上一条的自管控件排除规则。
 - 弹窗的内容容器会被呈现器打上 `CONTAINER_TAG`：容器可以承载参与弹性的控件，但点空白处时容器自己不形变。
 
@@ -547,7 +547,7 @@ root（bindRoot）
   - 横向超过 slop 才接管手势；竖向先动时让给父级滚动，本次手势不改值。放在 `ScrollView` / `RecyclerView` 里不需要额外处理。
   - 按压放大、两端拉伸（≤ 6dp）、数值气泡和 Prism 阴影画在边界外：直接宿主容器**必须** `clipChildren = false`、`clipToPadding = false`（§12.3）。
   - HDR 高光：滑块只在 API 34+ 读取显示器余量并输出扩展范围颜色；窗口的 `COLOR_MODE_HDR` **由宿主决定**，引擎不修改窗口设置。未开启时平台按 SDR 钳制，观感等同 SDR 回退。松手后淡出，静止时不占 HDR 余量。
-  - `Prism()` 的镜片不采样背景、不需要会话：引擎玻璃要求采样来源完全覆盖玻璃，滑块轨道大部分透明，采样只会得到回退色块；镜片改为自绘放大轨道，轨道以外透出真实背景。`Skin(lumen)` 的槽体随轨道层变换自动通知 `lumen.notifyPositionChanged(slider)`。宿主在没有布局的情况下移动滑块时调用 `slider.notifyPositionChanged()`。
+  - `Prism()` 的镜片不采样背景、不需要会话：引擎玻璃要求采样来源完全覆盖玻璃，滑块轨道大部分透明，采样只会得到回退色块；镜片改为自绘放大轨道，轨道以外透出真实背景。`Skin(lumen)` 的槽体随轨道层变换自动通知 `lumen.notifySurfaceTransformChanged(slider)`（槽体只是自己被变换，下方内容没有滑动，见 §4）。宿主在没有布局的情况下移动滑块时调用 `slider.notifyPositionChanged()`。
   - 销毁时调用 `slider.dispose()`（关闭它创建的 Fluent 控制器）；值监听在拖动中逐档回调，需要"松手才提交"的设置用 `setOnSlideListener` 的 `onSlideFinished`。
 
 ### 12.5 列表拖拽排序（`lumen-controls`）
@@ -569,8 +569,9 @@ root（bindRoot）
   `ItemTouchHelper` 逐帧写 `translationX/Y`，`ReorderDepthMotion` 逐帧写 `scaleX/Y` 与透明度，都不重录显示列表；
   不通知的话玻璃采样停在旧原点，放手后才一次性对齐，行背景会跳一下。用 `ReorderDepthMotion` 时**必须**同时设
   它的 `onVisualMovement`：落地回弹比回调自己的尾帧窗口长。不接则不产生任何逐帧回调。
-- 排序用 `notifySurfaceTransformChanged` 而不是 `notifyPositionChanged`：行自己被拖动，下面的内容并没有滑动，
+- 排序用 `notifySurfaceTransformChanged` 而不是 `notifyPositionChanged`：行自己被拖动、下面的内容并没有滑动时，
   引擎只按新原点重录，**不**因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下。
+  注意这条只在"纯变换"批次成立：拖到边缘触发 `RecyclerView` 自动滚动时属于真实滚动，引擎照常整窗抑制（见 §4）。
 
 ## 13. 打开、关闭与可打断动画（`lumen-motion`）
 
