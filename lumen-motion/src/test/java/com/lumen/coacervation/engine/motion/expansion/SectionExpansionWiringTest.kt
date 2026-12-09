@@ -18,8 +18,14 @@ class SectionExpansionWiringTest {
 
     // 来源工程还断言了宿主侧"展开/收起必须委托给控制器并接上位移通知"——那是宿主义务，
     // 见 docs/INTEGRATION_STANDARD.md §13.7。
-    private fun source(relative: String): String =
-        MotionSource.file(relative.substringAfterLast('/').removeSuffix(".kt"))
+    // 只接受简单文件名：MotionSource.file 按简单文件名解析，旧的 substringAfterLast 会把目录前缀
+    // 悄悄丢掉——带前缀的写法看起来在断言来源工程的路径，实际什么都没校验。直接判失败，别让死路径继续存在。
+    private fun source(fileName: String): String {
+        require(!fileName.contains('/')) {
+            "pass a bare file name; '$fileName' would silently drop its directory prefix and assert nothing"
+        }
+        return MotionSource.file(fileName.removeSuffix(".kt"))
+    }
 
 
     @Test fun deckDepthProjectsRecoilAndPreservesHostProperties() {
@@ -85,7 +91,7 @@ class SectionExpansionWiringTest {
     }
 
     @Test fun controllerNotifiesTheRendererOnEveryFrame() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val frameBody = controller.after("override fun onPreDraw(): Boolean")
             .before("private fun applyScrollFollow()")
         assertTrue("先落地本帧位移，再通知皮肤读取位置",
@@ -97,7 +103,7 @@ class SectionExpansionWiringTest {
     }
 
     @Test fun collapseDefersOffsetResetUntilLayoutLands() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val finishBody = controller.after("private fun finish(")
             .before("/** 无动画直达")
         assertTrue("收尾必须把 content 置回 GONE",
@@ -115,7 +121,7 @@ class SectionExpansionWiringTest {
     }
 
     @Test fun controllerDrivesCardClipAndSiblingGlideFromOneProgress() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         assertTrue("卡片下边缘必须由逐帧圆角 outline 驱动（矩形 clipBounds 会切成直边截断）",
             controller.contains("clipToOutline") && controller.contains("invalidateOutline"))
         assertTrue("兄弟控件必须走 translationY 滑行（而非逐帧 relayout）",
@@ -139,7 +145,7 @@ class SectionExpansionWiringTest {
      * （与动画中段同量级），热区 y2666–3168 全在外层「净化」大卡的下边缘上。
      */
     @Test fun everyShrinkingAncestorIsClippedAlongWithTheCard() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val capture = controller.after("private fun captureActors()")
             .substringBefore("private fun clipLayer(", "MISSING")
         assertTrue("captureActors 必须能取到（函数名或结构变了就要同步这条护栏）",
@@ -173,7 +179,7 @@ class SectionExpansionWiringTest {
      * 下一轮 capture 读到的"原值"仍是这个假 provider，重启进程前每次展开都重演。
      */
     @Test fun theOutlineOriginalIsRecordedOncePerViewAndRestoredByTheLastOwner() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         assertTrue("原值必须落在按 View 共用的登记表里，不能每个控制器各存一份",
             controller.contains("WeakHashMap<View, ClipTakeover>"))
         val takeover = controller.after("private class ClipTakeover(")
@@ -204,7 +210,7 @@ class SectionExpansionWiringTest {
      * 与 2026-09-21（十一）承载层那条同源：正在被画的矩形必须交给 drawable。
      */
     @Test fun clippedSurfacesAreReboundedToTheRectBeingDrawn() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val takeover = controller.after("private class ClipTakeover(")
             .substringBefore("private var clipLayers", "MISSING")
         assertTrue(takeover != "MISSING")
@@ -220,7 +226,7 @@ class SectionExpansionWiringTest {
      * 动画放完被瞬间拉上去"（2026-09-22 用户报告）。钳制必须提前摊到整条动画上。
      */
     @Test fun theViewportRidesTheCollapseInsteadOfBeingClampedAtTheEnd() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val follow = controller.after("private class ScrollFollow(")
             .substringBefore("private companion object", "MISSING")
         assertTrue(follow != "MISSING")
@@ -236,7 +242,7 @@ class SectionExpansionWiringTest {
      * alpha≈0.23），收尾 GONE 时"啪"地消失。
      */
     @Test fun theRevealEdgeIsMeasuredOnTheContentItself() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         val apply = controller.after("private fun apply(offsets: MotionOffsets)")
             .substringBefore("private fun applyClip(", "MISSING")
         assertTrue(apply != "MISSING")
@@ -251,7 +257,7 @@ class SectionExpansionWiringTest {
      * 拦的是"接了却没走落地窗口 / 反转时留着上一段的余势 / 无动画直达时留下半截形变"。
      */
     @Test fun recoilIsOptInAndLandsOnTheHeaderWhenFolding() {
-        val controller = source("ui/activity/SectionExpansionController.kt")
+        val controller = source("SectionExpansionController.kt")
         assertTrue("不接就完全没有回弹：开关默认关闭", controller.contains("recoil: Boolean = false"))
         assertTrue("回弹必须全程压在卡片上——标题行没有边框，压它会让边框在交接那一帧跳",
             controller.contains("private fun startRecoil(expanding: Boolean)"))

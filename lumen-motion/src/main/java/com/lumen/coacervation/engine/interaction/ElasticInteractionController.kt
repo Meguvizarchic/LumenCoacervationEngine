@@ -32,8 +32,8 @@ import com.lumen.coacervation.engine.touch.GlowConfig
 import com.lumen.coacervation.engine.touch.GlowFrame
 import com.lumen.coacervation.engine.touch.GlowState
 import com.lumen.coacervation.engine.touch.TouchGlowRenderer
-import com.lumen.coacervation.engine.touch.reachablePileRoomPx
 import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.reachablePileRoomFor
 import java.lang.ref.WeakReference
 
 /**
@@ -1234,14 +1234,8 @@ public class ElasticInteractionController(
             // 可触达空间：控件贴屏幕边缘时触点走不满 pileRefPx——把剩余空间交给策略层
             // 压缩满额行程，贴边控件也能堆出完整"集中"。getLocationOnScreen 取实时屏位
             // （含当前平移），与当前系触点自洽：最大可达越界 = 当前边→屏缘距离。
-            view.getLocationOnScreen(screenLoc)
-            val metrics = view.resources.displayMetrics
-            frame.pileRoomPx = reachablePileRoomPx(
-                screenLoc[0], screenLoc[1],
-                screenLoc[0] + view.width, screenLoc[1] + view.height,
-                metrics.widthPixels, metrics.heightPixels,
-                touchX, touchY, width, height
-            )
+            // 取数口径与底栏/scrub 条的光晕共用 [reachablePileRoomFor]。
+            frame.pileRoomPx = view.reachablePileRoomFor(screenLoc, touchX, touchY, width, height)
             state.update(frame, dt, radius, baseAlpha, config)
             invalidateSelf()
         }
