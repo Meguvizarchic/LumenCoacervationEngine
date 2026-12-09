@@ -21,11 +21,11 @@
 
 ## 快速接入
 
-Maven Central 上的 `1.6.4` 支持 Android 8.1 及以上（API 27），应用编译使用 Android SDK 37 或更高版本。所选的 Lumen 模块使用同一版本（`lumen-*` 不在 `meguviz-bom:1.2.0` 管理列表内；使用 `lumen-bridge-meguviz-android:1.6.2` 时再配合引入 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。
+Maven Central 上的 `1.6.5` 支持 Android 8.1 及以上（API 27），应用编译使用 Android SDK 37 或更高版本。所选的 Lumen 模块使用同一版本（`lumen-*` 不在 `meguviz-bom:1.2.0` 管理列表内；使用 `lumen-bridge-meguviz-android:1.6.2` 时再配合引入 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。
 
 ```kotlin
 dependencies {
-    implementation("io.github.jichuo1:lumen-engine:1.6.4")
+    implementation("io.github.jichuo1:lumen-engine:1.6.5")
 }
 ```
 

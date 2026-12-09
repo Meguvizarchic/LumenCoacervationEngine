@@ -3,7 +3,7 @@
 本引擎通过 Maven Central（`io.github.jichuo1:<模块>:<版本>`）、JitPack（`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`）以及 Release 附件中的本地仓库包（`com.lumen.coacervation.engine:<模块>:<版本>`）分发。自 `1.6.2` 起，全套核心/扩展模块及可选 `lumen-bridge-meguviz-android` 均已发布到 Maven Central（使用已验证的命名空间 `io.github.jichuo1`）：
 
 ```kotlin
-implementation("io.github.jichuo1:lumen-engine:1.6.4")
+implementation("io.github.jichuo1:lumen-engine:1.6.5")
 ```
 
 仓库里的源码、默认 `lumen.group` 和 JitPack 坐标都不变；Central 的坐标只在构建时用 `-Plumen.group=io.github.jichuo1` 覆盖。
@@ -35,24 +35,24 @@ implementation("io.github.jichuo1:lumen-engine:1.6.4")
 1. 运行 `Central bundle` 工作流（只能在 main 上）：
 
    ```bash
-   gh workflow run central-bundle.yml --repo jichuo1/LumenCoacervationEngine -f tag=1.6.4
+   gh workflow run central-bundle.yml --repo Meguvizarchic/LumenCoacervationEngine -f tag=1.6.5
    ```
 
    默认 `group=io.github.jichuo1`。它会从 tag 检出源码、运行本工具的单元测试、构建九个模块、打包并校验，上传 artifact `central-bundle-<tag>`（保留 14 天）。
 2. 下载未签名的 bundle：
 
    ```bash
-   gh run download <run-id> --repo jichuo1/LumenCoacervationEngine -n central-bundle-1.6.4
+   gh run download <run-id> --repo Meguvizarchic/LumenCoacervationEngine -n central-bundle-1.6.5
    ```
 
 3. 在本机签名（需要 GnuPG；口令由 gpg-agent 向你询问）：
 
    ```bash
-   python tools/central_bundle.py sign --bundle lumen-central-1.6.4-unsigned.zip --group io.github.jichuo1 --tag 1.6.4 --key <KEYID或邮箱> --output lumen-central-1.6.4-signed.zip
+   python tools/central_bundle.py sign --bundle lumen-central-1.6.5-unsigned.zip --group io.github.jichuo1 --tag 1.6.5 --key <KEYID或邮箱> --output lumen-central-1.6.5-signed.zip
    ```
 
    签完会用 `gpg --verify` 逐个核对 `.asc`，并打印所用密钥的指纹。
-4. 在 Central Portal 的 Publish 页上传 `lumen-central-1.6.4-signed.zip`，等校验通过后发布。
+4. 在 Central Portal 的 Publish 页上传 `lumen-central-1.6.5-signed.zip`，等校验通过后发布。
 
 ## bundle 的内容
 

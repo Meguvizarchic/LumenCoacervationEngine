@@ -2,12 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 `docs/VERSIONING.md`。
 
-## [Unreleased]
+## [1.6.5] - 2026-12-10
 
 ### 新增
 
+- 排序拖动逐帧通知引擎刷新采样原点：`LumenReorderCallback` 新增可选 `onVisualMovement: ((View) -> Unit)?`（被拖行拖动、回位与还原的每一帧回调，不传则不产生任何逐帧回调），`ReorderDepthMotion` 新增同名属性（拾起/下落弹簧与落地回弹的每一帧）。此前被拖行的位移与缩放只改 RenderNode、不重录显示列表，玻璃采样停在旧原点，放手后才一次性对齐。
+- `LumenActivityDelegate.notifySurfaceTransformChanged(changedView)`（`GlowEngine` 同名方法默认转发到 `notifyPositionChanged(changedView)`）：用于「只是这个表面自己被变换、下面的内容没有滑动」的场景。引擎照常按新原点重录，并通过刷新批次的 `TRANSFORM` 标记避免把整窗切到稳定底图并降级着色；内容真的在表面下方滑动时仍用 `notifyPositionChanged` / `notifyScrollPositionChanged`。
 - `LumenSegmentScrubBar.onVisualMovement: ((View) -> Unit)?`：本控件与滑块的位移/缩放真的变了的那一帧回调，宿主接 `notifySurfaceTransformChanged`（§4）；不接则不产生任何回调。
 - `LumenNavigationBar` 的棱镜帧（`prismFrame()`）现在会在选中框真的移动时触发 `onVisualMovement()`——宿主把引擎表面接到选中框上时采样原点跟着走；已接该回调的宿主会多收棱镜逐帧回调。
+- 可选桥 `lumen-bridge-meguviz-android`（默认不进常规构建，见 `docs/MEGUVIZ_BRIDGE.md`）：Activity 上一行接入 `openLumenSurfaces()`，已有窗口会话的宿主用 `WindowSession.openLumenSurfaces()`；仅在 `-Plumen.meguviz=true` 构建时参与，CI、JitPack 与不用 Meguviz 的宿主不受影响。
 
 ### 行为变化
 
@@ -17,28 +20,19 @@
 
 ### 修复
 
-- 快速上下滑动时文字会在控件上下侧若隐若现：1.6.5 引入的 300ms「表面变换活跃窗口」把真实滚动也豁免掉了整窗实时采样抑制，而全局长按弹性在每次按下与每次让位都会续期这个窗口，连续滑动时几乎全程落在豁免内，滞后一帧的截屏继续被折射进玻璃。窗口已删除：真实滚动（窗口滚动监听、`notifyScrollPositionChanged`）恢复无条件抑制；「只是表面自己被变换」不换源的保证改由刷新批次的 TRANSFORM 标记承担（`notifySurfaceTransformChanged` 不再续期时间窗）。取舍：排序拖到边缘触发 RecyclerView 自动滚动时现在会整窗抑制（内容确实在玻璃下移动），快速滑动恢复抑制与降级着色。
-- 分段滑块长按拖动不再被页面纵向滚动抢走：新增 `AncestorIntercept` 沿祖先链逐层重立/放行禁止拦截；翻页器外部拖动期间不再放行它不拥有的禁令；弹性控制器只在终止路径放行，中途 `clear()` 不再替协作控件放行。
+- 协作模式的几何印章把「控件仍可用」写反成 `v.isEnabled`，导致任何可用控件的长按拖拽捕获整体失效；现改回 `!v.isEnabled`，并补了契约断言。
+- 快速上下滑动时文字会在控件上下侧若隐若现：删除临时引入的 300ms「表面变换活跃窗口」，真实滚动（窗口滚动监听、`notifyScrollPositionChanged`）恢复无条件抑制，表面自身变换不换源由刷新批次的 `TRANSFORM` 标记承担。
+- 分段滑块长按拖动不再被页面纵向滚动抢走：新增 `AncestorIntercept` 沿祖先链逐层重立/放行禁止拦截；翻页器与弹性控制器严格按所有权放行。
 - 局部会话的窗口级监听收窄后不再漏掉目标自身的位移或尺寸变化（否则软件采样会停在前一位置采到的纹理上）。
+- 渲染引擎全面加固：修复 `LiquidBlurBackendApi31` 共享 RenderNode 透明度串扰、`LiquidActivityRenderer` 静态宿主/失焦/退回半透明的实时取样门控与观察者安全移除、`LiquidStretchViewport` 嵌套滚动轴与未启动停滞释放、`LiquidChoiceDrawable` / `LumenControlOutline` / `LumenFluentControl` / `LumenMicaBackdrop` / `LumenPrismGlass` 材质浓度与边界一致性，以及 `GlowBackdropTarget` 与 `LumenSurfaceLegibilityController` 采样生命周期。
+- 动效与控件全面加固：修复 `LumenSegmentScrubBar` 无障碍语义与热路径重排、`LumenSlider` / `LumenNavigationBar` / `LumenMorphTile` 状态与动画时长倍率一致性、`LumenSurfaceInteraction` 浮动 VTO 与重力光源滤波、`ElasticInteractionController` 祖先裁剪去重与逆序归还、API 29 系统手势边距独立封装（`SystemGestureInsetsApi29`），以及 `LumenModalPresenter` 取消/窗口销毁清理。
+- 扩展模块加固：`lumen-compose` 改用非抛异常 `tryBindTarget`、修复浮动 VTO 与取消回弹并保持外层 `lumenElastic()` 与内层 `clickable` 协作；`lumen-effects` / `lumen-assets*` / `lumen-controls` / `lumen-bridge-meguviz-android` 补齐生命周期与异常边界守卫。
 
 ### 性能
 
-- 局部会话的窗口级布局/滚动监听只在源或目标真的变化时失效采样器，不再让无关子树把整组置脏重录；draw 路径的自反馈判定与尾部矩阵按帧缓存，`draw(id)` 改二分查找。
-- 采样器的条目遍历、分组与拆分、悬浮栏的边遍历改索引与复用缓冲，消除每帧/每批分配。
-- 触点光晕可达空间的重复实现收敛为 `TouchGlowPileRoom.reachablePileRoomFor`。
-
-## [1.6.5] - 2026-12-08
-
-### 新增
-
-- 排序拖动逐帧通知引擎刷新采样原点：`LumenReorderCallback` 新增可选 `onVisualMovement: ((View) -> Unit)?`（被拖行拖动、回位与还原的每一帧回调，不传则不产生任何逐帧回调），`ReorderDepthMotion` 新增同名属性（拾起/下落弹簧与落地回弹的每一帧）。此前被拖行的位移与缩放只改 RenderNode、不重录显示列表，玻璃采样停在旧原点，放手后才一次性对齐。
-- `LumenActivityDelegate.notifySurfaceTransformChanged(changedView)`（`GlowEngine` 同名方法默认转发到 `notifyPositionChanged(changedView)`）：用于"只是这个表面自己被变换、下面的内容没有滑动"的场景（长按拖动排序的行）。引擎照常按新原点重录，但不因此把整窗切到稳定底图并降级着色——否则顶/底栏的玻璃会在一次行拖动里整组换源闪一下；行拖动期间窗口滚动（含 RecyclerView 自动滚动）同样不触发整窗抑制。内容真的在表面下方滑动时仍用 `notifyPositionChanged` / `notifyScrollPositionChanged`。
-
-### 修复
-
-- 协作模式的几何印章把"控件仍可用"写反成 `v.isEnabled`，任何可用控件的每一次长按都被判成已变化，长按拖拽捕获整体失效（远端四档模拟器冒烟大面积失败）。现改回 `!v.isEnabled`，并补了契约断言。
-
-- 可选桥 `lumen-bridge-meguviz-android`（未发布，默认不进构建，`docs/MEGUVIZ_BRIDGE.md`）：Activity 上一行接入 `openLumenSurfaces()`（自动打开只读窗口会话并交给生命周期；重复调用返回同一会话，参数冲突、非主线程、Activity 已销毁或不是 LifecycleOwner 时直接报错；默认配色跟随深浅色），已有窗口会话的宿主用 `WindowSession.openLumenSurfaces()`；会话随窗口会话关闭，不另登记 Activity 回调；版本由 `platform(meguviz-bom)` 对齐。Meguviz 1.2.0 上 Maven Central 之前只在 `-Plumen.meguviz=true` 的本地构建里存在，CI、JitPack 与不用 Meguviz 的宿主不受影响。Sample 同时多一个演示页 `MeguvizBridgeActivity` 与设备测试 `MeguvizBridgeTest`、`MeguvizBridgeBenchmarkTest`：只用 Lumen、各自管理、桥接三种写法在 Xiaomi 2210132C 上的卡片窗口像素逐个相同（含退到后台再回来），首帧、滚动帧 p50/p90、静止与后台唤醒、PSS、接入分配与冷启动没有可分辨的差别。
+- 局部会话的窗口级布局/滚动监听只在源或目标真的变化时失效采样器；draw 路径的自反馈判定与尾部矩阵按帧缓存，`draw(id)` 改二分查找。
+- 采样器、悬浮栏、局部可读性控制器、`LiquidRefreshRateController`、`LumenControlShadow`、`PrismHighlightApi33` 与 `LumenElasticModifier` 消除逐帧集合/着色器/回调分配。
+- 触点光晕可达空间的重复实现收敛为 `TouchGlowPileRoom.reachablePileRoomFor`；多处批处理路径共享 `withAncestorMemo` 祖先链缓存。
 
 ## [1.6.4] - 2026-12-06
 

@@ -25,7 +25,7 @@
 宿主**应当**按下面的优先级选一种方式接入：
 
 1. **Maven 坐标**。模块名相同、group 随渠道不同；版本取最新的 Release 或 `CHANGELOG.md`，所选模块**必须**使用同一个版本：
-   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.4` 全系列模块已发布到 Central，可选 `lumen-bridge-meguviz-android` 仍以 `1.6.2` 为准；发布流程见 `CENTRAL_PUBLISHING.md`）；
+   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.5` 全系列模块已发布到 Central，可选 `lumen-bridge-meguviz-android` 仍以 `1.6.2` 为准；发布流程见 `CENTRAL_PUBLISHING.md`）；
    - JitPack：`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`，仓库 `maven("https://jitpack.io")`；
    - 本地仓库：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
 

@@ -43,7 +43,7 @@
 
 | 文档 | 快照对象 |
 |---|---|
-| [RELEASE_1.6.5_REVIEW.md](RELEASE_1.6.5_REVIEW.md) | 排序逐帧通知与表面自身变换入口的发布审阅：长按捕获回归、内联滑块采样器抢跑修复、门禁与远端冒烟现状（冒烟全绿前不打 tag） |
+| [RELEASE_1.6.5_REVIEW.md](RELEASE_1.6.5_REVIEW.md) | 表面自身变换与逐帧通知、协作手势修复、全仓库多维对抗审查加固及远端四档模拟器冒烟回归修复的发布审阅 |
 | [RELEASE_1.6.4_REVIEW.md](RELEASE_1.6.4_REVIEW.md) | 按压每帧推进上限与缺口冲量补齐的发布审阅：1.6.3 tag 冒烟偶发失败的原因、补丁修复与新增设备用例 |
 | [RELEASE_1.6.3_REVIEW.md](RELEASE_1.6.3_REVIEW.md) | 落地回弹统一后端与全局调参、排序海拔、外扩/浮移间隙预算与绝对平移让位的发布审阅，含真机验证与一项既有 API 37 裁剪用例对照 |
 | [RELEASE_1.6.2_REVIEW.md](RELEASE_1.6.2_REVIEW.md) | 局部会话 forActivity/ensure、进程内共享着色程序与内存压力释放等发布审阅 |
