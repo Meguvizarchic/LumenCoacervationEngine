@@ -160,4 +160,41 @@ class LiquidPerformanceLifecycleRegressionTest {
             assertTrue(afterStop * 3 == before)
         }
     }
+
+    /**
+     * 反复开闭弹窗或透明 Activity 会反复触发窗口失焦作废在途截图：即使游标漂移到任意槽位，
+     * 选槽逻辑也绝不能选中当前绑定的实时缓冲或上一帧刚解绑的缓冲，避免与 RenderThread 并发竞态。
+     */
+    @Test fun driftedCursorAndInvalidationsNeverSelectBoundOrPreviousRealtimeBuffer() {
+        withRenderer({ w, h -> Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }) { activity, renderer, _, _ ->
+            call(renderer, "onActivityStarted")
+            val root = View(activity).apply { layout(0, 0, 1080, 2340) }
+            val allocate = renderer.javaClass.getDeclaredMethod("ensureRealtimeCaptureSources", View::class.java)
+                .apply { isAccessible = true }
+            val select = renderer.javaClass.getDeclaredMethod("selectWritableCaptureIndex", List::class.java)
+                .apply { isAccessible = true }
+            val rewind = renderer.javaClass.getDeclaredMethod(
+                "rewindUnusedCaptureIndex",
+                Class.forName("com.lumen.coacervation.engine.liquid.LiquidBackdropSource")
+            ).apply { isAccessible = true }
+            val sources = requireNotNull(allocate.invoke(renderer, root) as List<*>)
+            assertEquals(3, sources.size)
+
+            field(renderer, "realtimeBackdropSource").set(renderer, sources[0])
+            field(renderer, "previousRealtimeBackdropSource").set(renderer, sources[2])
+
+            // 无论游标漂移到哪个槽（0/1/2），都只能选中唯一安全槽 1。
+            for (drifted in 0..5) {
+                field(renderer, "realtimeCaptureNextIndex").setInt(renderer, drifted)
+                assertEquals(1, select.invoke(renderer, sources))
+            }
+
+            // 未绑定槽 1 作废回退后游标应回到 1；试图对已绑定槽 0 回退必须被忽略。
+            field(renderer, "realtimeCaptureNextIndex").setInt(renderer, 2)
+            rewind.invoke(renderer, sources[1])
+            assertEquals(1, read(renderer, "realtimeCaptureNextIndex"))
+            rewind.invoke(renderer, sources[0])
+            assertEquals(1, read(renderer, "realtimeCaptureNextIndex"))
+        }
+    }
 }

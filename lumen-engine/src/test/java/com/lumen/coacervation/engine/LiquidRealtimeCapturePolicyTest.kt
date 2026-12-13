@@ -158,4 +158,55 @@ class LiquidRealtimeCapturePolicyTest {
         // 纯 RenderThread 动画不经 UI 线程绘制，兜底探测把滞后上限钉在 1 秒以内。
         assertTrue(LiquidRealtimeCapturePolicy.IDLE_PROBE_MS in 250L..1000L)
     }
+
+    /**
+     * 三缓冲选槽不变量（1.6.6 反复开闭面板/透明页撕裂回归）：
+     * 轮转游标在任意位置（含连续作废/失败导致漂移）都不得选中当前已绑定或上一帧刚解绑的槽位。
+     */
+    @Test
+    fun `triple buffer selection never overwrites bound or previous frame slots`() {
+        // 初始空绑定：按游标顺序轮转。
+        assertEquals(0, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 0, -1, -1, -1))
+        assertEquals(1, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 1, 0, 0, -1))
+        assertEquals(2, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 2, 1, 1, 0))
+        assertEquals(0, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 0, 2, 2, 1))
+
+        // 模拟连续多次失焦作废或失败把游标推到任意值：只剩唯一空闲槽 1，必须始终命中 1。
+        for (preferred in -3..9) {
+            assertEquals(
+                "preferred=$preferred must skip bound=0 and previous=2",
+                1,
+                LiquidRealtimeCapturePolicy.selectWritableBufferIndex(
+                    bufferCount = 3,
+                    preferredIndex = preferred,
+                    boundIndex = 0,
+                    backendBoundIndex = 0,
+                    previousBoundIndex = 2
+                )
+            )
+        }
+
+        // 滚动抑制期后端绑在稳定底图（backendBoundIndex = -1），保留最新实时槽 2 与上一帧 GPU 槽 1，只写槽 0。
+        for (preferred in 0..5) {
+            assertEquals(
+                0,
+                LiquidRealtimeCapturePolicy.selectWritableBufferIndex(
+                    bufferCount = 3,
+                    preferredIndex = preferred,
+                    boundIndex = 2,
+                    backendBoundIndex = -1,
+                    previousBoundIndex = 1
+                )
+            )
+        }
+
+        // 极端三槽各异时，只能退而写最旧的 previousBoundIndex，绝不能写 boundIndex 或 backendBoundIndex。
+        assertEquals(2, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 0, 0, 1, 2))
+        assertEquals(2, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(3, 1, 0, 1, 2))
+
+        // 缓冲不足或全部被占时绝不覆写已绑定槽。
+        assertEquals(1, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(2, 0, 0, 0, 1))
+        assertEquals(-1, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(1, 0, 0, 0, -1))
+        assertEquals(-1, LiquidRealtimeCapturePolicy.selectWritableBufferIndex(0, 0, -1, -1, -1))
+    }
 }

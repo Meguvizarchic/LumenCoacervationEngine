@@ -425,6 +425,11 @@ internal class LiquidActivityRenderer(
     private val feedback = LiquidFeedbackSuppressor(paddingPx = parameters.effectPaddingDp * density)
     private var backdropSource: LiquidBackdropSource? = null
     private var realtimeBackdropSource: LiquidBackdropSource? = null
+    /**
+     * 上一次绑定给后端的实时截图：新截图刚绑定时，RenderThread / GPU 仍可能正在回放引用它的上一帧
+     * 显示列表。三缓冲选槽（[selectWritableCaptureIndex]）优先避开它，守住两帧安全间距。
+     */
+    private var previousRealtimeBackdropSource: LiquidBackdropSource? = null
     private var realtimeCaptureSources: List<LiquidBackdropSource> = emptyList()
     private var realtimeCaptureNextIndex = 0
     private val captureRequests = LiquidCaptureRequestState()
@@ -804,6 +809,7 @@ internal class LiquidActivityRenderer(
         }
         sources.forEach { if (it !== bound) it.close() }
         realtimeCaptureSources = listOf(bound)
+        previousRealtimeBackdropSource = null
         realtimeCaptureNextIndex = 0
         releaseSuppressionUnderlay()
     }
@@ -1634,6 +1640,10 @@ internal class LiquidActivityRenderer(
             effectProfile != LiquidEffectProfile.REALTIME_CAPTURE) return
         val stable = backdropSource
         if (stable == null || stable.isClosed) return
+        // 切回稳定底图前记住刚从后端撤下的实时缓冲：上一帧显示列表可能还在 GPU 上读它。
+        backends.lastBoundBackdrop?.takeIf { it.isRealtime && !it.isClosed }?.let {
+            previousRealtimeBackdropSource = it
+        }
         realtimeSamplingSuppressed = true
         bindPreparedBackendsToBackdrop(stable)
         invalidateRegisteredSurfaces()
@@ -2109,9 +2119,14 @@ internal class LiquidActivityRenderer(
         }
         val captureSources = ensureRealtimeCaptureSources(root) ?: return
         val stable = backdropSource?.takeIf { !it.isClosed } ?: return
-        val sourceIndex = realtimeCaptureNextIndex.mod(captureSources.size)
+        // 严守三缓冲不变量：绝不写入当前已绑定或上一帧仍可能被 RenderThread 引用的缓冲。
+        val sourceIndex = selectWritableCaptureIndex(captureSources)
+        if (sourceIndex < 0) {
+            realtimeNextCaptureNanos = frameTimeNanos +
+                LiquidRealtimeCapturePolicy.RETRY_DELAY_MS * NANOS_PER_MILLISECOND
+            return
+        }
         val captureSource = captureSources[sourceIndex]
-        realtimeCaptureNextIndex = (sourceIndex + 1).mod(captureSources.size)
 
         root.getLocationInWindow(realtimeRootLocation)
         realtimeCaptureSourceRect.set(
@@ -2126,6 +2141,7 @@ internal class LiquidActivityRenderer(
             root, captureSource, rootScreenLocation[0], rootScreenLocation[1], surfaceViews
         )
         val ticket = captureRequests.begin() ?: return
+        realtimeCaptureNextIndex = (sourceIndex + 1).mod(captureSources.size)
         // 基准在发起时冻结：单飞期间不会有提交改绑，后台比较的正是此刻绑定给后端的那张。
         val baseline = realtimeBackdropSource?.takeIf {
             it !== captureSource && !it.isClosed && backends.lastBoundBackdrop === it
@@ -2173,6 +2189,7 @@ internal class LiquidActivityRenderer(
             root == null || boundRoot !== root || root.width != request.width || root.height != request.height ||
             request.source.isClosed || request.stableBackdrop !== backdropSource
         ) {
+            rewindUnusedCaptureIndex(request.source)
             if (!canRunRealtimeCapture() && !realtimeIdle) stopRealtimeOnNoSurfaces()
             return
         }
@@ -2196,6 +2213,7 @@ internal class LiquidActivityRenderer(
                     // 沿用探测结论的截图里是未抑制的原始像素；既然判为有变化要被使用，先恢复成抑制后的
                     // 像素：复用的前提保证"抑制后 == 基准"，从基准逐像素复制即得到完全相同的结果。
                     if (!unchanged && request.reusedProbe && !restoreSuppressedFromBaseline(request)) {
+                        rewindUnusedCaptureIndex(captureSource)
                         refreshRate.resetThroughput()
                         realtimeNextCaptureNanos = System.nanoTime()
                         return
@@ -2228,10 +2246,14 @@ internal class LiquidActivityRenderer(
                     // 玻璃区域没变的这张不代表活跃期的采集吞吐，与相同截图一样只重置统计。
                     if (glassUnchanged) refreshRate.resetThroughput()
                     else applyCaptureThroughputSample(request.copyCompletedNanos)
+                    val previouslyBound = backends.lastBoundBackdrop?.takeIf { it.isRealtime && !it.isClosed }
                     realtimeBackdropSource = captureSource
                     // 截图发起后开始的滚动会把这帧变成过期采样：保留缓冲但暂不绑定，
                     // 等位移静默后的下一帧采集再切回实时。
                     if (!realtimeSamplingSuppressed) {
+                        if (previouslyBound != null && previouslyBound !== captureSource) {
+                            previousRealtimeBackdropSource = previouslyBound
+                        }
                         bindPreparedBackendsToBackdrop(captureSource)
                     }
                     invalidateRealtimeCaptureConsumers()
@@ -2240,7 +2262,8 @@ internal class LiquidActivityRenderer(
                 }
             }
 
-            // 失败会拉长下一次完成间隔，不能算进稳态吞吐。
+            // 失败会拉长下一次完成间隔，不能算进稳态吞吐；未绑定的槽位退回轮转游标。
+            rewindUnusedCaptureIndex(captureSource)
             refreshRate.resetThroughput()
             if (result != PixelCopy.ERROR_SOURCE_NO_DATA) realtimeCaptureFailureCount += 1
             if (LiquidRealtimeCapturePolicy.shouldSuspend(realtimeCaptureFailureCount)) {
@@ -2348,6 +2371,35 @@ internal class LiquidActivityRenderer(
         refreshRate.onCaptureCompleted(completionNanos, boundRoot)
     }
 
+    /** 挑选既未绑定给后端、也非上一帧已绑定缓冲的可写槽位，防止并发覆写 RenderThread 正在采样的位图。 */
+    private fun selectWritableCaptureIndex(captureSources: List<LiquidBackdropSource>): Int {
+        val index = LiquidRealtimeCapturePolicy.selectWritableBufferIndex(
+            bufferCount = captureSources.size,
+            preferredIndex = realtimeCaptureNextIndex,
+            boundIndex = indexOfSource(captureSources, realtimeBackdropSource),
+            backendBoundIndex = indexOfSource(captureSources, backends.lastBoundBackdrop),
+            previousBoundIndex = indexOfSource(captureSources, previousRealtimeBackdropSource)
+        )
+        return if (index in captureSources.indices && !captureSources[index].isClosed) index else -1
+    }
+
+    /** 未被绑定发布的缓冲退回轮转游标，避免连续作废或失败把游标推向正在显示的槽位。 */
+    private fun rewindUnusedCaptureIndex(source: LiquidBackdropSource) {
+        if (source.isClosed || source === realtimeBackdropSource || source === backends.lastBoundBackdrop ||
+            source === previousRealtimeBackdropSource
+        ) return
+        val index = indexOfSource(realtimeCaptureSources, source)
+        if (index >= 0) realtimeCaptureNextIndex = index
+    }
+
+    private fun indexOfSource(sources: List<LiquidBackdropSource>, target: LiquidBackdropSource?): Int {
+        if (target == null) return -1
+        for (index in sources.indices) {
+            if (sources[index] === target) return index
+        }
+        return -1
+    }
+
     private fun ensureRealtimeCaptureSources(root: View): List<LiquidBackdropSource>? {
         val width = root.width
         val height = root.height
@@ -2427,6 +2479,7 @@ internal class LiquidActivityRenderer(
         clearScrollSuppression()
         val stableBackdrop = backdropSource
         realtimeBackdropSource = null
+        previousRealtimeBackdropSource = null
         backends.forgetBindings()
         // 缓冲尺寸变化会改变单次回读成本，旧吞吐样本不再代表当前配置。
         refreshRate.resetThroughput()

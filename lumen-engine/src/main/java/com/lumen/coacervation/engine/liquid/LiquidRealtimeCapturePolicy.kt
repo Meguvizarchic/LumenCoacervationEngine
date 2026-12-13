@@ -220,4 +220,41 @@ internal object LiquidRealtimeCapturePolicy {
 
     /** 连续相同的张数达到阈值即进入静止。 */
     fun shouldEnterIdle(identicalStreak: Int): Boolean = identicalStreak >= IDLE_CONFIRMATIONS
+
+    /**
+     * 从实时截屏缓冲池中挑选一块当前可安全写入的槽位（守住 ENGINEERING_RULES §5 三缓冲轮转不变量）。
+     *
+     * 轮转游标在请求作废（弹窗/透明页导致的窗口失焦、探测被重绘打断）或失败时可能漂移；若只按
+     * `preferredIndex % bufferCount` 盲选，连续两次作废就会把下一帧 `PixelCopy` 写回当前正绑定给
+     * 后端的位图，导致后台反馈抑制与 RenderThread 纹理上传并发竞态（水平截断撕裂、双层背景叠深、
+     * 残影并被静止门控 `sameAs` 锁死）。
+     *
+     * 规则：
+     * 1. 优先选既不是 [boundIndex] / [backendBoundIndex]、也不是 [previousBoundIndex] 的空闲槽（留足两帧安全间距）；
+     * 2. 若缓冲数不足以同时避开 [previousBoundIndex]，降级避开 [boundIndex] 与 [backendBoundIndex]；
+     * 3. 永远不得覆写 [boundIndex] 或 [backendBoundIndex]；无安全槽位时返回 `-1`。
+     */
+    fun selectWritableBufferIndex(
+        bufferCount: Int,
+        preferredIndex: Int,
+        boundIndex: Int,
+        backendBoundIndex: Int,
+        previousBoundIndex: Int
+    ): Int {
+        if (bufferCount <= 0) return -1
+        val start = preferredIndex.mod(bufferCount)
+        for (offset in 0 until bufferCount) {
+            val candidate = (start + offset) % bufferCount
+            if (candidate != boundIndex && candidate != backendBoundIndex && candidate != previousBoundIndex) {
+                return candidate
+            }
+        }
+        for (offset in 0 until bufferCount) {
+            val candidate = (start + offset) % bufferCount
+            if (candidate != boundIndex && candidate != backendBoundIndex) {
+                return candidate
+            }
+        }
+        return -1
+    }
 }
