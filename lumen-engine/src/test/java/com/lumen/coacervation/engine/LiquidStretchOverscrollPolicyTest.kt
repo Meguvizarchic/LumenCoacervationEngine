@@ -10,6 +10,7 @@ import org.junit.Test
 import java.io.File
 import com.lumen.coacervation.engine.contract.SourceContract
 import com.lumen.coacervation.engine.contract.after
+import com.lumen.coacervation.engine.contract.assertOrdered
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.contract.normalizedWhitespace
 
@@ -222,5 +223,60 @@ class LiquidStretchOverscrollPolicyTest {
         val claim = SourceContract.read("interaction/ElasticGestureClaim.kt")
         assertTrue(claim.contains("fun claimedAbove(view: View): Boolean"))
         assertTrue(claim.contains("parent is ElasticGestureClaim && parent.claimsCurrentGesture"))
+    }
+
+    /**
+     * `installAround` 拆下已布局过的滚动容器并重新挂回时，Android 会沿整个子树清掉
+     * `PFLAG3_IS_LAID_OUT`。若未给可见子孙补 `forceLayout()`，后续同尺寸/同 MeasureSpec
+     * 的遍历会被 ViewGroup 的布局缓存跳过，导致二级页面内的手风琴/折叠卡片长期停在
+     * `isLaidOut == false`，首次点击退化为无动画直达。
+     */
+    @Test
+    fun `installAround forces relayout on visible descendants to restore isLaidOut after reparenting`() {
+        val viewport = SourceContract.read("liquid/LiquidStretchViewport.kt")
+        val install = viewport.after("fun installAround(").before("private fun forceLayoutVisibleSubtree(")
+        val mainPath = install.before("} catch (throwable: Throwable) {")
+        mainPath.assertOrdered(
+            "parent.removeViewAt(index)",
+            "parent.addView(viewport, index, originalLayoutParams)",
+            "先拆下原滚动容器再把包装视口挂回原位置"
+        )
+        mainPath.assertOrdered(
+            "parent.addView(viewport, index, originalLayoutParams)",
+            "forceLayoutVisibleSubtree(scrollTarget)",
+            "重挂后必须标记可见子树 forceLayout，恢复所有可见子孙的 isLaidOut"
+        )
+        mainPath.assertOrdered(
+            "forceLayoutVisibleSubtree(scrollTarget)",
+            "viewport.requestLayout()",
+            "标记完可见子树后再请求新视口布局"
+        )
+        val rollback = install.after("} catch (throwable: Throwable) {")
+        rollback.assertOrdered(
+            "parent.addView(scrollTarget, index.coerceAtMost(parent.childCount), originalLayoutParams)",
+            "forceLayoutVisibleSubtree(scrollTarget)",
+            "失败回滚重挂原滚动容器后同样需要恢复可见子树布局状态"
+        )
+        rollback.assertOrdered(
+            "forceLayoutVisibleSubtree(scrollTarget)",
+            "scrollTarget.requestLayout()",
+            "失败回滚重挂后需要请求重新布局"
+        )
+        val helper = viewport.after("private fun forceLayoutVisibleSubtree(view: View)")
+        helper.assertOrdered(
+            "if (view.visibility == View.GONE) return",
+            "view.forceLayout()",
+            "跳过 GONE 折叠容器，只刷新可见/占位子树"
+        )
+        helper.assertOrdered(
+            "view.forceLayout()",
+            "if (view is ViewGroup)",
+            "标记当前节点后继续递归子容器"
+        )
+        helper.assertOrdered(
+            "if (view is ViewGroup)",
+            "forceLayoutVisibleSubtree(view.getChildAt(i))",
+            "递归遍历所有子 View"
+        )
     }
 }

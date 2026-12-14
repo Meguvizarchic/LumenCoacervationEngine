@@ -711,6 +711,11 @@ public class LiquidStretchViewport private constructor(
                     onStretchDistance = onStretchDistance
                 )
                 parent.addView(viewport, index, originalLayoutParams)
+                // 把已布局过的滚动容器拆下再套壳挂回会递归清掉子树所有 PFLAG3_IS_LAID_OUT；
+                // 若子孙未置 PFLAG_FORCE_LAYOUT，MeasureSpec 与 frame 未变会让 ViewGroup 跳过
+                // child.onLayout()，深层子孙会长期停在 isLaidOut == false（例如首次点击手风琴无动画）。
+                forceLayoutVisibleSubtree(scrollTarget)
+                viewport.requestLayout()
                 viewport
             } catch (throwable: Throwable) {
                 scrollTarget.overScrollMode = originalOverScrollMode
@@ -719,8 +724,20 @@ public class LiquidStretchViewport private constructor(
                 temporaryParent?.removeView(scrollTarget)
                 if (scrollTarget.parent == null) {
                     parent.addView(scrollTarget, index.coerceAtMost(parent.childCount), originalLayoutParams)
+                    forceLayoutVisibleSubtree(scrollTarget)
+                    scrollTarget.requestLayout()
                 }
                 throw throwable
+            }
+        }
+
+        private fun forceLayoutVisibleSubtree(view: View) {
+            if (view.visibility == View.GONE) return
+            view.forceLayout()
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    forceLayoutVisibleSubtree(view.getChildAt(i))
+                }
             }
         }
     }
