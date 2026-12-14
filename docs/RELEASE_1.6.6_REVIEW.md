@@ -8,6 +8,9 @@
     1. 在 `LiquidRealtimeCapturePolicy` 新增纯策略 `selectWritableBufferIndex(bufferCount, preferredIndex, boundIndex, backendBoundIndex, previousBoundIndex)`：优先避开当前绑定槽、后端持有槽与上一帧实时槽（守住两帧安全间距）；退化缓冲数下至少绝不覆写当前绑定槽/后端持有槽，无安全槽位时返回 `-1`。
     2. 在 `LiquidActivityRenderer` 新增 `previousRealtimeBackdropSource` 追踪上一帧绑定给后端（以及切回稳定底图前刚撤下）的实时缓冲，并在 `releaseIdleCaptureBuffers()` / `releaseRealtimeCaptureSources()` 中清空；`requestRealtimeCapture()` 改经 `selectWritableCaptureIndex()` 选槽，且仅在拿到单飞票据后推进游标；无安全槽位时延后重试绝不覆写；所有非绑定完成路径（过期作废、探测恢复失败、相同跳过、截屏失败）统一经 `rewindUnusedCaptureIndex()` 回退未绑定槽位游标。
     3. 补齐 `LiquidRealtimeCapturePolicyTest` 三缓冲选槽单测、`LiquidTripleBufferSafetyContractTest` 源码契约测试，以及 `LiquidPerformanceLifecycleRegressionTest.driftedCursorAndInvalidationsNeverSelectBoundOrPreviousRealtimeBuffer` 设备生命周期回归用例。
+- 滚动回弹视口重挂子孙布局状态修复（`lumen-engine`）：
+  - **根因**：`LiquidStretchViewport.installAround()` 将已布局过的 `scrollTarget` 经 `removeViewAt()` 拆下再套壳 `addView()` 挂回时，Android 沿子树递归清掉 `PFLAG3_IS_LAID_OUT`；后续遍历因 `MeasureSpec` 与 frame 未变被 `ViewGroup` 缓存跳过，深层子孙卡在 `isLaidOut == false`，导致 `SectionExpansionController` 首次点击退化为无动画直达。
+  - **修复**：在 `LiquidStretchViewport.installAround()` 成功挂回及异常回滚重挂后新增 `forceLayoutVisibleSubtree(scrollTarget)` 递归标记非 `View.GONE` 子孙 `forceLayout()` 并 `requestLayout()`，同时在 `LiquidStretchOverscrollPolicyTest` 补齐源码契约护栏（远端 CI `49295940856` 全绿）。
 - 兼容性：本版本为标准修订版本（`1.6.6`），未新增、删除或改变任何公开 API，契约版本仍为 `1`，`SkinId` 与持久化协议、`minSdk 27`、`compileSdk 37` 均保持兼容。
 
 ## 本地验证

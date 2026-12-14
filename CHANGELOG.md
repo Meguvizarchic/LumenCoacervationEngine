@@ -7,6 +7,7 @@
 ### 修复
 
 - 实时截屏三缓冲轮转竞态修复（`LiquidActivityRenderer` / `LiquidRealtimeCapturePolicy`）：反复开闭弹窗或透明二级 Activity 触发窗口失焦作废在途 `PixelCopy`（或截屏失败 / 探测恢复失败）时，轮转游标 `realtimeCaptureNextIndex` 此前不会回退且选槽不避让已绑定槽位，连续两次作废后便把下一帧 `PixelCopy` 与后台 `sanitizeRealtimeCapture` 写回当前正绑定给后端（或上一帧仍被 RenderThread 引用）的 `Bitmap`，造成水平截断撕裂、卡片双层叠深、落地回弹文字重影，并因 CPU 端 `sameAs` 判同被静止门控永久锁死。现新增 `LiquidRealtimeCapturePolicy.selectWritableBufferIndex` 严格跳过当前绑定槽、后端持有槽与上一帧实时槽（`previousRealtimeBackdropSource`），仅在拿到单飞票据后推进游标，并在过期作废、探测恢复失败、相同跳过与截屏失败等全部非绑定路径回退未绑定槽位；补齐 JVM 策略单测、源码契约测试（`LiquidTripleBufferSafetyContractTest`）与设备生命周期回归用例。
+- 滚动回弹视口重挂后可见子孙恢复 `isLaidOut`（`LiquidStretchViewport.installAround`）：二级页面完成入场形变后把已布局过的滚动容器拆下并包进 `LiquidStretchViewport` 重挂时，Android 会递归清除整棵子树的 `PFLAG3_IS_LAID_OUT`；此前未对可见子孙置 `forceLayout()`，后续同尺寸/同 `MeasureSpec` 重遍历被 `ViewGroup` 布局缓存跳过，导致深层卡片长期停在 `isLaidOut == false`（如首次点击手风琴无展开动画、后续点击才正常）。现于挂回 `viewport` 及异常回滚重挂原 `scrollTarget` 后统一递归标记所有非 `View.GONE` 子孙 `forceLayout()` 再请求重新布局，并补齐 `LiquidStretchOverscrollPolicyTest` 源码契约测试。
 
 ## [1.6.5] - 2026-12-10
 
