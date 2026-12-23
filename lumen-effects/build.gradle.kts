@@ -87,8 +87,9 @@ publishing {
                 description.set("Optional lumen-effects layer of the Lumen Coacervation Engine.")
                 licenses {
                     license {
-                        name.set("The Apache License, Version 2.0")
-                        url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                        name.set("AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)")
+                        url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE")
+                        distribution.set("repo")
                     }
                 }
             }

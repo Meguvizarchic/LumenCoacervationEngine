@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 # JitPack 容器内的安装命令（由 jitpack.yml 调用）：把全部模块发布到 JitPack 的本地 Maven 仓。
 # 构建机偶发连不上 Google Maven、解析不到 AGP 插件而整轮失败；这里在同一轮内重试三次，
 # 覆盖短抖动（实测该失败模式为 10～25 秒内快速失败，不会逼近 JitPack 的构建时限）。

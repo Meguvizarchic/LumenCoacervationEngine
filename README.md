@@ -60,4 +60,4 @@ lumen.ensure(topBar, LumenSurfacePresets.floating(), source = content)
 
 ## 出处与许可
 
-项目由原作者以 Apache-2.0 独立发行。来源、授权与第三方贡献见对应说明。[Bilibili Innocent Lab](https://github.com/jichuo1/Bilibili_Innocent_Lab) · [许可证](LICENSE) · [声明](NOTICE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+项目当前主分支由原作者以 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`）发行（已发布历史版本仍按 Apache-2.0）。来源、授权与第三方贡献见对应说明。[Bilibili Innocent Lab](https://github.com/jichuo1/Bilibili_Innocent_Lab) · [许可证](LICENSE) · [声明](NOTICE) · [第三方声明](THIRD_PARTY_NOTICES.md)

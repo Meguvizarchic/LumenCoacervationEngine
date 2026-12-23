@@ -1,14 +1,15 @@
 Lumen Coacervation Engine (凝光视效引擎)
 Copyright 2026 jichuo1
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict) (SPDX: LicenseRef-AGPLNC-3.0-Strict) (see LICENSE).
 
 The engine was extracted from the "Bilibili Innocent Lab" project
 (https://github.com/jichuo1/Bilibili_Innocent_Lab) by its author and
-copyright holder, who relicenses this extracted engine under the
-Apache License, Version 2.0. The Bilibili Innocent Lab project itself,
-including its own copy of the engine, remains under its original license
-(GNU General Public License v3.0).
+copyright holder, who originally relicensed this extracted engine under the
+Apache License, Version 2.0, and now licenses it under AGPLNC-3.0-Strict
+(LicenseRef-AGPLNC-3.0-Strict; historical published releases remain under
+Apache-2.0). Bilibili Innocent Lab has also migrated to AGPLNC-3.0-Strict
+(historical releases remain under GPL-3.0-only).
 
 The viewport-source cropping and shared Drawable recording introduced in 1.4.6
 adapt contributions by LiJiaHua1024 to Bilibili Innocent Lab's next branch:
@@ -20,8 +21,10 @@ e92737b4da832c7f4e93adacb7598eaaa159590b (preserving acrylic backdrop colors),
 56600c9ef321f7a16050b941ef3d36146085c9d5 (descendant invalidation, sampling coordinates and glass).
 Copyright 2026 LiJiaHua1024. The project maintainer confirmed on 2026-10-16
 that the contributor agreed to inclusion of these contributions in this engine
-under the Apache License, Version 2.0. Their attribution is retained here;
-the source project's license is unchanged. See THIRD_PARTY_NOTICES.md for source links.
+under the Apache License, Version 2.0, and confirmed on 2026-12-23 that the
+contributor consented to relicensing these contributions and commit 10bd366
+under AGPLNC-3.0-Strict (LicenseRef-AGPLNC-3.0-Strict). Their attribution is
+retained here. See THIRD_PARTY_NOTICES.md for source links.
 
 Native overscroll sampling compensation derives from Android Open Source Project
 frameworks/base core/java/android/widget/EdgeEffect.java and

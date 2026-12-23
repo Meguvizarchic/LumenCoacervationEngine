@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 """找"无条件执行、且引用了高于 minSdk 的平台类型/成员"的 DEX 指令与类声明。
 
 判据来自 ART 的实现顺序：`check-cast` / `instance-of` / `const-class` / `new-array` /

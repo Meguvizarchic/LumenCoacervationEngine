@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 """Maven Central（Central Portal）上传包：打包、校验、本机签名。
 
 - package / verify 由 CI 的 central-bundle.yml 运行：对不可变的发布 tag 以 Central 命名空间构建九个库模块，
