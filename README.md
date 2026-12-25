@@ -61,3 +61,5 @@ lumen.ensure(topBar, LumenSurfacePresets.floating(), source = content)
 ## 出处与许可
 
 项目当前主分支由原作者以 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`）发行（已发布历史版本仍按 Apache-2.0）。来源、授权与第三方贡献见对应说明。[Bilibili Innocent Lab](https://github.com/jichuo1/Bilibili_Innocent_Lab) · [许可证](LICENSE) · [声明](NOTICE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+
+> **可选双协议（Dual License）**：本项目亦可选用 [Apache 2.0-NC License](LICENSE-APACHENC)（`LicenseRef-Apache-2.0-NC`，类 Apache-2.0 宽松协议，排除 Anthropic, PBC）。组合 SPDX 表达式：`LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC`。使用者可任选其一遵守。

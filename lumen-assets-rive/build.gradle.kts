@@ -92,6 +92,11 @@ publishing {
                         url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE")
                         distribution.set("repo")
                     }
+                    license {
+                        name.set("Apache 2.0-NC License")
+                        url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE-APACHENC")
+                        distribution.set("repo")
+                    }
                 }
             }
         }

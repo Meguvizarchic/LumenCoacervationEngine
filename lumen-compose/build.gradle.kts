@@ -81,7 +81,7 @@ publishing {
             pom {
                 name.set("lumen-compose")
                 description.set("Optional native Compose drawing and interaction for the Lumen Coacervation Engine.")
-                licenses { license { name.set("AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"); url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE"); distribution.set("repo") } }
+                licenses { license { name.set("AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"); url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE"); distribution.set("repo") }; license { name.set("Apache 2.0-NC License"); url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE-APACHENC"); distribution.set("repo") } }
             }
         }
     }

@@ -101,6 +101,11 @@ publishing {
                         distribution.set("repo")
                     }
                     license {
+                        name.set("Apache 2.0-NC License")
+                        url.set("https://github.com/Meguvizarchic/LumenCoacervationEngine/blob/main/LICENSE-APACHENC")
+                        distribution.set("repo")
+                    }
+                    license {
                         name.set("MIT License (adapted AndroidLiquidGlassView portions)")
                         url.set("https://github.com/QmDeve/AndroidLiquidGlassView/blob/28ab7121f4f03fc78ba05a914fa3a6d59eb2c80a/LICENSE")
                     }
