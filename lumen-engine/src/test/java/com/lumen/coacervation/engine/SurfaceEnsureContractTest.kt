@@ -38,10 +38,10 @@ class SurfaceEnsureContractTest {
 
     @Test fun publicUpdateAndEnsureShareOneInPlacePathAndHandlesAreCached() {
         val update = session.after("internal fun update(id: Long, value: LumenSurfaceOptions) {").before("internal fun detach(")
-        assertTrue(update.contains("entries.firstOrNull { it.id == id }?.let { updateEntry(it, value) }"))
-        assertTrue(update.after("private fun updateEntry(").contains("if (entry.config == value) return"))
+        assertTrue(update.contains("entryOf(id)?.let { updateEntry(it, value) }"))
+        assertTrue(update.after("private fun updateEntry(").contains("if (entry.config == value && entry.tintOpacityOverride.isNaN() && entry.fallbackTintOpacityOverride.isNaN()) return"))
         assertTrue(session.contains("val binding = LumenSurfaceBinding(this@LumenSurfaceSession, id)"))
-        assertEquals("bindSource, bindTarget, draw-only bind and reuse hand back the entry's cached handle", 4, Regex("return entry.binding", RegexOption.LITERAL).findAll(session).count())
+        assertEquals("bindSource, bindTarget, draw-only view/source bind and reuse hand back the entry's cached handle", 5, Regex("return entry.binding", RegexOption.LITERAL).findAll(session).count())
         assertFalse(session.contains("return LumenSurfaceBinding(this, entry.id)"))
     }
 }

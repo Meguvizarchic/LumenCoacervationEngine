@@ -104,16 +104,21 @@ internal class TouchGlowOverlayView(
             lastOffsetY = offsetY
             return
         }
+        if (!press.isFinite() || !offsetX.isFinite() || !offsetY.isFinite() ||
+            !centerX.isFinite() || !centerY.isFinite() || !viewShiftX.isFinite() || !viewShiftY.isFinite()
+        ) return
         val now = System.nanoTime()
         val dt = if (lastUpdateNanos == 0L) GlowState.DEFAULT_DT_SECONDS
         else ((now - lastUpdateNanos).coerceAtLeast(0L)) / 1_000_000_000f
         lastUpdateNanos = now
-        val elapsed = dt.coerceAtLeast(GlowState.MIN_DT_SECONDS)
         frame.press = press
         frame.offsetX = offsetX
         frame.offsetY = offsetY
-        frame.velocityX = (offsetX - lastOffsetX) / elapsed
-        frame.velocityY = (offsetY - lastOffsetY) / elapsed
+        if (dt >= GlowState.MIN_DT_SECONDS * 0.25f) {
+            val elapsed = dt.coerceAtLeast(GlowState.MIN_DT_SECONDS)
+            frame.velocityX = (offsetX - lastOffsetX) / elapsed
+            frame.velocityY = (offsetY - lastOffsetY) / elapsed
+        }
         lastOffsetX = offsetX
         lastOffsetY = offsetY
         // 触点换算到当前系：glowX/Y 是按下时刻坐标系，bar 自身已平移 viewShift——
@@ -124,7 +129,11 @@ internal class TouchGlowOverlayView(
         frame.centerY = touchY
         frame.boundsWidth = barWidth.toFloat()
         frame.boundsHeight = barHeight.toFloat()
-        frame.cornerRadius = resolveCornerRadius(barWidth, barHeight)
+        val corner = resolveCornerRadius(barWidth, barHeight)
+        frame.cornerRadius = corner
+        cachedCornerWidth = barWidth
+        cachedCornerHeight = barHeight
+        cachedCornerRadius = corner
         // 可触达空间：贴近屏幕边缘时触点走不满 pileRefPx——剩余空间交给策略层压缩满额行程，
         // 贴屏方向也能堆出完整"集中"。取数口径与 TouchHighlight 共用 [reachablePileRoomFor]。
         frame.pileRoomPx = reachablePileRoomFor(
@@ -134,11 +143,19 @@ internal class TouchGlowOverlayView(
         invalidate()
     }
 
+    private var cachedCornerWidth = -1
+    private var cachedCornerHeight = -1
+    private var cachedCornerRadius = 0f
+
     /** 只在不可见边界调用（resetInteraction / dispose）。 */
     fun resetGestureState() {
         lastUpdateNanos = 0L
         lastOffsetX = 0f
         lastOffsetY = 0f
+        frame.velocityX = 0f
+        frame.velocityY = 0f
+        cachedCornerWidth = -1
+        cachedCornerHeight = -1
         state.reset()
     }
 
@@ -171,10 +188,15 @@ internal class TouchGlowOverlayView(
         if (glowRenderer != null && state.shape.visible && width > 0 && height > 0) {
             if (clipBackgroundProvider != null) {
                 // 越界堆积时光晕钉在轨道边缘，轮廓外的半边由这里裁掉。
+                val corner = if (cachedCornerWidth == width && cachedCornerHeight == height) cachedCornerRadius
+                else resolveCornerRadius(width, height)
                 val save = canvas.save()
-                canvas.clipPath(clipPath(resolveCornerRadius(width, height)))
-                glowRenderer.draw(canvas, state.shape)
-                canvas.restoreToCount(save)
+                try {
+                    canvas.clipPath(clipPath(corner))
+                    glowRenderer.draw(canvas, state.shape)
+                } finally {
+                    canvas.restoreToCount(save)
+                }
             } else {
                 glowRenderer.draw(canvas, state.shape)
             }

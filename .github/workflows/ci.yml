@@ -22,13 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      # 与 jitpack.yml 保持同一 JDK：AGP 9.4 需要 JDK 17。
+      # 与 jitpack.yml 保持同一 JDK：AGP 9.5 需要 JDK 17。
       - uses: actions/setup-java@v6.0.1
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v6.4.0
+
+      - name: Python tool unit tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Build, unit test, lint, publications and Sample R8
         run: ./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug bundleReleaseAar sourceReleaseJar :sample:minifyReleaseWithR8 -Plumen.verifySampleR8=true --console=plain --daemon
@@ -39,12 +42,68 @@ jobs:
             python3 tools/check_third_party_notices.py --aar "$module/build/outputs/aar/$module-release.aar" --sources "$module/build/intermediates/source_jar/release/release-sources.jar" || exit 1
           done
 
+      - name: DEX high-API and minor-SDK checkcast audit (minSdk 27)
+        run: |
+          set -euo pipefail
+          API_XML=""
+          for candidate in \
+            "$ANDROID_HOME/platforms/android-37.2/data/api-versions.xml" \
+            "$ANDROID_HOME/platforms/android-37/data/api-versions.xml" \
+            "$ANDROID_HOME/platforms/android-37.0/data/api-versions.xml"; do
+            if [ -f "$candidate" ]; then
+              API_XML="$candidate"
+              break
+            fi
+          done
+          DEXDUMP="$ANDROID_HOME/build-tools/37.0.0/dexdump"
+          test -n "$API_XML"
+          test -x "$DEXDUMP"
+          mkdir -p build/reports
+          python3 tools/audit_checkcast.py \
+            sample/build/outputs/apk/debug/sample-debug.apk \
+            "$API_XML" "$DEXDUMP" 27 | tee build/reports/audit-checkcast.txt
+
       - name: Upload reports
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: reports
           path: |
+            build/reports/
             **/build/reports/
             **/build/test-results/
+          retention-days: 7
+
+  meguviz-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6.4.0
+
+      - name: Verify optional MeguvizAndroid bridge and sample integration
+        run: >-
+          ./gradlew -Plumen.meguviz=true
+          :lumen-bridge-meguviz-android:assembleDebug
+          :lumen-bridge-meguviz-android:assembleRelease
+          :lumen-bridge-meguviz-android:testDebugUnitTest
+          :lumen-bridge-meguviz-android:lintDebug
+          :sample:assembleDebug
+          --console=plain --daemon
+
+      - name: Upload bridge reports
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: meguviz-bridge-reports
+          path: |
+            lumen-bridge-meguviz-android/build/reports/
+            lumen-bridge-meguviz-android/build/test-results/
+            sample/build/reports/
           retention-days: 7

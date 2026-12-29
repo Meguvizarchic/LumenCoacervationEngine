@@ -9,16 +9,13 @@
 package com.lumen.coacervation.engine.host
 
 import android.app.ActivityManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.drawable.Drawable
-import android.os.PowerManager
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.annotation.MainThread
-import androidx.core.content.ContextCompat
+import com.lumen.coacervation.engine.runtime.LumenPowerSaveHub
+import com.lumen.coacervation.engine.runtime.LumenPowerSaveListener
 import java.lang.ref.WeakReference
 
 /**
@@ -27,8 +24,8 @@ import java.lang.ref.WeakReference
  * 统一托管：
  * - [LumenSurfaceSession] 只绘制绑定申请、超预算局部降级（[isBindRejected]）与释放；
  * - 材质浓度启用标记（[markMaterialUsed]），确保后续创建的绑定仍会预热模糊档；
- * - 低内存设备与省电模式（[PowerManager.ACTION_POWER_SAVE_MODE_CHANGED]）查询及动态广播收口；
- * - 仅在视图已挂窗时才注册窗口监听，避免未挂窗时的浮动 `ViewTreeObserver` 合并导致双注册泄漏。
+ * - 低内存设备与省电模式（经进程级 [LumenPowerSaveHub] 单点广播收口，无源控件零 IPC）；
+ * - 仅在视图已挂窗且存在背景源时才注册窗口监听，避免未挂窗时的浮动 `ViewTreeObserver` 合并导致双注册泄漏。
  */
 @MainThread
 internal class DrawOnlyBackdropLease(
@@ -40,12 +37,15 @@ internal class DrawOnlyBackdropLease(
 ) : AutoCloseable {
     private val host = WeakReference(view)
     private val sourceRef: WeakReference<View>? = source?.let(::WeakReference)
+    internal var contentSource: LumenContentSource? = null
     private val appContext = view.context.applicationContext ?: view.context
-    private val power: PowerManager? = appContext.getSystemService(PowerManager::class.java)
+
+    private val hasBackdropSource: Boolean
+        get() = session != null && (sourceRef != null || contentSource != null)
 
     val lowRamDevice: Boolean =
-        (view.context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
-    val isPowerSaveMode: Boolean get() = power?.isPowerSaveMode == true
+        (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    val isPowerSaveMode: Boolean get() = LumenPowerSaveHub.isPowerSaveMode(appContext)
     val hostView: View? get() = host.get()
 
     var binding: LumenSurfaceBinding? = null
@@ -55,7 +55,7 @@ internal class DrawOnlyBackdropLease(
 
     private var materialUsed = false
     private var observer: ViewTreeObserver? = null
-    private var receiverRegistered = false
+    private var powerObserved = false
     private var started = false
     private var closed = false
 
@@ -64,10 +64,8 @@ internal class DrawOnlyBackdropLease(
             if (!closed) onPolicyInvalidated()
         } else null
 
-    private val powerChanged = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (!closed) onPolicyInvalidated()
-        }
+    private val powerListener = LumenPowerSaveListener {
+        if (!closed) onPolicyInvalidated()
     }
 
     private val attach = object : View.OnAttachStateChangeListener {
@@ -82,9 +80,9 @@ internal class DrawOnlyBackdropLease(
         }
     }
 
-    /** 在宿主完成参数校验与背景替换后启动挂窗监听，避免构造早退时残留监听器。 */
+    /** 在宿主完成参数校验与背景替换后启动挂窗监听，避免构造早退时残留监听器；无采样源时零注册。 */
     fun start(view: View) {
-        if (closed || started) return
+        if (closed || started || !hasBackdropSource) return
         started = true
         view.addOnAttachStateChangeListener(attach)
         if (view.isAttachedToWindow) observe(view)
@@ -118,12 +116,22 @@ internal class DrawOnlyBackdropLease(
         }
     }
 
+    internal inline fun ensureContentSource(bind: (LumenSurfaceSession, LumenContentSource) -> LumenSurfaceBinding) {
+        val owner = prepareEnsure() ?: return
+        val custom = contentSource ?: return
+        try {
+            acceptBinding(bind(owner, custom))
+        } catch (_: IllegalArgumentException) {
+            markRejected()
+        }
+    }
+
     internal fun prepareEnsure(): LumenSurfaceSession? {
         if (closed) return null
         if (binding?.isBound == true) return null
         binding = null
         val owner = session ?: return null
-        if (sourceRef?.get() == null || owner.isClosed || isBindRejected) return null
+        if ((sourceRef?.get() == null && contentSource == null) || owner.isClosed || isBindRejected) return null
         if (!owner.hasSurfaceCapacity) {
             isBindRejected = true
             return null
@@ -156,25 +164,20 @@ internal class DrawOnlyBackdropLease(
     }
 
     private fun observe(view: View) {
-        if (closed || !view.isAttachedToWindow) return
+        if (closed || !view.isAttachedToWindow || !hasBackdropSource) return
         val focusListener = focus
         if (focusListener != null) {
             val current = view.viewTreeObserver
-            if (observer !== current || observer?.isAlive != true) {
+            if (current.isAlive && (observer !== current || observer?.isAlive != true)) {
                 unobserveFocus(view)
                 observer = current
                 current.removeOnWindowFocusChangeListener(focusListener)
                 current.addOnWindowFocusChangeListener(focusListener)
             }
         }
-        if (!receiverRegistered) {
-            ContextCompat.registerReceiver(
-                appContext,
-                powerChanged,
-                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-            receiverRegistered = true
+        if (!powerObserved) {
+            LumenPowerSaveHub.addListener(appContext, powerListener)
+            powerObserved = true
         }
     }
 
@@ -190,18 +193,26 @@ internal class DrawOnlyBackdropLease(
 
     private fun unobserve(view: View? = host.get()) {
         unobserveFocus(view)
-        if (receiverRegistered) {
-            receiverRegistered = false
-            appContext.unregisterReceiver(powerChanged)
+        if (powerObserved) {
+            powerObserved = false
+            LumenPowerSaveHub.removeListener(powerListener)
         }
     }
 }
 
 internal fun replaceBackground(view: View, background: Drawable?) {
-    val left = view.paddingLeft
+    if (view.background === background) return
     val top = view.paddingTop
-    val right = view.paddingRight
     val bottom = view.paddingBottom
-    view.background = background
-    view.setPadding(left, top, right, bottom)
+    if (view.isPaddingRelative) {
+        val start = view.paddingStart
+        val end = view.paddingEnd
+        view.background = background
+        view.setPaddingRelative(start, top, end, bottom)
+    } else {
+        val left = view.paddingLeft
+        val right = view.paddingRight
+        view.background = background
+        view.setPadding(left, top, right, bottom)
+    }
 }

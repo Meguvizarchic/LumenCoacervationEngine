@@ -83,12 +83,20 @@ public class LumenFusedSelection(
     }
     override fun onLayoutChange(v: View,l: Int,t: Int,r: Int,b: Int,oldL: Int,oldT: Int,oldR: Int,oldB: Int){if(!closed)layoutOverlay()}
     override fun onGeometry(left: Float,top: Float,right: Float,bottom: Float,targetLeft: Float,targetTop: Float,targetRight: Float,targetBottom: Float,moving: Boolean) {
-        if(closed||right<=left||bottom<=top)return
+        if(closed||!left.isFinite()||!top.isFinite()||!right.isFinite()||!bottom.isFinite()||right<=left||bottom<=top)return
         if(baseline){session.notifyPositionChanged();originalListener?.onGeometry(left,top,right,bottom,targetLeft,targetTop,targetRight,targetBottom,moving);return}
-        val margin=kotlin.math.ceil(halo).toFloat()
+        val margin=kotlin.math.ceil(halo)
+        val ax=(left+margin).coerceIn(-8192f,8192f)
+        val ay=(top+margin).coerceIn(-8192f,8192f)
+        val aw=(right-left).coerceIn(0f,8192f)
+        val ah=(bottom-top).coerceIn(0f,8192f)
+        val validTarget=targetLeft.isFinite()&&targetTop.isFinite()&&targetRight.isFinite()&&targetBottom.isFinite()
+        val bx=if(validTarget)(targetLeft+margin).coerceIn(-8192f,8192f)else ax
+        val by=if(validTarget)(targetTop+margin).coerceIn(-8192f,8192f)else ay
+        val bw=if(validTarget)(targetRight-targetLeft).coerceIn(0f,8192f)else 0f
+        val bh=if(validTarget)(targetBottom-targetTop).coerceIn(0f,8192f)else 0f
         // The same original motion provides both current and destination geometry; no second animator.
-        binding.setShapesPixels(left+margin,top+margin,right-left,bottom-top,targetLeft+margin,targetTop+margin,
-            (targetRight-targetLeft).coerceAtLeast(0f),(targetBottom-targetTop).coerceAtLeast(0f),moving)
+        binding.setShapesPixels(ax,ay,aw,ah,bx,by,bw,bh,moving&&validTarget)
         originalListener?.onGeometry(left,top,right,bottom,targetLeft,targetTop,targetRight,targetBottom,moving)
     }
     override fun close(){

@@ -23,7 +23,8 @@ import kotlin.math.abs
  * - **目标在运动中移动**（行高因折行或面板仍在展开而变化）：调用方每帧用行的实时几何更新 [target]，
  *   插值基于实时目标，选中框收尾时恰好落在行上。
  */
-public class SlidingSelectionMotion(private val durationMs: Long = DURATION_MS) {
+public class SlidingSelectionMotion(durationMs: Long = DURATION_MS) {
+    private val durationMs: Long = durationMs.coerceAtLeast(1L)
     private val from = FloatArray(4)
     /** 终点矩形；调用方每帧可以改写（跟随行的实时几何）。 */
     val target = FloatArray(4)
@@ -37,14 +38,15 @@ public class SlidingSelectionMotion(private val durationMs: Long = DURATION_MS) 
         var axis = 0
         for (edge in 1..3) if (abs(target[edge] - from[edge]) > abs(target[axis] - from[axis])) axis = edge
         val delta = target[axis] - from[axis]
-        val normalizedVelocity = if (abs(delta) < MIN_TRAVEL_PX) 0f else edgeVelocityPxPerSec[axis] / delta
+        val normalizedVelocity = if (!delta.isFinite() || abs(delta) < MIN_TRAVEL_PX || !edgeVelocityPxPerSec[axis].isFinite()) 0f
+        else edgeVelocityPxPerSec[axis] / delta
         continuation = if (abs(normalizedVelocity) < MIN_NORMALIZED_VELOCITY) null
         else InterruptibleMotionContinuation(0f, 1f, normalizedVelocity, durationMs)
     }
 
     /** 线性时间比例 [fraction]（0..1）对应的进度。 */
     fun progress(fraction: Float): Float {
-        val t = fraction.coerceIn(0f, 1f)
+        val t = clamp01Finite(fraction)
         return continuation?.value(t) ?: EMPHASIZED_DECELERATE.value(t)
     }
 
@@ -56,7 +58,7 @@ public class SlidingSelectionMotion(private val durationMs: Long = DURATION_MS) 
 
     /** 每条边在 [fraction] 时刻的速度（px/s），供下一次改目标续接。数值差分，零分配。 */
     fun edgeVelocity(fraction: Float, out: FloatArray) {
-        val t = fraction.coerceIn(0f, 1f)
+        val t = clamp01Finite(fraction)
         if (t >= 1f) {
             out.fill(0f)
             return
@@ -81,6 +83,7 @@ public class SlidingSelectionMotion(private val durationMs: Long = DURATION_MS) 
 public object SlidingSelectionHighlight {
     /** [indicatorStart]..[indicatorEnd] 覆盖 [rowStart]..[rowEnd] 的比例，0..1；行长度为 0 时返回 0。 */
     fun coverage(indicatorStart: Float, indicatorEnd: Float, rowStart: Float, rowEnd: Float): Float {
+        if (!indicatorStart.isFinite() || !indicatorEnd.isFinite() || !rowStart.isFinite() || !rowEnd.isFinite()) return 0f
         val length = rowEnd - rowStart
         if (length <= 0f) return 0f
         val overlap = minOf(indicatorEnd, rowEnd) - maxOf(indicatorStart, rowStart)
@@ -99,11 +102,13 @@ public class CubicBezierEasing(
     private val y2: Float
 ) {
     init {
-        require(x1 in 0f..1f && x2 in 0f..1f) { "control x must be in [0, 1]" }
+        require(x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite() && x1 in 0f..1f && x2 in 0f..1f) {
+            "control x must be in [0, 1] and control points must be finite"
+        }
     }
 
     fun value(x: Float): Float {
-        if (x <= 0f) return 0f
+        if (!x.isFinite() || x <= 0f) return 0f
         if (x >= 1f) return 1f
         return sample(y1, y2, solveT(x))
     }

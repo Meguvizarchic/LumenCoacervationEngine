@@ -54,7 +54,7 @@ class MicaContractTest {
 
     @Test fun everyListenerHasADetachAndCloseRemovalPath() {
         assertTrue(backdrop.contains("observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)"))
-        assertTrue(backdrop.contains("context.unregisterReceiver(powerChanged)"))
+        assertTrue(backdrop.contains("LumenPowerSaveHub.removeListener(powerListener)"))
         assertTrue(backdrop.contains("override fun onViewDetachedFromWindow(v: View) { unobserve() }"))
         val close = backdrop.after("override fun close()").before("private fun observe")
         assertTrue(close.contains("unobserve()"))

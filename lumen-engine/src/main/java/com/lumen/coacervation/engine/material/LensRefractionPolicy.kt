@@ -145,18 +145,21 @@ internal object LensRefractionPolicy {
         }
     }
 
-    /** 非预乘 ARGB → 预乘（模糊必须在预乘空间做，否则透明像素把黑色渗进邻域）。 */
-    fun premultiply(pixels: IntArray) {
+    /** 非预乘 ARGB → 预乘（模糊必须在预乘空间做，否则透明像素把黑色渗进邻域）。返回是否全不透明（a==255）。 */
+    fun premultiply(pixels: IntArray): Boolean {
+        var allOpaque = true
         for (i in pixels.indices) {
             val c = pixels[i]
             val a = c ushr 24
             if (a == 255) continue
+            allOpaque = false
             if (a == 0) { pixels[i] = 0; continue }
             val r = ((c ushr 16) and 255) * a / 255
             val g = ((c ushr 8) and 255) * a / 255
             val b = (c and 255) * a / 255
             pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
+        return allOpaque
     }
 
     /** 预乘 RGB 提亮：增益拉开明暗差，底光让纯暗区也带一点磨砂灰，输入输出同为预乘。 */
@@ -182,6 +185,68 @@ internal object LensRefractionPolicy {
             val g = (((c ushr 8) and 255) * 255 / a).coerceAtMost(255)
             val b = ((c and 255) * 255 / a).coerceAtMost(255)
             pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    /**
+     * 融合单趟核：`remap` → 可选 `illuminate` → 可选 `unpremultiply`（全不透明跳过）→ 可选行级 `fade`。
+     * 每通道运算顺序与分趟调用完全一致，输出与分趟实现逐位相同，节省 2–3 趟全图内存读写。
+     */
+    fun remapIlluminateUnpremultiplyFade(
+        source: IntArray,
+        sw: Int,
+        sh: Int,
+        margin: Int,
+        out: IntArray,
+        dw: Int,
+        dh: Int,
+        strength: Float,
+        tables: LensRemapTables,
+        illuminate: Boolean,
+        allOpaque: Boolean,
+        fadeRowWeights: FloatArray?
+    ) {
+        require(sw > 0 && sh > 0 && source.size >= sw * sh)
+        require(dw > 0 && dh > 0 && out.size >= dw * dh)
+        tables.prepare(sw, sh, margin, dw, dh, strength)
+        val columnLeft = tables.columnLeft
+        val columnRight = tables.columnRight
+        val columnFrac = tables.columnFrac
+        for (y in 0 until dh) {
+            val fy = tables.rowFrac[y]
+            val row = y * dw
+            val rowTop = tables.rowTop[y] * sw
+            val rowBottom = tables.rowBottom[y] * sw
+            val fadeWeight = fadeRowWeights?.get(y) ?: -1f
+            for (x in 0 until dw) {
+                val x0 = columnLeft[x]
+                val x1 = columnRight[x]
+                val c00 = source[rowTop + x0]
+                val c10 = source[rowTop + x1]
+                val c01 = source[rowBottom + x0]
+                val c11 = source[rowBottom + x1]
+                val mapped = if (c00 == c10 && c00 == c01 && c00 == c11) c00
+                    else bilinear(c00, c10, c01, c11, columnFrac[x], fy)
+                var a = mapped ushr 24
+                var r = (mapped ushr 16) and 255
+                var g = (mapped ushr 8) and 255
+                var b = mapped and 255
+                if (illuminate && a != 0) {
+                    val bias = LUMINANCE_BIAS * a / 255f
+                    r = (r * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                    g = (g * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                    b = (b * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                }
+                if (!allOpaque && a != 255 && a != 0) {
+                    r = (r * 255 / a).coerceAtMost(255)
+                    g = (g * 255 / a).coerceAtMost(255)
+                    b = (b * 255 / a).coerceAtMost(255)
+                }
+                if (fadeWeight >= 0f) {
+                    a = (a * fadeWeight).toInt()
+                }
+                out[row + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
         }
     }
 

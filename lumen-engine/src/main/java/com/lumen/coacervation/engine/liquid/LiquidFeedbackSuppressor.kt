@@ -21,6 +21,7 @@ import android.graphics.Shader
 import android.view.View
 import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import androidx.core.graphics.createBitmap
 
 /**
@@ -61,7 +62,6 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
      * 尺寸变化时一次）。代价是一张截图尺寸的位图（1,000,000 px 约 3.81 MiB），内存压力下释放。
      */
     private var suppressionUnderlay: Bitmap? = null
-    private var suppressionUnderlayShader: BitmapShader? = null
     private var suppressionUnderlaySource: LiquidBackdropSource? = null
     private val suppressionPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     /** 最近一次 [sanitizeRealtimeCapture] 是否走了预缩放抑制底图（而不是分配失败时的回退路径）。 */
@@ -127,11 +127,11 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
             bitmap.prepareToDraw()
             val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             suppressionUnderlay = bitmap
-            suppressionUnderlayShader = shader
             suppressionUnderlaySource = stableBackdrop
             suppressionPaint.shader = shader
             true
-        }.getOrElse {
+        }.getOrElse { error ->
+            rethrowIfFatal(error, allowOom = true)
             releaseSuppressionUnderlay()
             false
         }
@@ -141,10 +141,9 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
     fun releaseSuppressionUnderlay() {
         forgetProbe()
         probeRaw = null
-        regionA = ArrayList()
-        regionB = ArrayList()
+        compareRowA = EMPTY_ROW
+        compareRowB = EMPTY_ROW
         suppressionPaint.shader = null
-        suppressionUnderlayShader = null
         suppressionUnderlaySource = null
         suppressionUnderlay = null
     }
@@ -260,6 +259,7 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
      * 截图线程：本次探测能否沿用上一次探测的结论。返回上一次的结论（此时本次截图**未做抑制**，
      * 调用方只能把它当作"与基准相同"的探测结果，不得绑定），不能复用返回 null。
      */
+    @android.annotation.SuppressLint("ThreadConstraint")
     @AnyThread
     fun reuseIdenticalProbe(
         serial: Long,
@@ -328,54 +328,48 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
         probeBaseline = null
     }
 
-    private val regionCanvas = Canvas()
-    private val regionSource = Rect()
-    private val regionTarget = Rect()
-    private var regionA = ArrayList<Bitmap>()
-    private var regionB = ArrayList<Bitmap>()
+    private var compareRowA = EMPTY_ROW
+    private var compareRowB = EMPTY_ROW
 
     /**
      * 截图线程：两张抑制后的截图在 [rects]（位图像素，left/top/right/bottom 依次排列，右下不含）内是否逐像素相同。
      * 只比较玻璃可能读到的区域（见 [LiquidGlassFootprintPolicy]）。区域为空表示没有玻璃读取截图，视为相同。
-     * 每块区域以 SRC、无缩放原样复制进复用位图后用原生 `sameAs` 比较：逐行内存复制加 memcmp，
-     * 不经逐像素颜色转换；复制不改变任何像素，结论与直接比较原始像素一致。
+     * 逐行读入复用的单行 `IntArray` 比对，零临时位图分配并在首个差异行立即短路退出。
      */
     @AnyThread
     fun regionsEqual(capture: Bitmap, baseline: Bitmap, rects: IntArray): Boolean {
         if (capture.width != baseline.width || capture.height != baseline.height || capture.config != baseline.config) return false
+        val bmpW = capture.width
+        val bmpH = capture.height
         var index = 0
-        var slot = 0
         while (index + 3 < rects.size) {
-            val left = rects[index]; val top = rects[index + 1]
-            val width = rects[index + 2] - left; val height = rects[index + 3] - top
+            val left = rects[index].coerceIn(0, bmpW)
+            val top = rects[index + 1].coerceIn(0, bmpH)
+            val right = rects[index + 2].coerceIn(left, bmpW)
+            val bottom = rects[index + 3].coerceIn(top, bmpH)
+            val width = right - left
+            val height = bottom - top
             index += 4
             if (width <= 0 || height <= 0) continue
-            val a = regionBitmap(regionA, slot, width, height, capture.config)
-            val b = regionBitmap(regionB, slot, width, height, capture.config)
-            slot++
-            regionSource.set(left, top, left + width, top + height)
-            regionTarget.set(0, 0, width, height)
-            copyRegion(capture, a); copyRegion(baseline, b)
-            if (!a.sameAs(b)) return false
+            if (compareRowA.size < width) {
+                compareRowA = IntArray(width)
+                compareRowB = IntArray(width)
+            }
+            val rowA = compareRowA
+            val rowB = compareRowB
+            for (y in top until bottom) {
+                capture.getPixels(rowA, 0, width, left, y, width, 1)
+                baseline.getPixels(rowB, 0, width, left, y, width, 1)
+                for (x in 0 until width) {
+                    if (rowA[x] != rowB[x]) return false
+                }
+            }
         }
         return true
     }
 
-    private fun regionBitmap(pool: ArrayList<Bitmap>, slot: Int, width: Int, height: Int, config: Bitmap.Config?): Bitmap {
-        val existing = pool.getOrNull(slot)
-        if (existing != null && existing.width == width && existing.height == height) return existing
-        val created = createBitmap(width, height, config ?: Bitmap.Config.ARGB_8888)
-        if (slot < pool.size) pool[slot] = created else pool += created
-        return created
-    }
-
-    private fun copyRegion(from: Bitmap, to: Bitmap) {
-        regionCanvas.setBitmap(to)
-        try {
-            regionCanvas.drawBitmap(from, regionSource, regionTarget, copyPaint)
-        } finally {
-            regionCanvas.setBitmap(null)
-        }
+    private companion object {
+        val EMPTY_ROW = IntArray(0)
     }
 
     private fun underlayReadyFor(stableBackdrop: LiquidBackdropSource, width: Int, height: Int): Boolean {

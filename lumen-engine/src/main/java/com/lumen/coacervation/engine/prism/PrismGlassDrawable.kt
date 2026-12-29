@@ -172,10 +172,16 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
 
     override fun effectiveMaterialOpacity(): Float = material.effective
 
+    private var lastWeightsBinding: LumenSurfaceBinding? = null
+    private var lastWeightsBackdrop = Float.NaN
+    private var lastWeightsBlur = Float.NaN
+    private var lastWeightsRadiusBackdrop = Float.NaN
+
     fun release() {
         if (released) return
         released = true
         unscheduleSelf(recheck); recheckPending = false
+        lastWeightsBinding = null
         highlightShader = null
         highlight.shader = null
         inner.shader = null
@@ -191,7 +197,14 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
         try {
             canvas.clipPath(clip)
             val backdrop = material.backdrop
-            if (binding != null) binding.setMaterialWeights(backdrop, 1f, 1f, 1f, material.blurRadius, material.radiusBackdrop)
+            if (binding != null && (lastWeightsBinding !== binding || lastWeightsBackdrop != backdrop ||
+                    lastWeightsBlur != material.blurRadius || lastWeightsRadiusBackdrop != material.radiusBackdrop)) {
+                binding.setMaterialWeights(backdrop, 1f, 1f, 1f, material.blurRadius, material.radiusBackdrop)
+                lastWeightsBinding = binding
+                lastWeightsBackdrop = backdrop
+                lastWeightsBlur = material.blurRadius
+                lastWeightsRadiusBackdrop = material.radiusBackdrop
+            }
             if (binding != null && !binding.isRecordingContent && MaterialOpacityPolicy.needsBackdrop(material)) {
                 // The Drawable alpha (a motion fade) applies to the sampled glass as well as to its own layers.
                 binding.draw(canvas, alphaValue / 255f)
@@ -283,7 +296,7 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     override fun onBoundsChange(bounds: Rect) {
         rect.set(bounds)
         radius = PrismPolicy.radiusPx(options, density, rect.width(), rect.height())
-        clip.reset()
+        clip.rewind()
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
         val innerShadow = options.innerShadow
         inner.shader = if (innerShadow.enabled && innerShadow.radiusDp > 0f && innerShadow.opacity > 0f && !rect.isEmpty) {
@@ -358,7 +371,7 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     private fun now(): Long = AnimationUtils.currentAnimationTimeMillis()
 
     override fun getOutline(outline: Outline) {
-        if (bounds.isEmpty) return
+        if (bounds.isEmpty) { outline.setEmpty(); return }
         outline.setRoundRect(bounds, radius)
         outline.alpha = alphaValue / 255f
     }
@@ -373,7 +386,12 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     override fun getAlpha(): Int = alphaValue
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
-        for (paint in arrayOf(fill, wash, glow, inner, highlight, shadow)) paint.colorFilter = colorFilter
+        fill.colorFilter = colorFilter
+        wash.colorFilter = colorFilter
+        glow.colorFilter = colorFilter
+        inner.colorFilter = colorFilter
+        highlight.colorFilter = colorFilter
+        shadow.colorFilter = colorFilter
         invalidateSelf()
     }
 

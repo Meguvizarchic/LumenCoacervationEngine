@@ -66,6 +66,16 @@ public class ReorderDepthMotion {
         lifter.cancel(view)
     }
 
+    /** 停掉当前活动中的任意行并立刻还原，宿主无需另存被拖行的 View 引用。 */
+    public fun cancel() {
+        lifter.cancelActive()
+    }
+
+    /** 释放动效状态，等价于 [cancel]。幂等。 */
+    public fun dispose() {
+        cancel()
+    }
+
     private class Lifter : Choreographer.FrameCallback {
         private var target: WeakReference<View>? = null
         var notify: ((View) -> Unit)? = null
@@ -81,6 +91,7 @@ public class ReorderDepthMotion {
         private var scaleSpring: LumenSpringSpec = LIFT_SPRING
         private var fadeSpring: LumenSpringSpec = LIFT_FADE
         private var lastFrameNanos = 0L
+        private var elapsedSeconds = 0f
         private var posted = false
 
         fun lift(view: View, targetScale: Float, alpha: Float) {
@@ -95,14 +106,17 @@ public class ReorderDepthMotion {
             held = true
             falling = false
             handedOver = false
+            elapsedSeconds = 0f
             scaleSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
                 density, LIFT_SPRING)
             fadeSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
                 density, LIFT_FADE)
             // 全局强度也作用于拾起的"海拔"：0.5 时半程，2 时更夸张；落地由 LumenRecoil 统一加权。
             val strength = LumenRecoilConfig.strength
+            val targetScale = if (targetScale.isFinite()) targetScale else 1f
+            val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else LIFT_ALPHA
             scaleTarget = 1f + (targetScale - 1f) * strength
-            alphaTarget = (1f - (1f - alpha) * strength).coerceIn(0f, 1f)
+            alphaTarget = (1f - (1f - safeAlpha) * strength).coerceIn(0f, 1f)
             // 从当前值继续：同一行反复拾起不跳档。
             scale.reset(view.scaleX)
             fade.reset(view.alpha)
@@ -121,6 +135,7 @@ public class ReorderDepthMotion {
             held = false
             falling = true
             handedOver = false
+            elapsedSeconds = 0f
             scaleTarget = 1f
             alphaTarget = 1f
             scaleSpring = ReturnRecoilPolicy.springFor(view.width.toFloat(), view.height.toFloat(),
@@ -139,6 +154,11 @@ public class ReorderDepthMotion {
             notify?.invoke(view)
         }
 
+        fun cancelActive() {
+            val active = target?.get()
+            if (active != null) cancel(active) else stop()
+        }
+
         private fun schedule() {
             if (posted) return
             posted = true
@@ -152,6 +172,7 @@ public class ReorderDepthMotion {
             held = false
             falling = false
             lastFrameNanos = 0L
+            elapsedSeconds = 0f
         }
 
         override fun doFrame(frameTimeNanos: Long) {
@@ -178,10 +199,17 @@ public class ReorderDepthMotion {
             val rawSeconds = if (last == 0L) 1f / 120f
             else ((frameTimeNanos - last).coerceAtLeast(0L) / 1_000_000_000f).coerceAtMost(.05f)
             val seconds = rawSeconds / durationScale
-            val scaleRest = scale.advanceAndAtRest(seconds, scaleTarget,
+            elapsedSeconds += seconds
+            var scaleRest = scale.advanceAndAtRest(seconds, scaleTarget,
                 scaleSpring.stiffness, scaleSpring.dampingRatio)
-            val fadeRest = fade.advanceAndAtRest(seconds, alphaTarget,
+            var fadeRest = fade.advanceAndAtRest(seconds, alphaTarget,
                 fadeSpring.stiffness, fadeSpring.dampingRatio)
+            if (elapsedSeconds >= MAX_PHASE_SECONDS) {
+                scale.reset(scaleTarget)
+                fade.reset(alphaTarget)
+                scaleRest = true
+                fadeRest = true
+            }
             if (!handedOver) {
                 view.scaleX = scale.value
                 view.scaleY = scale.value
@@ -253,5 +281,8 @@ public class ReorderDepthMotion {
 
         /** 尺寸/透明度的收敛阈值（比例）。 */
         private const val RANGE_TOLERANCE = .0005f
+
+        /** 单阶段物理时间上限（秒），防止极端缩放参数下无限续帧。 */
+        private const val MAX_PHASE_SECONDS = 4f
     }
 }

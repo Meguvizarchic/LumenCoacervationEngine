@@ -33,20 +33,25 @@ public object MicroMotion {
     @JvmStatic
     @JvmOverloads
     public fun swapText(view: TextView, text: CharSequence, restAlpha: Float = 1f) {
+        val safeAlpha = clamp01Finite(restAlpha, 1f)
         view.animate().withEndAction(null).cancel()
         if (!view.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
             view.text = text
-            view.alpha = restAlpha
+            view.alpha = safeAlpha
             return
         }
         if (view.text.toString() == text.toString()) {
-            view.animate().alpha(restAlpha).setDuration(180L).setInterpolator(LumenEasing.emphasizedDecelerate()).start()
+            view.animate().alpha(safeAlpha).setDuration(180L).setInterpolator(LumenEasing.emphasizedDecelerate()).start()
             return
         }
         view.animate().alpha(0f).setDuration(120L).setInterpolator(LumenEasing.emphasizedAccelerate())
             .withEndAction {
                 view.text = text
-                view.animate().alpha(restAlpha).setDuration(180L)
+                if (!view.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
+                    view.alpha = safeAlpha
+                    return@withEndAction
+                }
+                view.animate().alpha(safeAlpha).setDuration(180L)
                     .setInterpolator(LumenEasing.emphasizedDecelerate()).start()
             }.start()
     }
@@ -62,6 +67,15 @@ public object MicroMotion {
     @JvmOverloads
     public fun showBadge(badge: View, growFromEnd: Boolean = false) {
         badge.animate().setListener(null).cancel()
+        if (!badge.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
+            badge.alpha = 1f
+            badge.scaleX = 1f
+            badge.scaleY = 1f
+            badge.translationX = 0f
+            badge.translationY = 0f
+            badge.visibility = View.VISIBLE
+            return
+        }
         val density = badge.resources.displayMetrics.density
         val rtl = badge.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val pivotAtLeft = rtl == growFromEnd
@@ -83,7 +97,7 @@ public object MicroMotion {
     @JvmStatic
     public fun hideBadge(badge: View) {
         badge.animate().setListener(null).cancel()
-        if (badge.visibility != View.VISIBLE || !badge.isAttachedToWindow) {
+        if (badge.visibility != View.VISIBLE || !badge.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
             badge.visibility = View.INVISIBLE
             return
         }
@@ -131,8 +145,9 @@ public object MicroMotion {
         if ((hint.visibility == View.VISIBLE) == show) return
         hint.animate().cancel()
         val curve = LumenEasing.standard()
-        val animated = ValueAnimator.areAnimatorsEnabled()
-        if (animated && root != null && root.isLaidOut) {
+        val animated = ValueAnimator.areAnimatorsEnabled() && hint.isAttachedToWindow
+        if (animated && root != null && root.isLaidOut && root.isAttachedToWindow) {
+            TransitionManager.endTransitions(root)
             TransitionManager.beginDelayedTransition(root, TransitionSet()
                 .addTransition(ChangeBounds()).addTransition(Fade().addTarget(hint))
                 .setDuration(320L).setInterpolator(curve))

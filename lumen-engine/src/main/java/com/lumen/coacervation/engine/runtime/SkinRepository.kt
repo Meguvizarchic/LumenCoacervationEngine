@@ -44,7 +44,21 @@ internal object SkinRepository {
         fallbackListeners.remove(listener)
     }
 
+    @Synchronized
     fun resolveRequestedSkin(context: Context): SkinId = state(context).selectedSkin
+
+    @Synchronized
+    fun currentState(context: Context): SkinPreferenceState = state(context)
+
+    @Synchronized
+    fun restoreSelection(
+        context: Context,
+        previous: SkinPreferenceState
+    ): Boolean {
+        val restored = stateHolder.restore(previous) { state -> SkinPrefs.write(context, state) }
+        if (restored) renderSessions.invalidate()
+        return restored
+    }
 
     @Synchronized
     fun beginSelection(
@@ -138,12 +152,13 @@ internal object SkinRepository {
         } catch (_: RuntimeException) {
             null
         }
-        if (main != null && Looper.myLooper() !== main) {
+        // 回退通知一律越过当前 onCreate/draw/onPreDraw 调用栈异步派发（ENGINEERING_RULES §4），
+        // 避免在渲染或初始化栈内同步重入其他会话的 close()/bindRoot()。
+        if (main != null) {
             val handler = mainHandler ?: synchronized(this) {
                 mainHandler ?: Handler(main).also { mainHandler = it }
             }
-            handler.post { dispatchFallbackListeners(listeners, owner) }
-            return
+            if (handler.post { dispatchFallbackListeners(listeners, owner) }) return
         }
         dispatchFallbackListeners(listeners, owner)
     }
@@ -153,7 +168,7 @@ internal object SkinRepository {
         owner: LiquidRenderSessionOwner
     ) {
         for (i in 0 until listeners.size) {
-            runCatching { listeners[i].onLiquidValidationFailed(owner) }
+            isolate { listeners[i].onLiquidValidationFailed(owner) }
         }
     }
 
@@ -163,7 +178,9 @@ internal object SkinRepository {
     }
 
     private fun state(context: Context): SkinPreferenceState =
-        stateHolder.current { loadForProcessStart(context) }
+        stateHolder.currentIfAvailable {
+            SkinPrefs.readForProcessStart(context, CURRENT_LIQUID_RENDERER_VERSION)
+        }
 
     private fun loadForProcessStart(context: Context): SkinPreferenceState =
         SkinPrefs.readForProcessStart(context, CURRENT_LIQUID_RENDERER_VERSION).state

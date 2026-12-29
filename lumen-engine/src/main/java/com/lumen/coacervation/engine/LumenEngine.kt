@@ -9,7 +9,9 @@
 package com.lumen.coacervation.engine
 
 import android.content.Context
+import android.os.Build
 import androidx.annotation.MainThread
+import com.lumen.coacervation.engine.host.SurfaceShaderPrewarmApi33
 import com.lumen.coacervation.engine.liquid.LiquidRealtimeCaptureStore
 import com.lumen.coacervation.engine.model.SkinId
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
@@ -103,11 +105,17 @@ public object LumenEngine {
     @JvmStatic
     @JvmOverloads
     public fun selectMaterial(context: Context, material: SkinId, realtimeCapture: Boolean? = null): Boolean {
-        if (SkinRepository.resolveRequestedSkin(context) != material) {
+        val previousState = isolate { SkinRepository.currentState(context) }.getOrNull()
+        var skinChanged = false
+        if (previousState?.selectedSkin != material) {
             val result = isolate { SkinRepository.beginSelection(context, material) }.getOrNull()
             if (result?.persisted != true) return false
+            skinChanged = true
         }
         if (realtimeCapture != null && !LiquidRealtimeCaptureStore.setEnabled(context, realtimeCapture)) {
+            if (skinChanged && previousState != null) {
+                isolate { SkinRepository.restoreSelection(context, previousState) }
+            }
             return false
         }
         return true
@@ -123,11 +131,23 @@ public object LumenEngine {
         LiquidRealtimeCaptureStore.setEnabled(context, enabled)
 
     /**
+     * 可选的主线程空闲预热：在 API 33+ 提前编译进程共享的内置 AGSL 着色器程序，避免首帧 `draw()` 触发
+     * 1.5–4.5 ms 的着色器编译尖峰；API 32 及以下为空操作，单个程序失败被隔离且不向外抛出。
+     */
+    @MainThread
+    @JvmStatic
+    public fun prewarmShaders() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SurfaceShaderPrewarmApi33.prewarm()
+        }
+    }
+
+    /**
      * 内存压力：释放全部会话的图形资源（实时取样缓冲、预缩放底图、内容节点显示列表）并把高级材质降到
      * 零额外资源的 TRANSLUCENT 后端；稳定底图保留（它就是用户可见的背景）。
      *
-     * 引擎第一次创建会话时已在 Application 上自动登记系统 trim 回调（15 与 >= 80 时调用本方法），宿主不必转发；
-     * 宿主自己的内存协调器另行判断告急时可以直接调用，门槛同样是 `TRIM_MEMORY_RUNNING_CRITICAL`（15）
+     * 引擎第一次创建会话时已在 Application 上自动登记系统 trim 回调（15 与 >= 80 全量释放，10/40/60 仅修剪可重建缓存），
+     * 宿主不必转发；宿主自己的内存协调器另行判断告急时可以直接调用，门槛同样是 `TRIM_MEMORY_RUNNING_CRITICAL`（15）
      * 或 `TRIM_MEMORY_COMPLETE`（80）。**不要**按"数值越大越严重"判断：20（`UI_HIDDEN`）只是普通切后台，
      * 在那里释放会让用户每次切后台都永久丢掉高级材质。Activity 级的 onTrimMemory/onLowMemory 已由
      * [com.lumen.coacervation.engine.host.LumenActivityDelegate] 转发，不需要重复调用。

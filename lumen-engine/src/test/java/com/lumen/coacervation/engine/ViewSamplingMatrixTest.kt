@@ -156,17 +156,16 @@ class ViewSamplingMatrixTest {
         assertFalse(SamplingMatrixMath.mapBounds(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0.001f, 0f, 1f), 10f, 10f, out))
     }
 
-    /** 版本签名的逐 View 路径不再经 Matrix JNI，目标逆矩阵每次快照只求一次。 */
+    /** 版本签名的逐 View 路径留在 FloatArray 且在目标空间内单次乘法递推，目标逆矩阵最多只求一次。 */
     @Test fun viewportVersionTraversalStaysOnFloatArrays() {
         val source = SourceContract.read("host/LumenViewportContentSource.kt")
         val visit = source.after("private fun visitVersion(").before("private val consumeRegion")
-        assertTrue(visit.contains("SamplingMatrixMath.multiply(targetInverse, global, matrixValues)"))
         assertTrue(visit.contains("SamplingMatrixMath.mapBounds("))
-        // 子 View 直接用父全局矩阵：与祖先备忘同一个 step 公式（视图矩阵 + left/top − 父滚动）与乘法次序。
-        assertTrue(visit.contains("mapping.viewStep(view, stepScratch)"))
-        assertTrue(visit.contains("(view.left.toLong() - parent.scrollX).toFloat(), (view.top.toLong() - parent.scrollY).toFloat())"))
-        assertTrue(visit.contains("SamplingMatrixMath.multiply(parentGlobal, stepScratch, global)"))
-        assertTrue(visit.contains("visitVersion(view.getChildAt(index), depth + 1, global)"))
+        // 子 View 在目标空间内直接按 localInTarget · step(子) 递推，省去每节点第二次 3×3 矩阵乘法。
+        assertTrue(visit.contains("mapping.viewStep(child, stepScratch)"))
+        assertTrue(visit.contains("(child.left.toLong() - view.scrollX).toFloat(), (child.top.toLong() - view.scrollY).toFloat())"))
+        assertTrue(visit.contains("SamplingMatrixMath.multiply(localInTarget, stepScratch, childInTarget)"))
+        assertTrue(visit.contains("visitVersion(child, depth + 1, childInTarget)"))
         val memo = SourceContract.read("geometry/ViewSamplingMatrix.kt").after("private fun memoizedLocalToScreen(")
             .before("internal fun viewStep(")
         assertTrue(memo.contains("SamplingMatrixMath.multiply(parentGlobal, step, global)"))
@@ -174,5 +173,25 @@ class ViewSamplingMatrixTest {
         assertFalse(visit.contains("getValues("))
         val snapshot = source.after("private val snapshotVersion").before("private var unsafe")
         assertTrue(snapshot.contains("SamplingMatrixMath.invert(targetGlobal, targetInverse)"))
+        assertTrue(snapshot.contains("dirtyEpoch"))
+    }
+
+    @Test fun pureTranslationAndScaleFastPathsMatchGeneralMatrixMath() {
+        val t1 = transform(12.5f, -7.25f)
+        val t2 = transform(-4.5f, 19.75f)
+        val prod = FloatArray(9)
+        SamplingMatrixMath.multiply(t1, t2, prod)
+        assertArrayEquals(floatArrayOf(1f, 0f, 8f, 0f, 1f, 12.5f, 0f, 0f, 1f), prod, 0f)
+
+        val invT = FloatArray(9)
+        assertTrue(SamplingMatrixMath.invert(t1, invT))
+        assertArrayEquals(floatArrayOf(1f, 0f, -12.5f, 0f, 1f, 7.25f, 0f, 0f, 1f), invT, 0f)
+
+        val scaled = transform(14f, -9f, sx = 2f, sy = 0.5f)
+        val invS = FloatArray(9)
+        assertTrue(SamplingMatrixMath.invert(scaled, invS))
+        val check = FloatArray(9)
+        SamplingMatrixMath.multiply(invS, scaled, check)
+        assertArrayEquals(identity(), check, 1e-6f)
     }
 }

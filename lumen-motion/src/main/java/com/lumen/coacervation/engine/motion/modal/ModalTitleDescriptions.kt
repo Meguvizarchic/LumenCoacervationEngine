@@ -100,7 +100,7 @@ public class ModalTitleDescriptions(
     }
 
     fun draw(canvas: Canvas) {
-        if (!prepared || weight <= 0f) return
+        if (!prepared || !weight.isFinite() || weight <= 0f) return
         for (block in blocks) {
             val layout = block.layout ?: continue
             if (layout.lineCount <= block.firstLine) continue
@@ -133,6 +133,7 @@ public class ModalTitleDescriptions(
         if (!prepared) return
         restoreNative()
         prepared = false
+        nativeReleased = false
         blocks.clear()
     }
 

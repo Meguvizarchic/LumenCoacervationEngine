@@ -41,6 +41,7 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     private var x=0f;private var y=0f
     private var pointer=-1
     private var last=clock.nowNanos()
+    private var sessionTimeNanos=0L
     private var lastRipple=Long.MIN_VALUE
     private var scheduled=false;private var paused=false;private var closed=false
     private var reducedMotion=false
@@ -49,6 +50,11 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     private var lightSettling=false
     private val frame=Runnable {scheduled=false;advanceFrame();scheduleIfNeeded()}
     init {view.addOnAttachStateChangeListener(this);if(view.isAttachedToWindow)observe();resetLight()}
+
+    private fun safeCoord(value: Float): Float = if(value.isFinite())value.coerceIn(-8192f,8192f)else 0f
+    private fun safePressure(value: Float): Float = if(value.isNaN())0f else value.coerceIn(0f,1f)
+    private fun frameTimeForBinding(now: Long): Long =
+        if(clock is LumenFixedFrameClock)now.coerceAtLeast(0L) else sessionTimeNanos
 
     public fun update(press: LumenLocalPressOptions,light: LumenSurfaceLightOptions,reduceMotion: Boolean=false) {
         if(closed)return
@@ -65,17 +71,19 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         }
         if(!press.enabled&&!light.enabled)return
         when(event.actionMasked){
-            MotionEvent.ACTION_DOWN->{pointer=event.getPointerId(0);x=event.x;y=event.y;target=event.pressure.coerceIn(0f,1f);last=clock.nowNanos();scheduleIfNeeded()}
+            MotionEvent.ACTION_DOWN->{pointer=event.getPointerId(0);x=safeCoord(event.x);y=safeCoord(event.y);target=safePressure(event.pressure);last=clock.nowNanos();scheduleIfNeeded()}
             MotionEvent.ACTION_MOVE->{
                 if(pointer<0)return
                 val index=event.findPointerIndex(pointer)
                 if(index<0){cancel();return}
-                x=event.getX(index);y=event.getY(index)
+                val rawX=event.getX(index);val rawY=event.getY(index)
+                if(!rawX.isFinite()||!rawY.isFinite()){cancel();return}
+                x=safeCoord(rawX);y=safeCoord(rawY)
                 if(press.cancelOutside&&(x<0f||y<0f||x>view.width||y>view.height)){cancel();return}
-                target=event.getPressure(index).coerceIn(0f,1f);advanceFrame();scheduleIfNeeded()
+                target=safePressure(event.getPressure(index));advanceFrame();scheduleIfNeeded()
             }
             MotionEvent.ACTION_UP->{
-                if(pointer>=0&&press.rippleEnabled){binding.emitRipplePixels(x,y);lastRipple=clock.nowNanos()}
+                if(pointer>=0&&press.rippleEnabled){binding.emitRipplePixels(safeCoord(x),safeCoord(y));lastRipple=clock.nowNanos()}
                 if(!scheduled&&!needsFrame())last=clock.nowNanos()
                 pointer=-1;target=0f;scheduleIfNeeded()
             }
@@ -98,20 +106,25 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         if(lastRipple!=Long.MIN_VALUE&&now-lastRipple>=press.rippleLifetimeMs*1_000_000L)lastRipple=Long.MIN_VALUE
         // Clear a gesture that began before the system setting changed, but keep static light/time updates.
         if(motionDisabled&&hasTransientGesture())cancel()
-        val rawDt=((now-last).coerceAtLeast(0L)/1_000_000_000f).coerceAtMost(.1f);last=now
+        val deltaNanos=(now-last).coerceAtLeast(0L);last=now
+        if(clock !is LumenFixedFrameClock)sessionTimeNanos=(sessionTimeNanos+deltaNanos).coerceAtLeast(0L)
+        val rawDt=(deltaNanos/1_000_000_000f).coerceAtMost(.1f)
         val dt=if(motionDisabled)0f else rawDt/durationScale.coerceAtLeast(.01f)
         if(motionDisabled)spring.reset()
         else spring.advance(dt,target,stiffness=(36f/(press.releaseDurationMs/1000f).let {it*it}).coerceIn(100f,2500f),dampingRatio=.85f)
-        binding.setFrameTimeNanos(now,clock is LumenFixedFrameClock)
-        binding.setPressPixels(x,y,if(press.enabled)spring.value.coerceIn(0f,1f)else 0f)
+        val safePress=if(press.enabled&&spring.value.isFinite())spring.value.coerceIn(0f,1f)else 0f
+        binding.setFrameTimeNanos(frameTimeForBinding(now),clock is LumenFixedFrameClock)
+        binding.setPressPixels(safeCoord(x),safeCoord(y),safePress)
         if(light.enabled){
-            val angle=light.angleDegrees*Math.PI/180.0;val horizontal=sqrt(1f-light.altitude*light.altitude)
-            val influence=light.gestureInfluence*spring.value.coerceIn(0f,1f)
-            var tx=cos(angle).toFloat()*horizontal+(x/view.width.coerceAtLeast(1)-.5f)*influence
-            var ty=sin(angle).toFloat()*horizontal+(y/view.height.coerceAtLeast(1)-.5f)*influence
-            var tz=light.altitude;val length=sqrt(tx*tx+ty*ty+tz*tz);tx/=length;ty/=length;tz/=length
+            val angle=light.angleDegrees*Math.PI/180.0;val horizontal=sqrt((1f-light.altitude*light.altitude).coerceAtLeast(0f))
+            val influence=light.gestureInfluence*safePress
+            var tx=cos(angle).toFloat()*horizontal+(safeCoord(x)/view.width.coerceAtLeast(1)-.5f)*influence
+            var ty=sin(angle).toFloat()*horizontal+(safeCoord(y)/view.height.coerceAtLeast(1)-.5f)*influence
+            var tz=light.altitude;val length=sqrt(tx*tx+ty*ty+tz*tz)
+            if(length.isFinite()&&length>1e-6f){tx/=length;ty/=length;tz/=length}else{tx=0f;ty=0f;tz=1f}
             val weight=if(light.smoothingTimeMs==0L)1f else 1f-exp(-dt/(light.smoothingTimeMs/1000f))
             filteredX+=(tx-filteredX)*weight;filteredY+=(ty-filteredY)*weight;filteredZ+=(tz-filteredZ)*weight
+            if(!filteredX.isFinite()||!filteredY.isFinite()||!filteredZ.isFinite()){resetLight()}
             lightSettling=abs(tx-filteredX)+abs(ty-filteredY)+abs(tz-filteredZ)>.002f
             binding.setLightDirection(filteredX,filteredY,filteredZ)
         }
@@ -137,7 +150,7 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     public fun resume(){if(closed)return;paused=false;last=clock.nowNanos()}
     private fun resetLight(){
         lightSettling=false
-        val angle=light.angleDegrees*Math.PI/180.0;val horizontal=sqrt(1f-light.altitude*light.altitude)
+        val angle=light.angleDegrees*Math.PI/180.0;val horizontal=sqrt((1f-light.altitude*light.altitude).coerceAtLeast(0f))
         filteredX=cos(angle).toFloat()*horizontal;filteredY=sin(angle).toFloat()*horizontal;filteredZ=light.altitude
     }
     private fun observe(){

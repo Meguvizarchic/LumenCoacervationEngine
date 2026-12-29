@@ -42,16 +42,18 @@ public class LumenAssetSession @JvmOverloads constructor(
     private var elapsedMs=0L;private var lastNanos=0L;private var scheduled=false;private var wasVisible=false;private var observer:ViewTreeObserver?=null
     private val visibleRect=Rect()
     private var accounting=false;private var remainderNanos=0L
-    private val worker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue(1),{r->Thread(r,"Lumen-AssetLoad").apply {isDaemon=true}})
+    private var worker:ThreadPoolExecutor?=null
     private val tick=Runnable {scheduled=false;advanceFrame();schedule()}
     init {checkMain();container.addOnAttachStateChangeListener(this);if(container.isAttachedToWindow)observe()}
+    private fun worker():ThreadPoolExecutor=worker?:ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue(1),{r->Thread(r,"Lumen-AssetLoad").apply {isDaemon=true}},ThreadPoolExecutor.DiscardOldestPolicy()).also {worker=it}
     public fun setListener(value:LumenAssetListener?){if(closed)return;checkMain();listener=value}
     public fun load(source:LumenAssetSource,factory:LumenAssetFactory,selection:LumenAssetSelection=LumenAssetSelection()){
         if(closed)return;checkMain();generation++;val token=generation
-        task?.cancel(true);worker.purge();releasePlayer();paused=false;wanted=options.autoplay;elapsedMs=0L;remainderNanos=0L;bytes=0;inFlight=true
+        val executor=worker()
+        task?.cancel(true);executor.queue.clear();executor.purge();releasePlayer();paused=false;wanted=options.autoplay;elapsedMs=0L;remainderNanos=0L;bytes=0;inFlight=true
         report(LumenAssetState.LOADING,LumenAssetFailure.NONE)
         val policy=options
-        task=worker.submit {
+        task=try{executor.submit {
             var handle:LumenDecodedAsset?=null;var count=0;var problem=LumenAssetFailure.NONE
             try{
                 val data=source.open().use {AssetPlaybackPolicy.readBounded(it,policy.maximumFileBytes)};count=data.size
@@ -90,7 +92,7 @@ public class LumenAssetSession @JvmOverloads constructor(
                 catch(_:OutOfMemoryError){releasePlayer();report(LumenAssetState.FAILED,LumenAssetFailure.BUDGET)}
                 catch(_:Exception){releasePlayer();report(LumenAssetState.FAILED,LumenAssetFailure.RENDERER)}
             }
-        }
+        }}catch(_:java.util.concurrent.RejectedExecutionException){inFlight=false;report(LumenAssetState.REJECTED,LumenAssetFailure.STALE);null}
     }
     public fun play(){if(closed)return;checkMain();accrueTime(clock.nowNanos());wanted=true;paused=false;if(state==LumenAssetState.FINISHED){elapsedMs=0;remainderNanos=0};refresh();advanceFrame();schedule()}
     public fun pause(){if(closed)return;checkMain();accrueTime(clock.nowNanos());paused=true;accounting=false;stopTick();protect{player?.setPlaying(false)};if(player!=null)report(LumenAssetState.PAUSED,LumenAssetFailure.NONE)}
@@ -127,7 +129,7 @@ public class LumenAssetSession @JvmOverloads constructor(
         else report(if(running)LumenAssetState.PLAYING else LumenAssetState.PAUSED,LumenAssetFailure.NONE)
     }
     private fun applyViewOptions(){wrapper?.let{it.clipChildren=options.clipToBounds;it.clipToPadding=options.clipToBounds};player?.view?.alpha=options.opacity}
-    private fun accrueTime(now:Long){if(accounting){val delta=(now-lastNanos).coerceAtLeast(0L)+remainderNanos;elapsedMs=(elapsedMs+delta/1_000_000L).coerceAtMost(600_000);remainderNanos=delta%1_000_000L};lastNanos=now}
+    private fun accrueTime(now:Long){if(accounting){val step=(now-lastNanos).coerceIn(0L,600_000_000_000L);val delta=step+remainderNanos;elapsedMs=(elapsedMs+delta/1_000_000L).coerceAtMost(600_000L);remainderNanos=delta%1_000_000L};lastNanos=now}
     private fun visible():Boolean=options.enabled&&container.isAttachedToWindow&&container.isShown&&(!options.pauseWhenUnfocused||container.hasWindowFocus())&&container.width>0&&container.height>0&&container.width.toLong()*container.height<=options.maximumRenderPixels&&container.getGlobalVisibleRect(visibleRect)
     private fun refresh(){if(closed)return;val shown=visible();val changed=shown!=wasVisible;if(changed){accrueTime(clock.nowNanos());wasVisible=shown};wrapper?.visibility=if(shown)View.VISIBLE else View.INVISIBLE
         if(!shown||paused||options.reduceMotion||!ValueAnimator.areAnimatorsEnabled()){accrueTime(clock.nowNanos());accounting=false;stopTick();protect{player?.setPlaying(false)}}else{if(changed)advanceFrame();schedule()}}
@@ -143,12 +145,17 @@ public class LumenAssetSession @JvmOverloads constructor(
     private fun report(value:LumenAssetState,error:LumenAssetFailure){if(state==value&&failure==error)return;state=value;failure=error
         val token=generation;main.post{if(!closed&&token==generation)try{listener?.onState(value,error)}catch(_:Exception){}}}
     private fun observe(){if(closed||!container.isAttachedToWindow)return;val current=container.viewTreeObserver;if(observer===current&&current.isAlive)return;unobserve();if(!current.isAlive)return;current.removeOnPreDrawListener(this);current.removeOnWindowFocusChangeListener(this);observer=current;current.addOnPreDrawListener(this);current.addOnWindowFocusChangeListener(this)}
-    private fun unobserve(){observer?.takeIf{it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)};observer=null}
+    private fun unobserve(){
+        val previous=observer;observer=null
+        previous?.takeIf{it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)}
+        val current=container.viewTreeObserver
+        if(current!==previous&&current.isAlive){current.removeOnPreDrawListener(this);current.removeOnWindowFocusChangeListener(this)}
+    }
     override fun onPreDraw():Boolean{if(closed){unobserve();return true};refresh();return true}
     override fun onWindowFocusChanged(hasFocus:Boolean){if(closed){unobserve();return};refresh()}
-    override fun onViewAttachedToWindow(v:View){observe();refresh()}
-    override fun onViewDetachedFromWindow(v:View){accrueTime(clock.nowNanos());accounting=false;stopTick();protect{player?.setPlaying(false)};wasVisible=false;unobserve()}
-    override fun close(){if(closed)return;checkMain();generation++;closed=true;task?.cancel(true);worker.shutdownNow();releasePlayer();unobserve();container.removeOnAttachStateChangeListener(this);listener=null;inFlight=false;state=LumenAssetState.CLOSED}
+    override fun onViewAttachedToWindow(v:View){if(closed)return;observe();refresh()}
+    override fun onViewDetachedFromWindow(v:View){if(closed)return;accrueTime(clock.nowNanos());accounting=false;stopTick();protect{player?.setPlaying(false)};wasVisible=false;unobserve()}
+    override fun close(){if(closed)return;checkMain();generation++;closed=true;task?.cancel(true);task=null;worker?.shutdownNow();worker=null;releasePlayer();unobserve();container.removeOnAttachStateChangeListener(this);listener=null;inFlight=false;state=LumenAssetState.CLOSED}
     private fun checkMain(){check(Looper.myLooper()===Looper.getMainLooper()){"Asset session APIs require the main thread"}}
 }
 

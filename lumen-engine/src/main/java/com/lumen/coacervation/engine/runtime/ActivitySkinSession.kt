@@ -9,7 +9,6 @@
 package com.lumen.coacervation.engine.runtime
 
 import android.app.Activity
-import android.content.res.Configuration
 import android.graphics.drawable.Drawable
 import android.view.View
 import androidx.annotation.MainThread
@@ -24,15 +23,6 @@ import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.model.UiTokens
 import com.lumen.coacervation.engine.model.LumenEffectTuning
 import com.lumen.coacervation.engine.model.LumenPalette
-
-/** 当前 Activity 创建皮肤令牌时使用的配置摘要，不持有 Resources 或 Context。 */
-internal data class SkinConfigurationSnapshot(
-    val nightMode: Int,
-    val orientation: Int,
-    val densityDpi: Int,
-    val fontScale: Float,
-    val localeTags: String
-)
 
 /** Activity 皮肤的只读诊断摘要，不向界面暴露 renderer 或 View 实例。 */
 public data class SkinSessionDiagnostics(
@@ -55,7 +45,6 @@ internal class ActivitySkinSession private constructor(
     effectiveSkin: SkinId,
     val materialPalette: LumenPalette,
     val tokens: UiTokens,
-    val configuration: SkinConfigurationSnapshot,
     private val activity: Activity,
     private val liquidOwner: LiquidRenderSessionOwner?,
     private val liquidRenderer: LiquidActivityRenderer?,
@@ -252,6 +241,13 @@ internal class ActivitySkinSession private constructor(
     }
 
     @MainThread
+    override fun onTrimCaches() {
+        if (isClosed) return
+        liquidRenderer?.trimRebuildableCaches()
+        materialRenderer.trimRebuildableCaches()
+    }
+
+    @MainThread
     private fun confirmRendererHealthy() {
         if (isClosed || healthConfirmed || rendererFailureHandled) return
         val owner = liquidOwner ?: return handleRendererFailure()
@@ -330,13 +326,13 @@ internal class ActivitySkinSession private constructor(
         ): ActivitySkinSession {
             LumenMemoryPressureHub.installSystemCallbacks(activity)
             val requestedSkin = SkinRepository.resolveRequestedSkin(activity)
-            val configuration = activity.resources.configuration
             val owner = if (requestedSkin == SkinId.LIQUID) {
                 SkinRepository.claimLiquidRenderSession(activity)
             } else null
             val renderer = if (owner != null) {
-                runCatching { LiquidActivityRenderer(activity, materialPalette, effectTuning) }.getOrNull()
-                    ?.also(LiquidActivityRenderer::prewarmBackdrop)
+                isolate(allowOom = true, allowLinkageError = true) {
+                    LiquidActivityRenderer(activity, materialPalette, effectTuning)
+                }.getOrNull()?.also(LiquidActivityRenderer::prewarmBackdrop)
             } else null
             val initializationFailed = requestedSkin == SkinId.LIQUID && renderer == null
             val initialFailureResult = if (initializationFailed && owner != null) {
@@ -344,33 +340,31 @@ internal class ActivitySkinSession private constructor(
                     SkinRepository.releaseLiquidRenderSession(owner)
                 }
             } else null
-            return ActivitySkinSession(
-                requestedSkin = requestedSkin,
-                effectiveSkin = if (renderer != null) SkinId.LIQUID else SkinId.MATERIAL_YOU,
-                materialPalette = materialPalette,
-                tokens = MaterialYouTokenResolver.resolve(materialPalette),
-                configuration = configuration.toSkinSnapshot(),
-                activity = activity,
-                liquidOwner = owner.takeIf { renderer != null },
-                liquidRenderer = renderer,
-                materialRenderer = FrostedMaterialRenderer(materialPalette, activity.resources.displayMetrics.density,
-                    effectTuning, backgroundContext = activity.applicationContext),
-                initialLiquidFailure = initializationFailed,
-                initialLiquidFailureResult = initialFailureResult
-            ).also { session ->
-                LumenMemoryPressureHub.addListener(session)
-                if (session.liquidOwner != null) {
-                    SkinRepository.addFallbackListener(session.liquidFallbackListener)
-                }
+            val retainedOwner = owner.takeIf { renderer != null }
+            val session = try {
+                ActivitySkinSession(
+                    requestedSkin = requestedSkin,
+                    effectiveSkin = if (renderer != null) SkinId.LIQUID else SkinId.MATERIAL_YOU,
+                    materialPalette = materialPalette,
+                    tokens = MaterialYouTokenResolver.resolve(materialPalette),
+                    activity = activity,
+                    liquidOwner = retainedOwner,
+                    liquidRenderer = renderer,
+                    materialRenderer = FrostedMaterialRenderer(materialPalette, activity.resources.displayMetrics.density,
+                        effectTuning, backgroundContext = activity.applicationContext),
+                    initialLiquidFailure = initializationFailed,
+                    initialLiquidFailureResult = initialFailureResult
+                )
+            } catch (error: Throwable) {
+                isolate { renderer?.close() }
+                retainedOwner?.let { isolate { SkinRepository.releaseLiquidRenderSession(it) } }
+                throw error
             }
+            LumenMemoryPressureHub.addListener(session)
+            if (session.liquidOwner != null) {
+                SkinRepository.addFallbackListener(session.liquidFallbackListener)
+            }
+            return session
         }
     }
 }
-
-private fun Configuration.toSkinSnapshot() = SkinConfigurationSnapshot(
-    nightMode = uiMode and Configuration.UI_MODE_NIGHT_MASK,
-    orientation = orientation,
-    densityDpi = densityDpi,
-    fontScale = fontScale,
-    localeTags = locales.toLanguageTags()
-)

@@ -50,7 +50,10 @@ class AcrylicBackdropContractTest {
         val job = sampler.after("private fun job(").before("private fun onBatchDone(")
         assertTrue(job.contains("preserveBackdropColors = entry.preserveBackdropColors"))
         val process = sampler.after("fun process(job: LensJob)").before("fun close()")
-        assertTrue(process.contains("if (!job.preserveBackdropColors) LensRefractionPolicy.illuminate(job.out)"))
-        process.assertOrdered("LensRefractionPolicy.illuminate", "val profile = job.profile")
+        assertTrue(process.contains("LensRefractionPolicy.remapIlluminateUnpremultiplyFade("))
+        assertTrue(process.contains("illuminate = !job.preserveBackdropColors"))
+        val fused = SourceContract.read("material/LensRefractionPolicy.kt")
+            .after("fun remapIlluminateUnpremultiplyFade(").before("private fun smooth(")
+        fused.assertOrdered("if (illuminate && a != 0)", "if (fadeWeight >= 0f)")
     }
 }

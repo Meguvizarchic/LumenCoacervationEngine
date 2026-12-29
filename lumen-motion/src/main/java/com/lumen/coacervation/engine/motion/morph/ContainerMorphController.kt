@@ -281,7 +281,7 @@ public class ContainerMorphController @JvmOverloads constructor(
             completeExpandedMotion()
             return
         }
-        val progress = predictiveBackInterpolator.getInterpolation(rawProgress.coerceIn(0f, 1f))
+        val progress = predictiveBackInterpolator.getInterpolation(com.lumen.coacervation.engine.motion.clamp01Finite(rawProgress))
         applyMotionExpansion(gestureStartExpansion * (1f - progress))
     }
 
@@ -322,6 +322,7 @@ public class ContainerMorphController @JvmOverloads constructor(
     public fun onDestroy() {
         if (closed) return
         closed = true
+        calmSourceRecoil()
         cancelMotionAnimator()
         host.onWindowSizeChangedDuringMotion = null
         host.onContentMoved = null
@@ -564,7 +565,7 @@ public class ContainerMorphController @JvmOverloads constructor(
         val originCandidates = if (allowLaunchOriginForExit) {
             if (preferLiveOrigin) sequenceOf(liveOrigin, launchOrigin) else sequenceOf(launchOrigin, liveOrigin)
         } else {
-            sequenceOf(registry.snapshot(allowHidden = preferLiveOrigin))
+            sequenceOf(liveOrigin)
         }
         val origin = originCandidates.filterNotNull().firstOrNull { candidate ->
             candidate.displayId == display.displayId && candidate.displayRotation == display.rotation

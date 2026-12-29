@@ -188,11 +188,16 @@ public class LumenMorphTile @JvmOverloads constructor(
         else dp(24f) + iconSize / 2f
         iconView.pivotX = iconSize / 2f
         iconView.pivotY = iconSize / 2f
-        edgeGradient = LinearGradient(
-            0f, 0f, 0f, h.toFloat(), Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        edgePaint.shader = edgeGradient
+        if (h > 0 && h != cachedGradientHeight) {
+            cachedGradientHeight = h
+            edgeGradient = LinearGradient(
+                0f, 0f, 0f, h.toFloat(), Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            edgePaint.shader = edgeGradient
+        }
         applyProgress()
     }
+
+    private var cachedGradientHeight = -1
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
@@ -249,9 +254,12 @@ public class LumenMorphTile @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         val save = canvas.save()
-        if (ensureShapePath()) canvas.clipPath(path)
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(save)
+        try {
+            if (ensureShapePath()) canvas.clipPath(path)
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(save)
+        }
     }
 
     private fun ensureShapePath(): Boolean {

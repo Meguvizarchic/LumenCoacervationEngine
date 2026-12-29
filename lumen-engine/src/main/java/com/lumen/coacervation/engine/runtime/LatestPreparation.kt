@@ -9,7 +9,6 @@
 package com.lumen.coacervation.engine.runtime
 
 import androidx.annotation.WorkerThread
-import java.util.concurrent.RejectedExecutionException
 
 /** One active operation, one replaceable request and one replaceable, asynchronously delivered result. */
 internal class LatestPreparation<T : Any>(
@@ -96,11 +95,16 @@ internal class LatestPreparation<T : Any>(
     }
 
     private fun schedule() {
-        try { execute(dispatch) } catch (_: RejectedExecutionException) {
+        try {
+            execute(dispatch)
+        } catch (error: Throwable) {
+            val fatal = isFatalError(error, allowLinkageError = true)
             val request = synchronized(lock) {
                 scheduled = false
+                if (fatal) recipient = null
                 pending.also { pending = null }
             }
+            rethrowIfFatal(error, allowLinkageError = true)
             if (request != null) publish(request, unavailable())
         }
     }

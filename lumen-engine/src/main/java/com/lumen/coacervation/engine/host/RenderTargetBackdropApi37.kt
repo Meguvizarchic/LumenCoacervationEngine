@@ -65,14 +65,18 @@ internal class RenderTargetBackdropApi37(
 
     /** [bounds] are Canvas-local; drawRenderNode inherits the actual Canvas transform and clip. */
     @SuppressLint("NewApi") // Every minor-API call is protected by the full SDK 37.2 guard.
-    fun draw(canvas: Canvas, bounds: Rect, radius: Float): Boolean {
+    fun draw(canvas: Canvas, bounds: Rect, radiusPx: Float): Boolean {
         if (closed) return false
         checkMain()
         if (!canvas.isHardwareAccelerated || !isSupported() || bounds.isEmpty) return false
         val current = node ?: return false
         val nextWidth = bounds.width()
         val nextHeight = bounds.height()
+        if (nextWidth.toLong() + 2L * padding > Int.MAX_VALUE ||
+            nextHeight.toLong() + 2L * padding > Int.MAX_VALUE) return false
+        val radius = (if (radiusPx.isFinite()) radiusPx else 0f).coerceIn(0f, minOf(nextWidth, nextHeight) * 0.5f)
         current.setPosition(bounds.left - padding, bounds.top - padding, bounds.right + padding, bounds.bottom + padding)
+        val sizeChanged = nextWidth != width || nextHeight != height
         if (nextWidth != width || nextHeight != height) {
             FrostedChromeLensApi33.configure(lens!!, 0f)
             val built = FrostedChromeLensApi33.effect(lens!!, blur!!, nextWidth, nextHeight, padding, 0f)
@@ -81,6 +85,11 @@ internal class RenderTargetBackdropApi37(
             current.setBackdropRenderEffect(built)
             effect = built
             counters?.effectBuilt()
+            width = nextWidth
+            height = nextHeight
+            this.radius = Float.NaN
+        }
+        if (sizeChanged || !current.hasDisplayList()) {
             // HWUI records BackdropFilterDrawable before this child, even when the child is empty:
             // https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp
             // Its snapshot is bounded by the node, so retain the same blur halo as the budget.
@@ -91,9 +100,6 @@ internal class RenderTargetBackdropApi37(
                 current.endRecording()
             }
             counters?.proxyRecorded()
-            width = nextWidth
-            height = nextHeight
-            this.radius = Float.NaN
         }
         if (this.radius != radius) {
             outline.setRoundRect(padding, padding, padding + nextWidth, padding + nextHeight, radius)

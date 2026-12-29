@@ -81,7 +81,7 @@ internal class LiquidBackdropSource private constructor(
     private val opticalRegionPaint by lazy(LazyThreadSafetyMode.NONE) {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { shader = opticalRegionShader }
     }
-    private var closed = false
+    @Volatile private var closed = false
     private var published = false
 
     val preparedByteCount: Long get() = bitmap.allocationByteCount.toLong() +
@@ -186,13 +186,20 @@ internal class LiquidBackdropSource private constructor(
         presentationMatrix.postTranslate(-rootOffsetX, -rootOffsetY)
         presentationShader.setLocalMatrix(presentationMatrix)
         presentationPaint.shader = if (alphaMask == null) presentationShader else {
-            // ComposeShader 在子 Shader 的 local matrix 变化后会自行重建原生实例（API 26+），
-            // 同一遮罩只需要组合一次。DST_IN：底图 × 遮罩 alpha。
-            if (composedMask !== alphaMask) {
-                composedShader = ComposeShader(presentationShader, alphaMask, PorterDuff.Mode.DST_IN)
-                composedMask = alphaMask
+            // ComposeShader 在子 Shader 的 local matrix 变化后会自行重建原生实例（API 26+）；
+            // 双槽缓存覆盖顶/底两条滚动边缘同帧并存，避免每帧在两个遮罩间乒乓重建 ComposeShader（ENGINEERING_RULES §5）。
+            when {
+                composedMaskA === alphaMask -> composedShaderA
+                composedMaskB === alphaMask -> composedShaderB
+                else -> {
+                    val created = ComposeShader(presentationShader, alphaMask, PorterDuff.Mode.DST_IN)
+                    composedMaskB = composedMaskA
+                    composedShaderB = composedShaderA
+                    composedMaskA = alphaMask
+                    composedShaderA = created
+                    created
+                }
             }
-            composedShader
         }
         presentationPaint.alpha = alpha.coerceIn(0, 255)
         canvas.drawRect(bounds, presentationPaint)
@@ -207,8 +214,10 @@ internal class LiquidBackdropSource private constructor(
     private val presentationPaint by lazy(LazyThreadSafetyMode.NONE) {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     }
-    private var composedMask: Shader? = null
-    private var composedShader: ComposeShader? = null
+    private var composedMaskA: Shader? = null
+    private var composedShaderA: ComposeShader? = null
+    private var composedMaskB: Shader? = null
+    private var composedShaderB: ComposeShader? = null
 
     /** Commit before binding this source to a renderer or exposing it to a window draw. */
     fun markPublished() {
@@ -248,19 +257,23 @@ internal class LiquidBackdropSource private constructor(
         canvas.drawPath(path, suppressionPaint)
     }
 
-    private val suppressionShader by lazy(LazyThreadSafetyMode.NONE) {
+    private val suppressionShader by lazy {
         BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         }
     }
     private val suppressionMatrix = Matrix()
-    private val suppressionPaint by lazy(LazyThreadSafetyMode.NONE) {
+    private val suppressionPaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { shader = suppressionShader }
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        composedMaskA = null
+        composedShaderA = null
+        composedMaskB = null
+        composedShaderB = null
         // 已提交到硬件 display list 的 Bitmap 不能用 recycle() 充当 GPU fence。断开 renderer、
         // Shader 与 source 引用后交给运行时回收，旧 display list 的 native 引用可安全完成重放。
     }

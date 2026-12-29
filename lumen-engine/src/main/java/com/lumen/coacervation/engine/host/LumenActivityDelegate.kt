@@ -224,13 +224,19 @@ public class LumenActivityDelegate @JvmOverloads constructor(
     /** 按语义角色取表面背景。未准备会话时返回等价的静态材质，调用方无需判断。
      *  控件阴影开启时（[controlShadow]）外包一层软阴影；阴影在边界外绘制，宿主需保证祖先不裁剪。 */
     public fun surface(color: Int, radiusDp: Float, role: SurfaceRole): Drawable {
-        val base = session?.surfaceBackground(color, radiusDp, role)
-            ?: ModernMaterialDrawables.fallback(color, radiusDp.coerceAtLeast(0f) * density, density, role, isDark,
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        val base = session?.surfaceBackground(color, safeRadiusDp, role)
+            ?: ModernMaterialDrawables.fallback(color, safeRadiusDp * density, density, role, isDark,
                 effectTuning)
-        val wrapped = LumenControlShadow.wrap(base, radiusDp, density, controlShadow, isDark)
+        val wrapped = run {
+            val radiusDp = safeRadiusDp
+            LumenControlShadow.wrap(base, radiusDp, density, controlShadow, isDark)
+        }
         if (wrapped is ControlShadowDrawable) {
-            for (i in shadows.size - 1 downTo 0) if (shadows[i].ref.get() == null) shadows.removeAt(i)
-            shadows.add(ShadowEntry(WeakReference(wrapped), role))
+            if (!lifecycleEnded) {
+                for (i in shadows.size - 1 downTo 0) if (shadows[i].ref.get() == null) shadows.removeAt(i)
+                shadows.add(ShadowEntry(WeakReference(wrapped), role))
+            }
             val roleOpacity = materialOpacities[role.ordinal]
             if (roleOpacity < 1f) wrapped.setRoleMaterialOpacity(roleOpacity)
         }
@@ -262,7 +268,7 @@ public class LumenActivityDelegate @JvmOverloads constructor(
 
     /** 悬浮栏里的圆形按钮、选中指示：轻量叠层，不做逐个光学采样。 */
     public fun chromeOverlayBackground(color: Int = palette.surface, radiusDp: Float, selected: Boolean = false): Drawable =
-        ModernMaterialDrawables.chromeOverlay(color, radiusDp * density, density,
+        ModernMaterialDrawables.chromeOverlay(color, (if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f) * density, density,
             if (selected) SurfaceRole.SELECTED_ITEM else SurfaceRole.FLOATING, isDark, effectTuning)
 
     /** 授权前也可用的窗口背景：只用配色，不读材质偏好、不做位图工作。 */
@@ -276,35 +282,51 @@ public class LumenActivityDelegate @JvmOverloads constructor(
      */
     public fun styleActionButton(view: TextView, filled: Boolean, radiusDp: Float = 20f) {
         if (!isPrepared) return
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
         val text = palette.textSecondary
         view.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(ColorUtils.setAlphaComponent(text, 0x66), text)))
         view.backgroundTintList = null
-        replaceBackgroundKeepingPadding(view,
-            surface(palette.surface, radiusDp, if (filled) SurfaceRole.FILLED_BUTTON else SurfaceRole.TEXT_BUTTON))
+        replaceBackground(view,
+            surface(palette.surface, safeRadiusDp, if (filled) SurfaceRole.FILLED_BUTTON else SurfaceRole.TEXT_BUTTON))
         val mask = GradientDrawable().apply {
-            cornerRadius = radiusDp * density
+            cornerRadius = safeRadiusDp * density
             setColor(Color.WHITE)
         }
         view.foreground = RippleDrawable(ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.primary, 0x33)),
-            controlOutline(radiusDp, filled), mask)
+            controlOutline(safeRadiusDp, filled), mask)
     }
 
     /** 可选中的条目：选中时用 SELECTED_ITEM，否则 CARD。 */
     public fun styleSelectionControl(view: View, radiusDp: Float, selected: Boolean) {
         if (!isPrepared) return
-        replaceBackgroundKeepingPadding(view,
-            surface(palette.surface, radiusDp, if (selected) SurfaceRole.SELECTED_ITEM else SurfaceRole.CARD))
-        view.foreground = controlOutline(radiusDp, selected)
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        replaceBackground(view,
+            surface(palette.surface, safeRadiusDp, if (selected) SurfaceRole.SELECTED_ITEM else SurfaceRole.CARD))
+        view.foreground = controlOutline(safeRadiusDp, selected)
+    }
+
+    /**
+     * 返回选框对应的背景与前景描边 Drawable（未准备会话时返回 null），无需创建临时 [View]。
+     * 背景与 [styleSelectionControl] 同源（已生效高级材质时参与实时光学采样，否则返回静态材质）。
+     */
+    public fun selectionDrawables(radiusDp: Float, selected: Boolean): SelectionDrawables? {
+        if (!isPrepared) return null
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        return SelectionDrawables(
+            background = surface(palette.surface, safeRadiusDp, if (selected) SurfaceRole.SELECTED_ITEM else SurfaceRole.CARD),
+            foreground = controlOutline(safeRadiusDp, selected)
+        )
     }
 
     /** 小语义标签：保留可读的实色字形，不做逐个光学采样。 */
     public fun styleStatusChip(view: TextView, accent: Int, radiusDp: Float = 9f) {
         if (!isPrepared) return
-        replaceBackgroundKeepingPadding(view, GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        replaceBackground(view, GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(ColorUtils.setAlphaComponent(palette.surface, 210),
                 ColorUtils.setAlphaComponent(palette.surface, 160))).apply {
-            cornerRadius = radiusDp * density
+            cornerRadius = safeRadiusDp * density
             setStroke(density.toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(accent, 180))
         })
     }
@@ -374,13 +396,64 @@ public class LumenActivityDelegate @JvmOverloads constructor(
 
     private val isDark: Boolean get() = ColorUtils.calculateLuminance(palette.background) < .5
 
-    private fun replaceBackgroundKeepingPadding(view: View, drawable: Drawable) {
-        val left = view.paddingLeft
-        val top = view.paddingTop
-        val right = view.paddingRight
-        val bottom = view.paddingBottom
-        view.background = drawable
-        view.setPadding(left, top, right, bottom)
+    /** 选框控件的双层 Drawable 组合：背景表面与视口固定描边前景。 */
+    public data class SelectionDrawables(
+        public val background: Drawable,
+        public val foreground: Drawable
+    )
+
+    public companion object {
+        /**
+         * 无状态静态表面背景工厂：无需 [Activity]、会话或临时 [View]，输出与未准备会话时的 [surface] 完全一致。
+         * 适用于脱离 Activity 生命周期的宿主卡片与列表项。
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun staticSurfaceBackground(
+            palette: LumenPalette,
+            density: Float,
+            color: Int = palette.surface,
+            radiusDp: Float = 15f,
+            role: SurfaceRole = SurfaceRole.CARD,
+            controlShadow: LumenControlShadowOptions = LumenControlShadowOptions.DISABLED,
+            effectTuning: LumenEffectTuning = LumenEffectTuning.DEFAULT
+        ): Drawable {
+            require(density.isFinite() && density > 0f) { "density must be finite and positive" }
+            val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+            val dark = ColorUtils.calculateLuminance(palette.background) < .5
+            val base = ModernMaterialDrawables.fallback(color, safeRadiusDp * density, density, role, dark, effectTuning)
+            return LumenControlShadow.wrap(base, safeRadiusDp, density, controlShadow, dark)
+        }
+
+        /**
+         * 无状态静态选框 `(background, foreground)` Drawable 工厂：无需 [Activity]、会话或临时 [View]。
+         * 背景按 [selected] 选取 [SurfaceRole.SELECTED_ITEM] / [SurfaceRole.CARD]，前景为视口固定的 [LumenControlOutline]。
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun staticSelectionBackgrounds(
+            palette: LumenPalette,
+            density: Float,
+            radiusDp: Float,
+            selected: Boolean,
+            controlShadow: LumenControlShadowOptions = LumenControlShadowOptions.DISABLED,
+            effectTuning: LumenEffectTuning = LumenEffectTuning.DEFAULT
+        ): SelectionDrawables {
+            require(density.isFinite() && density > 0f) { "density must be finite and positive" }
+            val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+            return SelectionDrawables(
+                background = staticSurfaceBackground(
+                    palette = palette,
+                    density = density,
+                    color = palette.surface,
+                    radiusDp = safeRadiusDp,
+                    role = if (selected) SurfaceRole.SELECTED_ITEM else SurfaceRole.CARD,
+                    controlShadow = controlShadow,
+                    effectTuning = effectTuning
+                ),
+                foreground = LumenControlOutline.create(density, palette.primary, safeRadiusDp, selected)
+            )
+        }
     }
 }
 

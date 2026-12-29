@@ -21,10 +21,10 @@ import com.lumen.coacervation.engine.motion.InterruptibleMotionSession
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.MotionTimeDomain
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
-import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.ReturnRecoilMomentum
 import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
+import com.lumen.coacervation.engine.motion.clamp01Finite
 
 /**
  * 锚定气泡的展开/收起驱动。
@@ -133,7 +133,7 @@ public class BubbleMotionController(
 
     fun progressPredictiveBack(rawProgress: Float) {
         if (!predictiveActive || isClosing) return
-        val mapped = predictiveBackInterpolator.getInterpolation(rawProgress.coerceIn(0f, 1f))
+        val mapped = predictiveBackInterpolator.getInterpolation(clamp01Finite(rawProgress))
         apply(BubbleMotionSpec.predictiveExpansion(predictiveStartExpansion, mapped))
     }
 

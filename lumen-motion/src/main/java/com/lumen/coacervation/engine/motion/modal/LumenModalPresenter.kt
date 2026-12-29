@@ -43,7 +43,8 @@ import com.lumen.coacervation.engine.motion.MorphCornerMode
 import com.lumen.coacervation.engine.motion.declaredCornerRadius
 import com.lumen.coacervation.engine.motion.MotionRect
 import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
-import com.lumen.coacervation.engine.motion.ReturnRecoilPolicy
+import com.lumen.coacervation.engine.motion.clamp01Finite
+import com.lumen.coacervation.engine.motion.rethrowIfFatalMotionError
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
@@ -144,7 +145,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
 
     /** 活跃弹窗栈（含被子面板盖住的父面板）：非覆盖打开或 onDestroy 时一并收尾，防止 WindowLeaked。 */
     private val dialogStack = ArrayDeque<Dialog>()
-    private val containers = WeakHashMap<Dialog, View>()
+    private val containers = WeakHashMap<Dialog, WeakReference<View>>()
     private val backdropBlurs = WeakHashMap<Dialog, ModalBackdropBlur>()
     private val closingPlainDialogs = Collections.newSetFromMap(WeakHashMap<Dialog, Boolean>())
 
@@ -155,7 +156,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
     private val anchoredClosers = WeakHashMap<Dialog, (Boolean, (() -> Unit)?) -> Boolean>()
 
     /** 弹窗窗口内的背板压暗层（位于卡片之下）；随各路径的动画进度同步 alpha。 */
-    private val scrims = WeakHashMap<Dialog, View>()
+    private val scrims = WeakHashMap<Dialog, WeakReference<View>>()
 
     /**
      * 弹窗**卡片矩形**与**可见表面**之间的差。气泡面板的小角高度加在 container 的 padding 上，所以容器矩形比
@@ -275,7 +276,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         if (anchoredClosers[dialog]?.invoke(false, onDismissed) == true) return
         if (!closingPlainDialogs.add(dialog)) return
         container.animate().cancel()
-        scrims[dialog]?.animate()?.cancel()
+        scrims[dialog]?.get()?.animate()?.cancel()
         val blur = backdropBlurs[dialog]
         val finishExit = {
             blur?.apply(0f)
@@ -288,7 +289,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
             container.scaleX = 0.92f
             container.scaleY = 0.92f
             container.alpha = 0f
-            scrims[dialog]?.alpha = 0f
+            scrims[dialog]?.get()?.alpha = 0f
             blur?.apply(0f)
             lumen.notifyPositionChanged()
             finishExit()
@@ -301,7 +302,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
             // 背板压暗层与背景模糊随卡片淡出；缩放会移动卡片里的玻璃表面，逐帧通知引擎按新位置重新采样。
             .setUpdateListener {
                 blur?.apply(container.alpha)
-                scrims[dialog]?.alpha = container.alpha
+                scrims[dialog]?.get()?.alpha = container.alpha
                 lumen.notifyPositionChanged()
             }
             .setListener(object : AnimatorListenerAdapter() {
@@ -326,20 +327,27 @@ public class LumenModalPresenter @JvmOverloads constructor(
     public fun onDestroy() {
         presentationGeneration++
         subPanelRecoilAnchors.clear()
-        activeDialog?.let { containers.remove(it)?.animate()?.cancel() }
-        activeDialog?.dismiss()
+        activeDialog?.let { containers.remove(it)?.get()?.animate()?.cancel() }
+        runCatching { activeDialog?.dismiss() }.onFailure(::rethrowIfFatalMotionError)
         activeDialog = null
         dismissDialogs()
+        containers.clear()
+        scrims.clear()
+        backdropBlurs.clear()
+        anchoredClosers.clear()
+        surfaceInsets.clear()
     }
 
     private fun dismissDialogs() {
         closingPlainDialogs.clear()
         while (dialogStack.isNotEmpty()) {
             val stacked = dialogStack.removeLast()
-            containers.remove(stacked)?.animate()?.cancel()
-            scrims.remove(stacked)?.animate()?.cancel()
-            backdropBlurs.remove(stacked)
-            if (stacked.isShowing) runCatching { stacked.dismiss() }
+            containers.remove(stacked)?.get()?.animate()?.cancel()
+            scrims.remove(stacked)?.get()?.animate()?.cancel()
+            backdropBlurs.remove(stacked)?.clear()
+            anchoredClosers.remove(stacked)
+            surfaceInsets.remove(stacked)
+            if (stacked.isShowing) runCatching { stacked.dismiss() }.onFailure(::rethrowIfFatalMotionError)
         }
     }
 
@@ -353,7 +361,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
     private fun dismissAfterFinalFrame(dialog: Dialog, then: () -> Unit) {
         val decor = dialog.window?.decorView
         val finish = {
-            if (dialog.isShowing) runCatching { dialog.dismiss() }
+            if (dialog.isShowing) runCatching { dialog.dismiss() }.onFailure(::rethrowIfFatalMotionError)
             then()
         }
         if (decor == null || !decor.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) {
@@ -438,6 +446,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         anchorCornerRadiusPx: Float = Float.NaN,
         titleView: TextView? = null
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val recoilGeneration = ++presentationGeneration
         val capturedRecoilAnchor = subPanelRecoilAnchors.remove(dialog)
         val returnRecoilAnchor = anchor?.let { WeakReference(it) } ?: capturedRecoilAnchor
@@ -449,8 +458,8 @@ public class LumenModalPresenter @JvmOverloads constructor(
         val cover = coverBounds?.takeIf { it.isValid && anchorStyle == ModalAnchorStyle.CONTAINER }
         val coveredParent = if (cover != null) activeDialog?.takeIf { it.isShowing } else null
         if (cover == null) {
-            activeDialog?.let { containers.remove(it)?.animate()?.cancel() }
-            activeDialog?.dismiss()
+            activeDialog?.let { containers.remove(it)?.get()?.animate()?.cancel() }
+            runCatching { activeDialog?.dismiss() }.onFailure(::rethrowIfFatalMotionError)
             dismissDialogs()
         }
         styleContent(container)
@@ -465,7 +474,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         val backdropBlur = createModalBackdropBlur(dialog, cover, density)
         val root = ModalCardRoot(activity)
         val windowFrame = buildWindowFrame(scrim, root)
-        scrim?.let { scrims[dialog] = it }
+        scrim?.let { scrims[dialog] = WeakReference(it) }
         val context = ModalPresentationContext(
             dialog = dialog,
             container = container,
@@ -535,6 +544,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
     ) {
         // 由 dismiss 传进来的一次性收尾回调；为空时用弹窗自己的 onBackDismiss。每次弹窗独立一份，不能提到字段上。
         val pendingAnchoredAfterClose = AtomicReference<(() -> Unit)?>(null)
+        var cleanupPreDraw: (() -> Unit)? = null
 
         fun notifyExpanded() {
             if (dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) onExpanded()
@@ -570,7 +580,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
     private fun resolveCoveredContent(cover: MotionRect?, coveredParent: Dialog?): View? {
         if (cover == null) return null
         return coveredParent?.let { parent ->
-            val parentScrim = scrims[parent]
+            val parentScrim = scrims[parent]?.get()
             val parentRoot = parentScrim?.parent as? ViewGroup
             val cardLayer = if (parentRoot == null) null else (0 until parentRoot.childCount)
                 .map(parentRoot::getChildAt)
@@ -850,7 +860,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
             return layoutChanged
         }
         val bubbleLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateBubbleGeometry() }
-            .also { root.viewTreeObserver.addOnGlobalLayoutListener(it) }
+            .also { listener -> root.viewTreeObserver.takeIf { it.isAlive }?.addOnGlobalLayoutListener(listener) }
         configureModalWindow(dialog, context.windowFrame)
         showAndWireModal(
             context = context,
@@ -859,17 +869,31 @@ public class LumenModalPresenter @JvmOverloads constructor(
             bubbleLayoutListener = bubbleLayoutListener
         )
         // 在实际 Dialog 坐标和最终测量尺寸就绪后才开始，避免先闪一帧或从错误位置展开。
-        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                if (updateBubbleGeometry() || container.isLayoutRequested) return false
-                root.viewTreeObserver.removeOnPreDrawListener(this)
-                if (!dialog.isShowing || bubbleController.isClosing) return true
-                bubbleLaidOut = true
-                bubbleController.prepareFirstFrame()
-                bubbleController.startEntry()
-                return true
+        val bubblePreDrawObserver = root.viewTreeObserver
+        if (bubblePreDrawObserver.isAlive) {
+            val bubblePreDraw = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (!dialog.isShowing || bubbleController.isClosing) {
+                        context.cleanupPreDraw?.invoke()
+                        return true
+                    }
+                    if (updateBubbleGeometry() || container.isLayoutRequested) return false
+                    context.cleanupPreDraw?.invoke()
+                    if (!dialog.isShowing || bubbleController.isClosing) return true
+                    bubbleLaidOut = true
+                    bubbleController.prepareFirstFrame()
+                    bubbleController.startEntry()
+                    return true
+                }
             }
-        })
+            context.cleanupPreDraw = {
+                context.cleanupPreDraw = null
+                if (bubblePreDrawObserver.isAlive) bubblePreDrawObserver.removeOnPreDrawListener(bubblePreDraw)
+                root.viewTreeObserver.takeIf { it !== bubblePreDrawObserver && it.isAlive }
+                    ?.removeOnPreDrawListener(bubblePreDraw)
+            }
+            bubblePreDrawObserver.addOnPreDrawListener(bubblePreDraw)
+        }
     }
 
     private fun presentContainerModal(
@@ -977,25 +1001,38 @@ public class LumenModalPresenter @JvmOverloads constructor(
         )
         val coverLocation = IntArray(2)
         // 必须在首帧绘制**之前**压到来源端，否则会先闪一帧完整卡片再跳回来源。
-        morphLayer.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                // 先把卡片摆到父面板矩形上再压首帧：位置还没定就 prepareFirstFrame，展开端会按旧矩形算。
-                if (applyCoverPlacement(cover, root, container, coverLocation) ||
-                    (cover != null && container.isLayoutRequested)
-                ) return false
-                morphLayer.viewTreeObserver.removeOnPreDrawListener(this)
-                if (!dialog.isShowing || morphController.isClosing) return true
-                if (!morphController.prepareFirstFrame()) {
-                    // 尺寸未就绪或几何非法：直接落到展开端，不留半截形状。
-                    morphController.snapToExpanded()
+        val morphPreDrawObserver = morphLayer.viewTreeObserver
+        if (morphPreDrawObserver.isAlive) {
+            val morphPreDraw = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (!dialog.isShowing || morphController.isClosing) {
+                        context.cleanupPreDraw?.invoke()
+                        return true
+                    }
+                    // 先把卡片摆到父面板矩形上再压首帧：位置还没定就 prepareFirstFrame，展开端会按旧矩形算。
+                    if (applyCoverPlacement(cover, root, container, coverLocation) ||
+                        (cover != null && container.isLayoutRequested)
+                    ) return false
+                    context.cleanupPreDraw?.invoke()
+                    if (!morphController.prepareFirstFrame()) {
+                        // 尺寸未就绪或几何非法：直接落到展开端，不留半截形状。
+                        morphController.snapToExpanded()
+                        return true
+                    }
+                    morphLayer.post {
+                        if (dialog.isShowing && !morphController.isClosing) morphController.startEntry()
+                    }
                     return true
                 }
-                morphLayer.post {
-                    if (dialog.isShowing && !morphController.isClosing) morphController.startEntry()
-                }
-                return true
             }
-        })
+            context.cleanupPreDraw = {
+                context.cleanupPreDraw = null
+                if (morphPreDrawObserver.isAlive) morphPreDrawObserver.removeOnPreDrawListener(morphPreDraw)
+                morphLayer.viewTreeObserver.takeIf { it !== morphPreDrawObserver && it.isAlive }
+                    ?.removeOnPreDrawListener(morphPreDraw)
+            }
+            morphPreDrawObserver.addOnPreDrawListener(morphPreDraw)
+        }
     }
 
     /** 配置铺满系统栏的无动画透明弹窗窗口，并清除平台弹窗根链上的 fitsSystemWindows。 */
@@ -1026,7 +1063,10 @@ public class LumenModalPresenter @JvmOverloads constructor(
             @Suppress("DEPRECATION")
             navigationBarColor = Color.TRANSPARENT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                isStatusBarContrastEnforced = false
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    @Suppress("DEPRECATION")
+                    isStatusBarContrastEnforced = false
+                }
                 isNavigationBarContrastEnforced = false
             }
             // 窗口盖住状态栏后由它决定图标明暗；沿用页面的设置，打开面板时图标不跳色。
@@ -1107,8 +1147,9 @@ public class LumenModalPresenter @JvmOverloads constructor(
                         }
                     }
                 },
-                onProgressed = { progress ->
+                onProgressed = { rawProgress ->
                     if (!dismissing) {
+                        val progress = clamp01Finite(rawProgress)
                         if (bubbleController != null) {
                             bubbleController.progressPredictiveBack(progress)
                         } else if (morphController != null) {
@@ -1117,6 +1158,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
                             container.scaleX = 1f - 0.05f * progress
                             container.scaleY = 1f - 0.05f * progress
                             container.alpha = 1f - 0.15f * progress
+                            backdropBlur?.apply(container.alpha)
                             scrim?.alpha = container.alpha
                             lumen.notifyPositionChanged()
                         }
@@ -1129,6 +1171,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
                         } else if (morphController != null) {
                             morphController.cancelPredictiveBack()
                         } else {
+                            scrim?.animate()?.cancel()
                             container.animate()
                                 .scaleX(1f).scaleY(1f).alpha(1f)
                                 .setDuration(260L)
@@ -1139,9 +1182,12 @@ public class LumenModalPresenter @JvmOverloads constructor(
                                     scrim?.alpha = container.alpha
                                     lumen.notifyPositionChanged()
                                 }
-                                .withEndAction { lumen.notifyPositionChanged() }
+                                .withEndAction {
+                                    backdropBlur?.apply(1f)
+                                    scrim?.alpha = 1f
+                                    lumen.notifyPositionChanged()
+                                }
                                 .start()
-                            scrim?.animate()?.alpha(1f)?.setDuration(260L)?.setInterpolator(emphasizedDecelerate)?.start()
                         }
                     }
                 },
@@ -1164,6 +1210,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
             runCatching {
                 registeredBackDispatcher = PredictiveBackApi33.register(dialog, callbackToRegister)
             }.onFailure {
+                rethrowIfFatalMotionError(it)
                 Log.e(TAG, "register OnBackInvokedCallback failed; back gesture loses its animation", it)
             }
         }
@@ -1175,7 +1222,11 @@ public class LumenModalPresenter @JvmOverloads constructor(
                 false
             }
         }
+        var tornDown = false
         dialog.setOnDismissListener {
+            if (tornDown) return@setOnDismissListener
+            tornDown = true
+            context.cleanupPreDraw?.invoke()
             root.removeOnLayoutChangeListener(recoilLayoutListener)
             container.removeOnLayoutChangeListener(recoilLayoutListener)
             releaseElasticInteraction()
@@ -1189,10 +1240,10 @@ public class LumenModalPresenter @JvmOverloads constructor(
             anchoredClosers.remove(dialog)
             surfaceInsets.remove(dialog)
             dialogStack.remove(dialog)
-            containers.remove(dialog)?.animate()?.cancel()
+            containers.remove(dialog)?.get()?.animate()?.cancel()
             backdropBlurs.remove(dialog)
             closingPlainDialogs.remove(dialog)
-            scrims.remove(dialog)?.animate()?.cancel()
+            scrims.remove(dialog)?.get()?.animate()?.cancel()
             // 硬关会把形变停在半路，父面板不能留着半透明的 alpha：它马上就要重新露出来。
             coveredContent?.alpha = 1f
             (coveredContent as? ModalCardRoot)?.clearExclusion()
@@ -1206,16 +1257,53 @@ public class LumenModalPresenter @JvmOverloads constructor(
             if (callback != null && dispatcher != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registeredBackDispatcher = null
                 runCatching { PredictiveBackApi33.unregister(dispatcher, callback) }
+                    .onFailure(::rethrowIfFatalMotionError)
             }
         }
         backdropBlur?.let { backdropBlurs[dialog] = it }
-        containers[dialog] = container
+        containers[dialog] = WeakReference(container)
         dialogStack.remove(dialog)
         dialogStack.addLast(dialog)
         activeDialog = dialog
-        dialog.show()
-        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        registerBackCallback()
+        try {
+            dialog.show()
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            registerBackCallback()
+        } catch (error: Throwable) {
+            if (!tornDown) {
+                tornDown = true
+                context.cleanupPreDraw?.invoke()
+                root.removeOnLayoutChangeListener(recoilLayoutListener)
+                container.removeOnLayoutChangeListener(recoilLayoutListener)
+                releaseElasticInteraction()
+                morphController?.cancelMotion()
+                bubbleController?.cancelMotion()
+                backdropBlur?.clear()
+                if (bubbleLayoutListener != null && root.viewTreeObserver.isAlive) {
+                    root.viewTreeObserver.removeOnGlobalLayoutListener(bubbleLayoutListener)
+                }
+                anchoredClosers.remove(dialog)
+                surfaceInsets.remove(dialog)
+                dialogStack.remove(dialog)
+                containers.remove(dialog)?.get()?.animate()?.cancel()
+                backdropBlurs.remove(dialog)
+                closingPlainDialogs.remove(dialog)
+                scrims.remove(dialog)?.get()?.animate()?.cancel()
+                coveredContent?.alpha = 1f
+                (coveredContent as? ModalCardRoot)?.clearExclusion()
+                if (activeDialog === dialog) {
+                    activeDialog = coveredParent?.takeIf { it.isShowing } ?: dialogStack.lastOrNull { it.isShowing }
+                }
+                val callback = predictiveBackCallback
+                val dispatcher = registeredBackDispatcher
+                if (callback != null && dispatcher != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registeredBackDispatcher = null
+                    runCatching { PredictiveBackApi33.unregister(dispatcher, callback) }
+                        .onFailure(::rethrowIfFatalMotionError)
+                }
+            }
+            throw error
+        }
     }
 
     private fun presentPlainModal(context: ModalPresentationContext, preferredWidth: Int?) {
@@ -1226,6 +1314,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         configureModalWindow(context.dialog, context.windowFrame)
         showAndWireModal(context)
         container.post {
+            if (!context.dialog.isShowing || closingPlainDialogs.contains(context.dialog)) return@post
             container.animate()
                 .scaleX(1f).scaleY(1f).alpha(1f)
                 .setDuration(260L)

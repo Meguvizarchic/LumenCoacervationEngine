@@ -8,8 +8,6 @@
 
 package com.lumen.coacervation.engine.host
 
-import android.graphics.Matrix
-
 /** Per-binding frame storage. Motion callers update primitive values, never rebuild the material. */
 internal class LumenSurfaceRenderState {
     var customShape=false
@@ -21,7 +19,6 @@ internal class LumenSurfaceRenderState {
     var lightOverride=false
     var lightX=0f;var lightY=0f;var lightZ=1f
     val normalTransform=floatArrayOf(1f,0f,0f,1f)
-    val windowMatrix=Matrix()
     val matrixValues=FloatArray(9)
     val rippleX=FloatArray(4);val rippleY=FloatArray(4)
     val rippleBorn=LongArray(4) {Long.MIN_VALUE}

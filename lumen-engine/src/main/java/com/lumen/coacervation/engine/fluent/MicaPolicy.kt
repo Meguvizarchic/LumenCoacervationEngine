@@ -77,14 +77,38 @@ internal object MicaPolicy {
     /** RGB luma wash, preserving local hue, followed by an opaque-tint source-over layer.
      * This bounded CPU recipe is shared by all Android versions, without high-API blend types. */
     fun materialPixel(color: Int, recipe: Recipe): Int {
-        val sourceLuma = (red(color) * 0.299f + green(color) * 0.587f + blue(color) * 0.114f)
+        val sourceLuma = red(color) * 0.299f + green(color) * 0.587f + blue(color) * 0.114f
         val targetLuma = red(recipe.luminosityTarget) * 0.299f + green(recipe.luminosityTarget) * 0.587f +
             blue(recipe.luminosityTarget) * 0.114f
         val shift = (targetLuma - sourceLuma) * recipe.luminosity
         val weight = alpha(recipe.tint) / 255f
-        fun channel(source: Int, tint: Int): Int =
-            ((source + shift).coerceIn(0f, 255f) * (1f - weight) + tint * weight).roundToInt()
-        return argb(255, channel(red(color), red(recipe.tint)), channel(green(color), green(recipe.tint)),
-            channel(blue(color), blue(recipe.tint)))
+        val invWeight = 1f - weight
+        val r = ((red(color) + shift).coerceIn(0f, 255f) * invWeight + red(recipe.tint) * weight).roundToInt()
+        val g = ((green(color) + shift).coerceIn(0f, 255f) * invWeight + green(recipe.tint) * weight).roundToInt()
+        val b = ((blue(color) + shift).coerceIn(0f, 255f) * invWeight + blue(recipe.tint) * weight).roundToInt()
+        return argb(255, r, g, b)
+    }
+
+    /** Batch-applies [materialPixel] in place with loop-invariant terms hoisted outside the pixel loop. */
+    fun applyMaterial(pixels: IntArray, recipe: Recipe) {
+        val targetLuma = red(recipe.luminosityTarget) * 0.299f + green(recipe.luminosityTarget) * 0.587f +
+            blue(recipe.luminosityTarget) * 0.114f
+        val lum = recipe.luminosity
+        val weight = alpha(recipe.tint) / 255f
+        val invWeight = 1f - weight
+        val tintR = red(recipe.tint) * weight
+        val tintG = green(recipe.tint) * weight
+        val tintB = blue(recipe.tint) * weight
+        for (i in pixels.indices) {
+            val color = pixels[i]
+            val sr = (color shr 16) and 0xFF
+            val sg = (color shr 8) and 0xFF
+            val sb = color and 0xFF
+            val shift = (targetLuma - (sr * 0.299f + sg * 0.587f + sb * 0.114f)) * lum
+            val r = ((sr + shift).coerceIn(0f, 255f) * invWeight + tintR).roundToInt().coerceIn(0, 255)
+            val g = ((sg + shift).coerceIn(0f, 255f) * invWeight + tintG).roundToInt().coerceIn(0, 255)
+            val b = ((sb + shift).coerceIn(0f, 255f) * invWeight + tintB).roundToInt().coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
     }
 }

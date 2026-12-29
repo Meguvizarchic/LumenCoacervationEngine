@@ -39,6 +39,10 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val radiiA=FloatArray(4);private val radiiB=FloatArray(4)
     private val ripple=FloatArray(4)
+    private var cachedLightAngle = Float.NaN
+    private var cachedLightAltitude = Float.NaN
+    private var cachedLightX = 0f
+    private var cachedLightY = 0f
 
     fun draw(canvas: Canvas,bounds: RectF,c: LumenSurfaceOptions,e: LumenSurfaceEnhancements,
         state: LumenSurfaceRenderState,palette: LumenPalette,density: Float,
@@ -61,6 +65,16 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
         val bl=if(geometry.cornersEnabled)if(mirror)corners.bottomRight else corners.bottomLeft else c.radiusDp
         LumenSurfaceField.normaliseCorners(aw,ah,tl*density,tr*density,br*density,bl*density,radiiA)
         LumenSurfaceField.normaliseCorners(b[2],b[3],tl*density,tr*density,br*density,bl*density,radiiB)
+        val light=e.light
+        if (!state.lightOverride && (light.angleDegrees != cachedLightAngle || light.altitude != cachedLightAltitude)) {
+            val radians = light.angleDegrees * Math.PI / 180.0
+            val horizontal = sqrt((1f - light.altitude * light.altitude).coerceAtLeast(0f))
+            cachedLightAngle = light.angleDegrees
+            cachedLightAltitude = light.altitude
+            cachedLightX = cos(radians).toFloat() * horizontal
+            cachedLightY = sin(radians).toFloat() * horizontal
+        }
+        val safeMaterialBlur = if (materialBlur.isFinite()) materialBlur.coerceIn(0f, 1f) else 1f
         s.setInputShader("clearInput",clear);s.setInputShader("weakInput",weak);s.setInputShader("strongInput",strong)
         s.setFloatUniform("viewport",width,height,-bounds.left,-bounds.top)
         s.setFloatUniform("inputInfo",scale,margin,inputWidth,inputHeight)
@@ -86,11 +100,8 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
             (if(moving&&press.enabled)8f else 0f)+(if(moving&&press.rippleEnabled)press.rippleAmplitudeDp*press.maxRipples else 0f)
         s.setFloatUniform("warpLimit",warpBudget*density)
         s.setFloatUniform("pressLight",if(press.enabled)press.highlightStrength else 0f)
-        val light=e.light
-        val radians=light.angleDegrees*Math.PI/180.0
-        val horizontal=sqrt(1f-light.altitude*light.altitude)
-        s.setFloatUniform("light",if(state.lightOverride)state.lightX else cos(radians).toFloat()*horizontal,
-            if(state.lightOverride)state.lightY else sin(radians).toFloat()*horizontal,
+        s.setFloatUniform("light",if(state.lightOverride)state.lightX else cachedLightX,
+            if(state.lightOverride)state.lightY else cachedLightY,
             if(state.lightOverride)state.lightZ else light.altitude,if(light.enabled)light.intensity else 0f)
         s.setFloatUniform("normalMap",state.normalTransform)
         val lightEdge=if(e.material.normalizeBySize)minOf(light.edgeWidthDp*density,short*e.material.maxEdgeFraction)else light.edgeWidthDp*density
@@ -101,9 +112,12 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
         // Material opacity thins the blur itself (MATERIAL_OPACITY.md §13): x radius fraction, y full radius and
         // z weak radius in target pixels (z = 0: no weak input, a 9-tap ring of the clear input stands in), w on.
         val materialRadius=if(c.sampling.blurEnabled)c.sampling.blurRadiusDp*density else 0f
-        s.setFloatUniform("materialBlur",materialBlur.coerceIn(0f,1f),materialRadius,
-            if(e.progressiveBlur.enabled)e.progressiveBlur.weakRadiusDp*density else 0f,
-            if(materialBlur<1f&&materialRadius>0f)1f else 0f)
+        run {
+            val materialBlur = safeMaterialBlur
+            s.setFloatUniform("materialBlur",materialBlur.coerceIn(0f,1f),materialRadius,
+                if(e.progressiveBlur.enabled)e.progressiveBlur.weakRadiusDp*density else 0f,
+                if(materialBlur<1f&&materialRadius>0f)1f else 0f)
+        }
         s.setFloatUniform("softLens",if(c.material==LumenSurfaceMaterial.FROSTED)1f else 0f,
             if(c.sampling.refractionEnabled)c.sampling.refractionStrength else 0f,
             LensRefractionPolicy.LUMINANCE_GAIN,LensRefractionPolicy.LUMINANCE_BIAS/255f)
@@ -291,6 +305,7 @@ float2 rippleSlope(float2 p,float4 ring){
 }
 half4 saturation(half4 c){
     if(c.a<=0.00001)return half4(0.0);
+    if(abs(optics.w-1.0)<0.001)return c;
     float3 straight=float3(c.rgb)/float(c.a);
     float3 linear=toLinearSrgb(straight);float luminance=dot(linear,float3(0.2126,0.7152,0.0722));
     float3 result=fromLinearSrgb(clamp(float3(luminance)+(linear-float3(luminance))*optics.w,float3(0.0),float3(1.0)));
@@ -322,6 +337,7 @@ half4 chromaticSample(float2 p){
 half4 main(float2 coord){
     float2 p=coord+viewport.zw;float3 f=field(p);float aa=max(geometry.z,0.25);
     float coverage=1.0-ramp(f.x,-aa,aa);
+    if(coverage<=0.0&&shadow.x<=0.0)return half4(0.0);
     float edgeWidth=max(lightStyle.z,style.y);
     float edgeWeight=1.0-ramp(abs(f.x),0.0,max(edgeWidth*2.0,1.0));
     float gn=length(f.yz);float2 direction=gn>0.00001?f.yz/gn:float2(0.0);
@@ -344,13 +360,16 @@ half4 main(float2 coord){
         color=half4(min(red.r,color.a),color.g,min(blue.b,color.a),color.a);
     }
     color=saturation(color);
-    float2 normalXY=direction*edgeWeight-pressSlope-waves;
-    if(lightStyle.w>0.5)normalXY=float2(normalMap.x*normalXY.x+normalMap.y*normalXY.y,normalMap.z*normalXY.x+normalMap.w*normalXY.y);
-    float3 normal=normalize(float3(normalXY,1.0));
-    float3 halfVector=normalize(light.xyz+float3(0.0,0.0,1.0));
-    float shine=(max(dot(normal,light.xyz),0.0)*0.06+pow(max(dot(normal,halfVector),0.0),lightStyle.y)*lightStyle.x*edgeWeight)*light.w;
-    shine+=length(pressSlope)*pressLight;
-    color.rgb=min(color.rgb+half3(shine*float(color.a)),half3(color.a));
+    float shine=0.0;
+    if(light.w>0.0001){
+        float2 normalXY=direction*edgeWeight-pressSlope-waves;
+        if(lightStyle.w>0.5)normalXY=float2(normalMap.x*normalXY.x+normalMap.y*normalXY.y,normalMap.z*normalXY.x+normalMap.w*normalXY.y);
+        float3 normal=normalize(float3(normalXY,1.0));
+        float3 halfVector=normalize(light.xyz+float3(0.0,0.0,1.0));
+        shine=(max(dot(normal,light.xyz),0.0)*0.06+pow(max(dot(normal,halfVector),0.0),lightStyle.y)*lightStyle.x*edgeWeight)*light.w;
+    }
+    if(touch.z>0.0001)shine+=length(pressSlope)*pressLight;
+    if(shine>0.0)color.rgb=min(color.rgb+half3(shine*float(color.a)),half3(color.a));
     float tintAlpha=float(tintColor.a)*style.x;
     color*=half(backdropOpacity);
     color=half4(tintColor.rgb*half(tintAlpha),half(tintAlpha))+color*half(1.0-tintAlpha);

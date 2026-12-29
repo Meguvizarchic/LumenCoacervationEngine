@@ -144,7 +144,7 @@ class ActivitySkinSessionFailurePolicyTest {
     @Test
     fun `initialization runtime failure and repeated binds all use the persisted notification gate`() {
         val source = SourceContract.read("runtime/ActivitySkinSession.kt")
-        val create = source.after("fun create(").before("private fun Configuration.toSkinSnapshot")
+        val create = source.after("fun create(")
         assertTrue(create.contains("val initialFailureResult = if (initializationFailed && owner != null)"))
         assertTrue(create.contains("SkinRepository.reportLiquidValidationFailure(activity, owner).also"))
         assertTrue(create.contains("initialLiquidFailureResult = initialFailureResult"))

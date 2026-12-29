@@ -9,18 +9,13 @@
 package com.lumen.coacervation.engine.host
 
 import android.app.ActivityManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Looper
-import android.os.PowerManager
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.annotation.MainThread
-import androidx.core.content.ContextCompat
 import com.lumen.coacervation.engine.fluent.MicaBackdropDrawable
 import com.lumen.coacervation.engine.fluent.MicaPolicy
 import com.lumen.coacervation.engine.fluent.luminance
@@ -28,8 +23,8 @@ import com.lumen.coacervation.engine.fluent.opaque
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureListener
-import com.lumen.coacervation.engine.runtime.MaterialKind
-import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
+import com.lumen.coacervation.engine.runtime.LumenPowerSaveHub
+import com.lumen.coacervation.engine.runtime.LumenPowerSaveListener
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
 import java.lang.ref.WeakReference
 
@@ -47,9 +42,8 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     image: LumenMicaImage? = null
 ) : AutoCloseable, LumenMaterialOpacityTarget {
     private val host = WeakReference(view)
-    private val context = view.context.applicationContext
+    private val context = view.context.applicationContext ?: view.context
     private val density = view.resources.displayMetrics.density
-    private val power = context.getSystemService(PowerManager::class.java)
     private val lowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
     private val original = view.background
     private val drawable = MicaBackdropDrawable()
@@ -58,17 +52,13 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     private var image = image
     private var memoryReleased = false
     private var observer: ViewTreeObserver? = null
-    private var receiverRegistered = false
+    private var powerObserved = false
     private var reason = LumenMicaFallbackReason.NO_BACKGROUND
     private var closed = false
-    private var materialOpacity = 1f
-    private val materialFrame = MaterialOpacityFrame()
     public val isClosed: Boolean get() = closed
 
-    private val focus = ViewTreeObserver.OnWindowFocusChangeListener { refreshPolicy() }
-    private val powerChanged = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) { if (!closed) refreshPolicy() }
-    }
+    private val focus = ViewTreeObserver.OnWindowFocusChangeListener { if (!closed) refreshPolicy() }
+    private val powerListener = LumenPowerSaveListener { if (!closed) refreshPolicy() }
     private val memory = LumenMemoryPressureListener {
         if (!closed) {
             this@LumenMicaBackdrop.image = null
@@ -78,7 +68,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
         }
     }
     private val attach = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) { observe(v); refreshPolicy() }
+        override fun onViewAttachedToWindow(v: View) { if (closed) return; observe(v); refreshPolicy() }
         override fun onViewDetachedFromWindow(v: View) { unobserve() }
     }
 
@@ -104,34 +94,26 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
         val current = drawable.materialOpacity()
         val next = MaterialOpacityPolicy.sanitize(value, current)
         if (next == current) return
-        materialOpacity = next
-        resolveMaterial(next)
+        drawable.setMaterialOpacity(next, LumenMaterialLegibility.AUTO)
     }
 
     override fun materialOpacity(): Float = drawable.materialOpacity()
 
     override fun effectiveMaterialOpacity(): Float = drawable.effectiveMaterialOpacity()
 
-    private fun resolveMaterial(opacity: Float = drawable.materialOpacity()) {
-        materialOpacity = opacity
-        val reduced = options.reduceTransparency || options.highContrast
-        MaterialOpacityPolicy.resolve(MaterialKind.MICA, opacity, carriesText = false,
-            reduceTransparency = reduced, out = materialFrame)
-        drawable.setMaterialOpacity(opacity, LumenMaterialLegibility.AUTO)
-    }
-
     public fun update(value: LumenMicaOptions) {
         if (closed) return
         checkMain()
+        if (value == options) return
         options = value
         drawable.configure(value, palette, image)
-        resolveMaterial()
         refreshPolicy()
     }
 
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
+        if (value == palette) return
         drawable.configure(options, value, image)
         palette = value
         refreshPolicy()
@@ -141,6 +123,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     public fun setImage(value: LumenMicaImage?) {
         if (closed) return
         checkMain()
+        if (value === image && !memoryReleased) return
         drawable.configure(options, palette, value)
         image = value
         memoryReleased = false
@@ -152,7 +135,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
         if (closed) return
         checkMain()
         val view = host.get() ?: return
-        reason = MicaPolicy.fallback(options, lowRam, power?.isPowerSaveMode == true,
+        reason = MicaPolicy.fallback(options, lowRam, LumenPowerSaveHub.isPowerSaveMode(context),
             view.isAttachedToWindow && !view.hasWindowFocus(), image != null, memoryReleased)
         if (reason == LumenMicaFallbackReason.NONE && !drawable.hasMaterial)
             reason = LumenMicaFallbackReason.RENDER_UNAVAILABLE
@@ -199,29 +182,34 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     }
 
     private fun observe(view: View) {
+        if (closed || !view.isAttachedToWindow) return
         val current = view.viewTreeObserver
-        if (observer === current) return
-        unobserve()
-        observer = current
-        current.addOnWindowFocusChangeListener(focus)
-        ContextCompat.registerReceiver(context, powerChanged, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED)
-        receiverRegistered = true
-    }
-
-    private fun unobserve() {
-        observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
-        observer = null
-        if (receiverRegistered) {
-            context.unregisterReceiver(powerChanged)
-            receiverRegistered = false
+        if (current.isAlive && (observer !== current || observer?.isAlive != true)) {
+            unobserveFocus(view)
+            observer = current
+            current.removeOnWindowFocusChangeListener(focus)
+            current.addOnWindowFocusChangeListener(focus)
+        }
+        if (!powerObserved) {
+            LumenPowerSaveHub.addListener(context, powerListener)
+            powerObserved = true
         }
     }
 
-    private fun replaceBackground(view: View, background: Drawable?) {
-        val left = view.paddingLeft; val top = view.paddingTop; val right = view.paddingRight; val bottom = view.paddingBottom
-        view.background = background
-        view.setPadding(left, top, right, bottom)
+    private fun unobserveFocus(view: View? = host.get()) {
+        observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
+        if (view != null && view.isAttachedToWindow) {
+            view.viewTreeObserver.takeIf { it !== observer && it.isAlive }?.removeOnWindowFocusChangeListener(focus)
+        }
+        observer = null
+    }
+
+    private fun unobserve() {
+        unobserveFocus()
+        if (powerObserved) {
+            powerObserved = false
+            LumenPowerSaveHub.removeListener(powerListener)
+        }
     }
 
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "Mica backdrop APIs require the main thread" }

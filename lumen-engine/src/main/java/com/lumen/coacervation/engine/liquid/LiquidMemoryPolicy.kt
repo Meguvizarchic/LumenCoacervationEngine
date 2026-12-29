@@ -13,9 +13,16 @@ package com.lumen.coacervation.engine.liquid
  * 临界内存。显式分类可避免用户普通切后台后永久丢失 Liquid 图形资源。
  */
 internal object LiquidMemoryPolicy {
+    private const val RUNNING_LOW = 10
     private const val RUNNING_CRITICAL = 15
+    private const val BACKGROUND = 40
+    private const val MODERATE = 60
     private const val COMPLETE = 80
 
     fun shouldReleaseGraphics(level: Int): Boolean =
         level == RUNNING_CRITICAL || level >= COMPLETE
+
+    /** Android 14–17 分层修剪：释放可重建缓存与空闲捕获槽，但不永久降级到 TRANSLUCENT；20（UI_HIDDEN）不触发。 */
+    fun shouldTrimCaches(level: Int): Boolean =
+        level == RUNNING_LOW || level == BACKGROUND || level == MODERATE
 }

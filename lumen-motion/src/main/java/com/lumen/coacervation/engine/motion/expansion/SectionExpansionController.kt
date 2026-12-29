@@ -156,6 +156,7 @@ public class SectionExpansionController(
         private fun apply(view: View) {
             var shrink = 0f
             for (value in shrinkByOwner.values) shrink += value
+            if (!shrink.isFinite()) return
             val next = (fullHeight - shrink).coerceAtLeast(0f)
             visibleBottom = next
             // 可见下沿变化不到半像素就不必重定界、重算描边：分节静止或共享层的其余占用者
@@ -206,6 +207,7 @@ public class SectionExpansionController(
     private var pendingDetachListener: View.OnAttachStateChangeListener? = null
     private var ticking = false
     private var lastFrameNanos = 0L
+    private var animElapsedSeconds = 0f
     private val recoilSessions = ArrayList<RecoilSession>(2)
     private var recoilPending = false
     private var recoilReleased = false
@@ -229,11 +231,17 @@ public class SectionExpansionController(
             val rawDt = (if (last == 0L) 1f / 60f else ((frameTimeNanos - last).coerceAtLeast(0L) / 1e9f))
                 .coerceAtMost(MAX_FRAME_STEP_SECONDS)
             var remaining = rawDt / durationScale.coerceAtLeast(.01f)
+            animElapsedSeconds += remaining
             var atRest = false
             while (remaining > 0f && !atRest) {
                 val slice = minOf(remaining, MAX_FRAME_STEP_SECONDS)
                 atRest = spring.step(slice)
                 remaining -= slice
+            }
+            if (!atRest && animElapsedSeconds >= MAX_ANIMATION_SECONDS) {
+                spring.p = spring.target
+                spring.v = 0f
+                atRest = true
             }
             card.invalidate()
             if (atRest) finish(spring.target >= 0.5f)
@@ -259,6 +267,7 @@ public class SectionExpansionController(
         }
         expanded = target
         spring.target = if (target) 1f else 0f
+        animElapsedSeconds = 0f
         // 反转或重入：上一段落地的余势先收掉，新方向到自己的落地窗口再重新起。
         calmRecoil()
         if (target) {
@@ -286,6 +295,12 @@ public class SectionExpansionController(
     private fun beginExpandSetup() {
         content.visibility = View.VISIBLE
         if (!content.isAttachedToWindow) {
+            teardown()
+            snapTo(true)
+            return
+        }
+        val observer = content.viewTreeObserver
+        if (!observer.isAlive) {
             teardown()
             snapTo(true)
             return
@@ -318,7 +333,7 @@ public class SectionExpansionController(
             true
         }
         pendingSetup = listener
-        content.viewTreeObserver.addOnPreDrawListener(listener)
+        observer.addOnPreDrawListener(listener)
     }
 
     /** 收起路径（含展开动画中途反转）：内容仍占展开位，直接量取即可。 */
@@ -348,13 +363,13 @@ public class SectionExpansionController(
         // 还挂着别的分节时）同样要跟着滑行；card 自身则作为第一层裁剪层。
         var node: View? = content
         while (true) {
-            val parent = node?.parent as? ViewGroup ?: break
+            val current = node ?: break
+            val parent = current.parent as? ViewGroup ?: break
             if (parent.canScrollVertically(-1) || parent.canScrollVertically(1)) {
                 scroller = parent
                 break
             }
             chain += parent
-            val current = node ?: break
             // 跟随者按排布分三类（适配标准 §14.3）：
             // 竖向 LinearLayout：后面的兄弟平移整段收缩量（来源工程的唯一情形）；
             // 网格 / 横排（一行高度 = 最高那格）：先把收缩量换算成行的收缩量，下面的行按它平移；
@@ -687,8 +702,9 @@ public class SectionExpansionController(
     }
 
     /** 同一窗口只在 preDraw 写一次共享几何，避免不同 Choreographer 回调混用前后两帧。 */
-    private class MotionFrame(private val root: View) :
+    private class MotionFrame(root: View) :
         ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+        private val rootRef = java.lang.ref.WeakReference(root)
         private val controllers = ArrayList<SectionExpansionController>()
         private val retired = ArrayList<SectionExpansionController>()
         private val positionNotifications = LinkedHashSet<() -> Unit>()
@@ -700,7 +716,7 @@ public class SectionExpansionController(
         private var closed = false
 
         init {
-            observer.addOnPreDrawListener(this)
+            if (observer.isAlive) observer.addOnPreDrawListener(this)
             root.addOnAttachStateChangeListener(this)
         }
 
@@ -715,7 +731,7 @@ public class SectionExpansionController(
             if (!controllers.remove(controller)) return
             revision++
             if (!rendering && controllers.isEmpty()) close()
-            else root.invalidate()
+            else rootRef.get()?.invalidate()
         }
 
         override fun onPreDraw(): Boolean {
@@ -827,8 +843,15 @@ public class SectionExpansionController(
             retired.clear()
             scrolls.clear()
             if (observer.isAlive) observer.removeOnPreDrawListener(this)
-            root.removeOnAttachStateChangeListener(this)
-            if (frames[root] === this) frames.remove(root)
+            val root = rootRef.get()
+            if (root != null) {
+                val currentObserver = root.viewTreeObserver
+                if (currentObserver !== observer && currentObserver.isAlive) {
+                    currentObserver.removeOnPreDrawListener(this)
+                }
+                root.removeOnAttachStateChangeListener(this)
+                if (frames[root] === this) frames.remove(root)
+            }
         }
 
         override fun onViewAttachedToWindow(view: View) = Unit
@@ -836,7 +859,8 @@ public class SectionExpansionController(
         override fun onViewDetachedFromWindow(view: View) {
             rendering = true
             while (controllers.isNotEmpty()) {
-                val controller = controllers.last()
+                val controller = controllers.removeAt(controllers.lastIndex)
+                controller.frame = null
                 controller.teardown()
                 controller.snapTo(controller.expanded)
             }
@@ -1126,5 +1150,8 @@ public class SectionExpansionController(
 
         /** 原始墙钟帧间隔上限（秒），防止后台/GC 长顿后配合低缩放倍率产生过量步进。 */
         private const val MAX_FRAME_STEP_SECONDS = .05f
+
+        /** 单段展开/收起物理时间安全上限（秒），防止极端参数下无限补帧。 */
+        private const val MAX_ANIMATION_SECONDS = 4f
     }
 }

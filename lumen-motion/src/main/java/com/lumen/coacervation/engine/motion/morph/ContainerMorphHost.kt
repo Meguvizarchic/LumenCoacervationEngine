@@ -24,7 +24,6 @@ import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -339,7 +338,7 @@ public class ContainerMorphHost(
         contentTiming: ContainerMorphContentTiming
     ) {
         shapedMotion = true
-        val clamped = value.coerceIn(0f, 1f)
+        val clamped = com.lumen.coacervation.engine.motion.clamp01Finite(value)
         expansion = clamped
         ContainerMorphSpec.fillFrame(
             out = motionFrame,
@@ -542,7 +541,7 @@ public class ContainerMorphHost(
 
     private fun Int.withMultipliedAlpha(fraction: Float): Int = ColorUtils.setAlphaComponent(
         this,
-        (Color.alpha(this) * fraction.coerceIn(0f, 1f)).roundToInt()
+        (Color.alpha(this) * com.lumen.coacervation.engine.motion.clamp01Finite(fraction)).roundToInt()
     )
 
     private class MorphSurfaceView(context: Context) :
@@ -557,6 +556,7 @@ public class ContainerMorphHost(
         private val shape = MotionCornerShape()
         private val strokePath = Path()
         private val strokeRadii = FloatArray(8)
+        private var strokePathDirty = true
         private var cornerRadiusPx = 0f
 
         fun setFrame(
@@ -570,15 +570,17 @@ public class ContainerMorphHost(
             strokeWidthPx: Float = 0f,
             corners: FloatArray? = null
         ) {
-            val normalizedRadius = cornerRadiusPx.coerceAtLeast(0f)
-            val normalizedStrokeWidth = strokeWidthPx.coerceAtLeast(0f)
+            val normalizedRadius = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceAtLeast(0f) else 0f
+            val normalizedStrokeWidth = if (strokeWidthPx.isFinite()) strokeWidthPx.coerceAtLeast(0f) else 0f
             val geometryChanged = shape.set(left, top, right, bottom, normalizedRadius, corners)
+            val strokeWidthChanged = strokePaint.strokeWidth != normalizedStrokeWidth
             if (!geometryChanged && paint.color == color &&
                 strokePaint.color == strokeColor &&
-                strokePaint.strokeWidth == normalizedStrokeWidth
+                !strokeWidthChanged
             ) {
                 return
             }
+            if (geometryChanged || strokeWidthChanged) strokePathDirty = true
             this.bounds.set(left, top, right, bottom)
             this.cornerRadiusPx = shape.radius
             paint.color = color
@@ -588,8 +590,10 @@ public class ContainerMorphHost(
         }
 
         fun updateCorners(radius: Float, corners: FloatArray?) {
-            if (shape.set(bounds.left, bounds.top, bounds.right, bounds.bottom, radius, corners)) {
+            val safeRadius = if (radius.isFinite()) radius.coerceAtLeast(0f) else 0f
+            if (shape.set(bounds.left, bounds.top, bounds.right, bounds.bottom, safeRadius, corners)) {
                 cornerRadiusPx = shape.radius
+                strokePathDirty = true
                 invalidate()
             }
         }
@@ -612,8 +616,12 @@ public class ContainerMorphHost(
                 strokeBounds.inset(halfStroke, halfStroke)
                 val strokeRadius = (cornerRadiusPx - halfStroke).coerceAtLeast(0f)
                 if (shape.asymmetric) {
-                    for (i in strokeRadii.indices) strokeRadii[i] = (shape.radii[i] - halfStroke).coerceAtLeast(0f)
-                    strokePath.rewind(); strokePath.addRoundRect(strokeBounds, strokeRadii, Path.Direction.CW)
+                    if (strokePathDirty) {
+                        for (i in strokeRadii.indices) strokeRadii[i] = (shape.radii[i] - halfStroke).coerceAtLeast(0f)
+                        strokePath.rewind()
+                        strokePath.addRoundRect(strokeBounds, strokeRadii, Path.Direction.CW)
+                        strokePathDirty = false
+                    }
                     canvas.drawPath(strokePath, strokePaint)
                 } else canvas.drawRoundRect(strokeBounds, strokeRadius, strokeRadius, strokePaint)
             }

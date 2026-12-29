@@ -250,9 +250,6 @@ internal object LumenSliderPolicy {
         return if (lowEnd != rtl) 1f else 0f
     }
 
-    /** 拉伸时移动端的物理位移（px）：LTR 高端向右为正。 */
-    fun stretchShiftPx(band: Float, rtl: Boolean): Float = if (rtl) -band else band
-
     // ---- 键盘与无障碍 ----
 
     fun keyStep(from: Float, to: Float, step: Float): Float = if (step > 0f) step else (to - from) / 100f
@@ -281,11 +278,13 @@ internal object LumenSliderPolicy {
 
     /** 默认文案：步长为整数时显示整数，否则保留到步长的小数位（至多两位）。只在值变化时调用。 */
     fun defaultLabel(value: Float, step: Float): String {
+        if (!value.isFinite()) return "0"
         val integral = step > 0f && step == floor(step)
         if (integral || (step == 0f && abs(value) >= 100f)) return round(value).toInt().toString()
         val digits = if (step > 0f && step >= .1f) 1 else 2
         val scale = if (digits == 1) 10f else 100f
         val scaled = round(value * scale) / scale
+        if (scaled == 0f) return "0.0"
         val text = scaled.toString()
         val dot = text.indexOf('.')
         return if (dot < 0) text else text.substring(0, (dot + 1 + digits).coerceAtMost(text.length))
@@ -462,11 +461,6 @@ internal class LumenSliderGesture {
         if (dx * dx + dy * dy <= s * s) return intent
         intent = if (abs(dx) > abs(dy) * LumenSliderPolicy.HORIZONTAL_BIAS) SliderIntent.DRAG else SliderIntent.YIELD
         return intent
-    }
-
-    /** 程序化开始拖动（例如非滚动容器里按下即跳值后继续跟手）。 */
-    fun forceDrag() {
-        if (active && intent == SliderIntent.NONE) intent = SliderIntent.DRAG
     }
 
     /** 返回是否是轻点。 */

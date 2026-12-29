@@ -44,7 +44,8 @@ internal object LumenSourceObservation {
                 if (current.availability != LumenSourceAvailability.READY) return current.availability
             }
             LumenSourceAvailability.READY
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            rethrowIfFatal(error)
             LumenSourceAvailability.TEMPORARILY_UNAVAILABLE
         }
     }

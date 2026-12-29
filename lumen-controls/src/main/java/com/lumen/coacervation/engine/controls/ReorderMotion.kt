@@ -30,4 +30,9 @@ public interface ReorderMotion {
 
     /** 收尾缩放/落地动画相对默认 [LumenReorderCallback.DROP_RESTORE_MS] 的时长倍率；默认 1。 */
     public fun durationScale(): Float = 1f
+
+    /** 拖拽被中断或回调销毁时立即终止外观接管并复原。 */
+    public fun onCancel(view: View) {
+        onDrop(view)
+    }
 }

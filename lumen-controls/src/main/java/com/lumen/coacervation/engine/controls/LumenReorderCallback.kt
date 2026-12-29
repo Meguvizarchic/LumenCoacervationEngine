@@ -135,10 +135,23 @@ public class LumenReorderCallback @JvmOverloads constructor(
             Choreographer.getInstance().removeFrameCallback(frame)
             framesPosted = false
         }
+        val active = moved?.get()
+        val wasActive = held || notifyUntil > 0L
         moved = null
         resetTrackedTransform()
         held = false
         notifyUntil = 0L
+        if (active != null && wasActive) {
+            val controller = motion
+            if (controller != null) {
+                controller.onCancel(active)
+            } else {
+                active.animate().cancel()
+                active.scaleX = 1f
+                active.scaleY = 1f
+                active.alpha = 1f
+            }
+        }
         if (deliveryPosted) {
             main.removeCallbacks(deliverDrops)
             deliveryPosted = false
@@ -256,7 +269,7 @@ public class LumenReorderCallback @JvmOverloads constructor(
 
     public companion object {
         /** 拾起/放下的缓出曲线：快起缓落，落位末尾是减速而不是匀速急停。 */
-        private val settleEase = PathInterpolator(0.2f, 0f, 0f, 1f)
+        private val settleEase by lazy(LazyThreadSafetyMode.NONE) { PathInterpolator(0.2f, 0f, 0f, 1f) }
         public const val LIFT_SCALE: Float = 1.03f
         /** 拾起时最多长大这么多（dp，按长边算）。 */
         public const val LIFT_GROWTH_CAP_DP: Float = 8f
@@ -292,9 +305,11 @@ public class LumenReorderCallback @JvmOverloads constructor(
 
         /** 落位滑行时长（纯函数，便于测试）。 */
         @JvmStatic
-        public fun dropSettleDurationMs(distancePx: Float): Long =
-            (DROP_SETTLE_MIN_MS + (distancePx.coerceAtLeast(0f) * DROP_SETTLE_PER_PX_MS).toLong())
+        public fun dropSettleDurationMs(distancePx: Float): Long {
+            if (!distancePx.isFinite() || distancePx <= 0f) return DROP_SETTLE_MIN_MS
+            return (DROP_SETTLE_MIN_MS + (distancePx * DROP_SETTLE_PER_PX_MS).toLong())
                 .coerceAtMost(DROP_SETTLE_MAX_MS)
+        }
 
         internal fun tailWindowMs(nominalMs: Long, systemScale: Float, motionScale: Float = 1f): Long {
             val s = if (systemScale.isFinite() && systemScale >= 0f) systemScale else 1f

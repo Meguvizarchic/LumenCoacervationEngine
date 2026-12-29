@@ -22,8 +22,6 @@ import kotlin.math.roundToInt
  * No android.graphics types, so every number is covered by JVM tests.
  */
 internal object FluentAcrylicPolicy {
-    /** AcrylicBrush.h sc_noiseOpacity. */
-    const val NOISE_OPACITY = 0.02f
     /** AcrylicBrush.h sc_blurRadius; Direct2D treats BlurAmount as a standard deviation. */
     const val FLUENT_BLUR_SIGMA = 30f
     /** AcrylicBrush::PlayCrossFadeAnimation switchDuration. */

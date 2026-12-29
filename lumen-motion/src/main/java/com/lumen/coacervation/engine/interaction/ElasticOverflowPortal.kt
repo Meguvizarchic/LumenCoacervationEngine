@@ -99,6 +99,7 @@ internal class ElasticOverflowPortal private constructor(
     }
 
     fun detach() {
+        host.removeCallbacks(failureReceipt)
         pageObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(pagePreDraw)
         pageObserver = null
         if (attached) {
@@ -164,12 +165,15 @@ internal class ElasticOverflowPortal private constructor(
             if (!hasSource) return
             if (sourceBackdrop != null) {
                 val backdropSave = canvas.save()
-                if (backdropOutline == null || canvas.clipPath(backdropOutline)) sourceBackdrop.draw(canvas)
+                if (backdropOutline == null || canvas.clipPath(backdropOutline)) {
+                    com.lumen.coacervation.engine.motion.LocalViewDrawing.draw(sourceBackdrop, canvas)
+                }
                 canvas.restoreToCount(backdropSave)
             }
             if (sourceOutline != null && !canvas.clipPath(sourceOutline)) return
-            source.draw(canvas)
-        } catch (_: Throwable) {
+            com.lumen.coacervation.engine.motion.LocalViewDrawing.draw(source, canvas)
+        } catch (error: Throwable) {
+            com.lumen.coacervation.engine.motion.rethrowIfFatalMotionError(error)
             fail()
         } finally {
             canvas.restoreToCount(saved)

@@ -143,14 +143,17 @@ internal class LiquidSurfaceDrawable(
             location[1] = 0
         }
         var drawBounds = bounds
-        var drawRadiusPx = radiusPx
+        var drawRadiusPx = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f
         var drawFallbackColor = fallbackColor
         var drawX = location[0]
         var drawY = location[1]
         val motionProvider = view as? LiquidMotionSurfaceFrameProvider
         if (motionProvider != null) {
             motionProvider.copyLiquidMotionBounds(motionBoundsF)
-            if (motionBoundsF.width() > 0f && motionBoundsF.height() > 0f) {
+            if (motionBoundsF.left.isFinite() && motionBoundsF.top.isFinite() &&
+                motionBoundsF.right.isFinite() && motionBoundsF.bottom.isFinite() &&
+                motionBoundsF.width() > 0f && motionBoundsF.height() > 0f
+            ) {
                 motionBounds.set(
                     floor(motionBoundsF.left).toInt(),
                     floor(motionBoundsF.top).toInt(),
@@ -158,7 +161,8 @@ internal class LiquidSurfaceDrawable(
                     ceil(motionBoundsF.bottom).toInt()
                 )
                 drawBounds = motionBounds
-                drawRadiusPx = motionProvider.liquidMotionCornerRadiusPx()
+                val motionRadius = motionProvider.liquidMotionCornerRadiusPx()
+                drawRadiusPx = if (motionRadius.isFinite()) motionRadius.coerceAtLeast(0f) else 0f
                 drawFallbackColor = motionProvider.liquidMotionFallbackColor()
                 // drawX/drawY 保持 View 原点：两条采样链（drawOpticalRegion 的逆矩阵与折射
                 // shader 的 backdropOrigin）都把画布坐标当作"原点+局部坐标"解算根坐标，
@@ -203,7 +207,7 @@ internal class LiquidSurfaceDrawable(
     /** 静态几何报告真实圆角；缺省实现是无半径矩形，会让弹性长按高光按方形裁剪。 */
     override fun getOutline(outline: Outline) {
         if (bounds.isEmpty) outline.setEmpty()
-        else outline.setRoundRect(bounds, radiusPx)
+        else outline.setRoundRect(bounds, if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f)
     }
 }
 

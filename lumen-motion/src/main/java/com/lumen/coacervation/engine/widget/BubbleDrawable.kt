@@ -65,8 +65,9 @@ class BubbleDrawable(
      */
     var scale = 1f
         set(value) {
-            if (field != value) {
-                field = value
+            val safe = if (value.isFinite()) value.coerceAtLeast(0f) else 1f
+            if (field != safe) {
+                field = safe
                 invalidateSelf()
             }
         }
@@ -77,7 +78,7 @@ class BubbleDrawable(
      */
     var strokeAlpha = 1f
         set(value) {
-            val v = value.coerceIn(0f, 1f)
+            val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
             if (field != v) {
                 field = v
                 strokePaint.alpha = (v * 255f + 0.5f).toInt()
@@ -97,15 +98,18 @@ class BubbleDrawable(
             cachedH = h
         }
 
-        canvas.save()
-        // 围绕箭头 pivot 矢量缩放
-        canvas.scale(scale, scale, pivotCx, 0f)
-        canvas.drawPath(path, fillPaint)
-        // 描边透明时跳过绘制，省一次 drawPath
-        if (strokeEnabled && strokePaint.alpha > 0) {
-            canvas.drawPath(path, strokePaint)
+        val saved = canvas.save()
+        try {
+            // 围绕箭头 pivot 矢量缩放
+            canvas.scale(scale, scale, pivotCx, 0f)
+            canvas.drawPath(path, fillPaint)
+            // 描边透明时跳过绘制，省一次 drawPath
+            if (strokeEnabled && strokePaint.alpha > 0) {
+                canvas.drawPath(path, strokePaint)
+            }
+        } finally {
+            canvas.restoreToCount(saved)
         }
-        canvas.restore()
     }
 
     private fun rebuildPath(w: Float, h: Float) {

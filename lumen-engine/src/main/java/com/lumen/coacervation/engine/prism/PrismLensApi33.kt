@@ -32,6 +32,7 @@ internal object PrismLensApi33 {
         shader.setFloatUniform("refractionAmount", -recipe.refractionAmountDp * density)
         shader.setFloatUniform("depthEffect", recipe.depthEffect)
         shader.setFloatUniform("dispersion", recipe.dispersion)
+        shader.setFloatUniform("saturation", recipe.saturation)
         return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"), input)
     }
 }

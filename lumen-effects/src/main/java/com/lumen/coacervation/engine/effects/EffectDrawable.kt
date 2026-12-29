@@ -66,7 +66,7 @@ internal class EffectDrawable(private val density:Float,initial:LumenEffectOptio
         }
         onBoundsChange(bounds);invalidateSelf()
     }
-    override fun onBoundsChange(bounds:Rect){rectangle.set(bounds);clip.reset();val r=options.procedural.radiusDp*density;clip.addRoundRect(rectangle,r,r,Path.Direction.CW)
+    override fun onBoundsChange(bounds:Rect){rectangle.set(bounds);clip.rewind();val r=options.procedural.radiusDp*density;clip.addRoundRect(rectangle,r,r,Path.Direction.CW)
         matrix.setScale(bounds.width().coerceAtLeast(1).toFloat(),bounds.height().coerceAtLeast(1).toFloat());gradient?.setLocalMatrix(matrix)
         val span=(maxOf(bounds.width(),bounds.height())*.55f).coerceAtLeast(1f)
         energyMatrix.setScale(span,span);energyMatrix.postTranslate(bounds.centerX().toFloat(),bounds.centerY().toFloat());energyShader?.setLocalMatrix(energyMatrix)}

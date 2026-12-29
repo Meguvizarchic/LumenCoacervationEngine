@@ -51,10 +51,18 @@ public class LumenElasticInteraction(
 
     private class DialogDispatchCallback(
         private val original: Window.Callback,
-        private val controller: ElasticInteractionController
+        initialController: ElasticInteractionController
     ) : Window.Callback by original, (MotionEvent) -> Boolean {
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean =
-            controller.dispatch(event, this)
+        private var controller: ElasticInteractionController? = initialController
+
+        fun detach() {
+            controller = null
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            val active = controller ?: return original.dispatchTouchEvent(event)
+            return active.dispatch(event, this)
+        }
 
         override fun invoke(forwarded: MotionEvent): Boolean =
             original.dispatchTouchEvent(forwarded)
@@ -124,6 +132,7 @@ public class LumenElasticInteraction(
             if (!released) {
                 released = true
                 detachListener?.let { window.decorView.removeOnAttachStateChangeListener(it) }
+                callback.detach()
                 controller.dispose()
                 if (window.callback === callback) window.callback = original
                 dialogInteractions.remove(window)

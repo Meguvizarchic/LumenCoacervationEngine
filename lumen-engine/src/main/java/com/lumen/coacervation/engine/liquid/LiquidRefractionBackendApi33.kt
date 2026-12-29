@@ -21,6 +21,9 @@
  * third_party/AndroidLiquidGlassView-LICENSE.txt.
  */
 
+// Modifications Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+
 @file:JvmName("LiquidOpticalUniformsApi33")
 
 package com.lumen.coacervation.engine.liquid
@@ -55,7 +58,7 @@ internal class LiquidRefractionBackendApi33(
     override val backend = LiquidRenderBackend.REFRACTION
     override val requiresBackdrop = true
 
-    private val shader = RuntimeShader(ROUNDED_RECT_REFRACTION_SHADER)
+    private var shader: RuntimeShader? = acquireSharedShader()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         this.shader = this@LiquidRefractionBackendApi33.shader
     }
@@ -71,12 +74,47 @@ internal class LiquidRefractionBackendApi33(
     private var appliedSpecular = 1f
 
     init {
+        val current = requireNotNull(shader)
+        applyOwnerBaseline(current)
+    }
+
+    private fun acquireSharedShader(): RuntimeShader =
+        SharedLiquidRefractionProgram.program as? RuntimeShader
+            ?: RuntimeShader(ROUNDED_RECT_REFRACTION_SHADER).also {
+                SharedLiquidRefractionProgram.program = it
+                SharedLiquidRefractionProgram.activeOwner = null
+            }
+
+    private fun applyOwnerBaseline(shader: RuntimeShader) {
         shader.applyLiquidOpticalUniforms(parameters, density)
+        shader.setFloatUniform("scatterTapMode", appliedScatterTapMode)
+        appliedRefraction = 1f
+        appliedChromatic = 1f
+        appliedScatterRadius = 1f
+        appliedScatterStrength = 1f
+        appliedSpecular = 1f
+        SharedLiquidRefractionProgram.activeOwner = this
+    }
+
+    private fun syncSharedOwnership() {
+        val current = shader ?: return
+        if (SharedLiquidRefractionProgram.activeOwner === this) return
+        applyOwnerBaseline(current)
+        val bound = source
+        if (bound != null && !bound.isClosed) {
+            bindBackdrop(bound)
+        } else {
+            current.setInputShader("content", SharedLiquidRefractionProgram.emptyInput)
+        }
     }
 
     override fun bindBackdrop(source: LiquidBackdropSource) {
         check(!source.isClosed) { "Cannot bind a closed Liquid backdrop" }
         this.source = source
+        val shader = checkNotNull(this.shader) { "Liquid refraction backend is closed" }
+        if (SharedLiquidRefractionProgram.activeOwner !== this) {
+            applyOwnerBaseline(shader)
+        }
         // RuntimeShader 子输入不会继承外层 Paint.FILTER_BITMAP_FLAG；DEFAULT 在此会退化为最近邻。
         source.bitmapShader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         shader.setInputShader("content", source.bitmapShader)
@@ -101,31 +139,33 @@ internal class LiquidRefractionBackendApi33(
      * opacity per draw. Only changed uniforms are written; zero scattering also skips the scatter taps.
      */
     private fun applyMaterialUniforms() {
+        syncSharedOwnership()
+        val current = shader ?: return
         val m = material
         val refraction = m?.refraction ?: 1f
         if (refraction != appliedRefraction) {
-            shader.setFloatUniform("refractionAmount", parameters.refractionAmountDp * density * refraction)
+            current.setFloatUniform("refractionAmount", parameters.refractionAmountDp * density * refraction)
             appliedRefraction = refraction
         }
         val chromatic = m?.chromatic ?: 1f
         if (chromatic != appliedChromatic) {
-            shader.setFloatUniform("chromaticShift", parameters.chromaticShiftDp * density * chromatic)
+            current.setFloatUniform("chromaticShift", parameters.chromaticShiftDp * density * chromatic)
             appliedChromatic = chromatic
         }
         val scatterRadius = m?.scatterRadius ?: 1f
         if (scatterRadius != appliedScatterRadius) {
-            shader.setFloatUniform("scatteringRadius", parameters.scatteringRadiusDp * density * scatterRadius)
+            current.setFloatUniform("scatteringRadius", parameters.scatteringRadiusDp * density * scatterRadius)
             appliedScatterRadius = scatterRadius
         }
         val scatterStrength = m?.scatterStrength ?: 1f
         if (scatterStrength != appliedScatterStrength) {
-            shader.setFloatUniform("scatteringStrength", parameters.scatteringStrength * scatterStrength)
+            current.setFloatUniform("scatteringStrength", parameters.scatteringStrength * scatterStrength)
             appliedScatterStrength = scatterStrength
         }
         val specular = m?.specular ?: 1f
         if (specular != appliedSpecular) {
-            shader.setFloatUniform("specularStrength", parameters.specularStrength * specular)
-            shader.setFloatUniform("fresnelStrength", parameters.fresnelStrength * specular)
+            current.setFloatUniform("specularStrength", parameters.specularStrength * specular)
+            current.setFloatUniform("fresnelStrength", parameters.fresnelStrength * specular)
             appliedSpecular = specular
         }
     }
@@ -143,61 +183,103 @@ internal class LiquidRefractionBackendApi33(
         localToBackdrop: Matrix?,
         stretchSampling: FloatArray?
     ) {
-        checkNotNull(source) { "Liquid refraction backdrop is not bound" }
+        val bound = checkNotNull(source) { "Liquid refraction backdrop is not bound" }
         applyMaterialUniforms()
-        shader.setFloatUniform("size", bounds.width().toFloat(), bounds.height().toFloat())
-        shader.setFloatUniform("offset", -bounds.left.toFloat(), -bounds.top.toFloat())
-        // offset 只把形状归零；纹理仍按承载 View 的完整局部坐标取样。
-        if (localToBackdrop != null) localToBackdrop.getValues(samplingValues)
-        val mapped = localToBackdrop != null && !LiquidRefreshVisibilityPolicy.isTranslationOnly(samplingValues)
-        // 常见的静止、滚动和面板平移只需相加，仍保留小数位；避免逐像素做矩阵乘法和除法。
-        val originX = if (localToBackdrop != null && !mapped) samplingValues[2] else viewX.toFloat()
-        val originY = if (localToBackdrop != null && !mapped) samplingValues[5] else viewY.toFloat()
-        shader.setFloatUniform("backdropOrigin", originX + bounds.left, originY + bounds.top)
-        shader.setFloatUniform("backdropMapped", if (mapped) 1f else 0f)
-        if (mapped) {
-            shader.setFloatUniform("backdropMapX", samplingValues[0], samplingValues[1], samplingValues[2])
-            shader.setFloatUniform("backdropMapY", samplingValues[3], samplingValues[4], samplingValues[5])
-            shader.setFloatUniform("backdropMapW", samplingValues[6], samplingValues[7], samplingValues[8])
+        check(!bound.isClosed) { "Cannot draw with a closed Liquid backdrop" }
+        val current = checkNotNull(shader) { "Liquid refraction backend is closed" }
+        val safeRadius = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f
+        val safeIntensity = if (opticalIntensity.isFinite()) opticalIntensity.coerceIn(1f, 1.85f) else 1f
+        val safeDirection = if (stretchDirY.isFinite()) stretchDirY.coerceIn(-1f, 1f) else 0f
+        val safeAlpha = if (contentAlpha.isFinite()) contentAlpha.coerceIn(0f, 1f) else 1f
+        try {
+            current.setFloatUniform("size", bounds.width().toFloat(), bounds.height().toFloat())
+            current.setFloatUniform("offset", -bounds.left.toFloat(), -bounds.top.toFloat())
+            // offset 只把形状归零；纹理仍按承载 View 的完整局部坐标取样。
+            if (localToBackdrop != null) localToBackdrop.getValues(samplingValues)
+            val mapped = localToBackdrop != null && !LiquidRefreshVisibilityPolicy.isTranslationOnly(samplingValues)
+            // 常见的静止、滚动和面板平移只需相加，仍保留小数位；避免逐像素做矩阵乘法和除法。
+            val originX = if (localToBackdrop != null && !mapped) samplingValues[2] else viewX.toFloat()
+            val originY = if (localToBackdrop != null && !mapped) samplingValues[5] else viewY.toFloat()
+            current.setFloatUniform("backdropOrigin", originX + bounds.left, originY + bounds.top)
+            current.setFloatUniform("backdropMapped", if (mapped) 1f else 0f)
+            if (mapped) {
+                current.setFloatUniform("backdropMapX", samplingValues[0], samplingValues[1], samplingValues[2])
+                current.setFloatUniform("backdropMapY", samplingValues[3], samplingValues[4], samplingValues[5])
+                current.setFloatUniform("backdropMapW", samplingValues[6], samplingValues[7], samplingValues[8])
+            }
+            current.setFloatUniform("stretchSampling", stretchSampling?.get(0) ?: 0f,
+                stretchSampling?.get(1) ?: 0f, stretchSampling?.get(2) ?: 0f)
+            current.setFloatUniform("cornerRadii", safeRadius, safeRadius, safeRadius, safeRadius)
+            run {
+                val opticalIntensity = safeIntensity
+                current.setFloatUniform("opticalIntensity", opticalIntensity.coerceIn(1f, 1.85f))
+            }
+            current.setFloatUniform("stretchDirY", safeDirection)
+            current.setFloatUniform("motionLite", if (motionLite) 1f else 0f)
+            // paint.alpha 与 shader 输出 alpha 相乘：浮动表面借此透出真实下层内容，
+            // 不需要 shader 侧再开一个 uniform。其余表面恒为 255，与旧版逐像素一致。
+            paint.alpha = (safeAlpha * 255f).roundToInt()
+            // 全屏模态按面积降到 2 抽样散射；卡片级表面保持 4 抽样，权重两侧都守恒。
+            val reducedTaps = LiquidRealtimeCapturePolicy.useReducedScatterTaps(
+                bounds.width(),
+                bounds.height()
+            )
+            val tapMode = if (reducedTaps) REDUCED_SCATTER_TAPS else FULL_SCATTER_TAPS
+            if (appliedScatterTapMode != tapMode) {
+                current.setFloatUniform("scatterTapMode", tapMode)
+                appliedScatterTapMode = tapMode
+            }
+            paint.shader = current
+            canvas.drawRoundRect(
+                bounds.left.toFloat(),
+                bounds.top.toFloat(),
+                bounds.right.toFloat(),
+                bounds.bottom.toFloat(),
+                safeRadius,
+                safeRadius,
+                paint
+            )
+        } catch (error: Throwable) {
+            discardSharedShader(current)
+            throw error
         }
-        shader.setFloatUniform("stretchSampling", stretchSampling?.get(0) ?: 0f,
-            stretchSampling?.get(1) ?: 0f, stretchSampling?.get(2) ?: 0f)
-        shader.setFloatUniform("cornerRadii", radiusPx, radiusPx, radiusPx, radiusPx)
-        shader.setFloatUniform("opticalIntensity", opticalIntensity.coerceIn(1f, 1.85f))
-        shader.setFloatUniform("stretchDirY", stretchDirY.coerceIn(-1f, 1f))
-        shader.setFloatUniform("motionLite", if (motionLite) 1f else 0f)
-        // paint.alpha 与 shader 输出 alpha 相乘：浮动表面借此透出真实下层内容，
-        // 不需要 shader 侧再开一个 uniform。其余表面恒为 255，与旧版逐像素一致。
-        paint.alpha = (contentAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
-        // 全屏模态按面积降到 2 抽样散射；卡片级表面保持 4 抽样，权重两侧都守恒。
-        val reducedTaps = LiquidRealtimeCapturePolicy.useReducedScatterTaps(
-            bounds.width(),
-            bounds.height()
-        )
-        val tapMode = if (reducedTaps) REDUCED_SCATTER_TAPS else FULL_SCATTER_TAPS
-        if (appliedScatterTapMode != tapMode) {
-            shader.setFloatUniform("scatterTapMode", tapMode)
-            appliedScatterTapMode = tapMode
+    }
+
+    private fun discardSharedShader(failed: RuntimeShader) {
+        if (SharedLiquidRefractionProgram.program === failed) {
+            SharedLiquidRefractionProgram.program = null
+            SharedLiquidRefractionProgram.activeOwner = null
         }
-        canvas.drawRoundRect(
-            bounds.left.toFloat(),
-            bounds.top.toFloat(),
-            bounds.right.toFloat(),
-            bounds.bottom.toFloat(),
-            radiusPx,
-            radiusPx,
-            paint
-        )
     }
 
     override fun close() {
+        val current = shader
+        shader = null
         source = null
         paint.shader = null
+        if (current != null && SharedLiquidRefractionProgram.activeOwner === this) {
+            current.setInputShader("content", SharedLiquidRefractionProgram.emptyInput)
+            SharedLiquidRefractionProgram.activeOwner = null
+        }
     }
 
-    private companion object {
-        const val REDUCED_SCATTER_TAPS = 0f
+    companion object {
+        private const val REDUCED_SCATTER_TAPS = 0f
+
+        fun prewarm() {
+            if (SharedLiquidRefractionProgram.program == null) {
+                SharedLiquidRefractionProgram.program = RuntimeShader(ROUNDED_RECT_REFRACTION_SHADER)
+                SharedLiquidRefractionProgram.activeOwner = null
+            }
+        }
     }
+}
+
+private object SharedLiquidRefractionProgram {
+    var program: Any? = null
+    var activeOwner: Any? = null
+    val emptyInput: android.graphics.Shader =
+        android.graphics.LinearGradient(0f, 0f, 1f, 1f, 0, 0, android.graphics.Shader.TileMode.CLAMP)
 }
 
 private const val FULL_SCATTER_TAPS = 1f
@@ -319,6 +401,7 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
 }
 
 half4 saturateColor(half4 color, float amount) {
+    if (abs(amount - 1.0) < 0.001) return color;
     half3 linear = toLinearSrgb(color.rgb);
     float y = dot(linear, rgbToY);
     half3 gray = half3(y);

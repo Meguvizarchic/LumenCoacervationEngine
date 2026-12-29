@@ -68,6 +68,7 @@ internal class PreparedBackdropCache<K : Any, V : Any>(
 
     fun clear() = synchronized(lock) { entries.clear(); bytes = 0L }
     override fun onReleaseGraphics() = clear()
+    override fun onTrimCaches() = clear()
     override fun close() {
         synchronized(lock) { closed = true; clear() }
         LumenMemoryPressureHub.removeListener(this)

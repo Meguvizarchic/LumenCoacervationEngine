@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
 @MainThread
 public class LumenSlidingSelection @JvmOverloads constructor(
     context: Context,
-    indicatorBackground: Drawable,
+    indicatorBackground: Drawable? = null,
     orientation: Int = LinearLayout.VERTICAL,
     private val notifyPositionChanged: () -> Unit = {}
 ) : FrameLayout(context) {
@@ -131,9 +131,14 @@ public class LumenSlidingSelection @JvmOverloads constructor(
      */
     public fun setOnHighlightListener(listener: OnHighlightListener?) {
         highlightListener = listener
+        refreshHighlights()
+        reportGeometry()
+    }
+
+    /** 配色/主题更新后强制按当前覆盖权重重推一遍所有选项高亮，无需重新设置监听器。 */
+    public fun refreshHighlights() {
         weights.fill(Float.NaN)
         updateHighlights()
-        reportGeometry()
     }
 
     /** 当前选中项；没有选项时为 -1。 */
@@ -153,11 +158,15 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     private var weights = FloatArray(0)
     private var observedTree: ViewTreeObserver? = null
     private var pendingSettledIndex = -1
+    private var pointerDown = false
 
     private val followSelectedRow = ViewTreeObserver.OnPreDrawListener {
-        if (syncWithSelectedRowTransform()) {
+        val changed = syncWithSelectedRowTransform()
+        if (changed) {
             refreshIndicatorPosition()
             reportGeometry()
+        } else if (!pointerDown && animator?.isRunning != true && !selectedRowTransformed()) {
+            stopObservingTree()
         }
         true
     }
@@ -167,6 +176,20 @@ public class LumenSlidingSelection @JvmOverloads constructor(
         clipToPadding = false
         addView(indicator, LayoutParams(0, 0))
         addView(options, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                pointerDown = true
+                if (isAttachedToWindow) observeTree()
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                pointerDown = false
+                if (isAttachedToWindow && selectedRowTransformed()) observeTree()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     /** 追加一个选项；它的点击由本控件接管。 */
@@ -256,10 +279,11 @@ public class LumenSlidingSelection @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        observeTree()
+        if (pointerDown || selectedRowTransformed()) observeTree()
     }
 
     override fun onDetachedFromWindow() {
+        pointerDown = false
         pendingSettledIndex = -1
         stopAnimation()
         stopObservingTree()
@@ -303,8 +327,6 @@ public class LumenSlidingSelection @JvmOverloads constructor(
                 it.width == row.width && it.height == row.height
         }
 
-    internal fun horizontalOverflowBackdrop(row: View): View? = overflowBackdrop(row)
-
     /** 按选中框与各行沿排列方向的重叠比例回调高亮值。零分配。 */
     private fun updateHighlights() {
         if (!hasRendered || highlightListener == null) return
@@ -335,6 +357,13 @@ public class LumenSlidingSelection @JvmOverloads constructor(
         out[2] = (left + row.width).toFloat()
         out[3] = (top + row.height).toFloat()
         return true
+    }
+
+    private fun selectedRowTransformed(): Boolean {
+        val row = options.getChildAt(selectedIndex) ?: return false
+        return row.translationX != 0f || row.translationY != 0f || row.scaleX != 1f || row.scaleY != 1f ||
+            indicator.translationX != 0f || indicator.translationY != 0f ||
+            indicator.scaleX != 1f || indicator.scaleY != 1f
     }
 
     /**
@@ -370,16 +399,21 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     }
 
     private fun observeTree() {
+        if (!isAttachedToWindow) return
         val tree = viewTreeObserver
-        if (observedTree === tree && tree.isAlive) return
+        if (!tree.isAlive) return
+        if (observedTree === tree) return
         stopObservingTree()
         tree.addOnPreDrawListener(followSelectedRow)
         observedTree = tree
     }
 
     private fun stopObservingTree() {
-        observedTree?.takeIf { it.isAlive }?.removeOnPreDrawListener(followSelectedRow)
+        val previous = observedTree
         observedTree = null
+        previous?.takeIf { it.isAlive }?.removeOnPreDrawListener(followSelectedRow)
+        val current = viewTreeObserver
+        if (current !== previous && current.isAlive) current.removeOnPreDrawListener(followSelectedRow)
     }
 
     private fun defaultOptionParams(): LinearLayout.LayoutParams {

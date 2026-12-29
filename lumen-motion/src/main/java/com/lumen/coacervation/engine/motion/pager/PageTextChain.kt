@@ -256,8 +256,8 @@ public class PageTextChain(
         val boundaryRect = Rect()
         var cachedBoundary: View? = null
         val between = ArrayList<ViewGroup>()
-        fun walk(view: View, heading: Boolean, boundary: View, betweenStart: Int) {
-            if (view.visibility != View.VISIBLE) return
+        fun walk(view: View, heading: Boolean, boundary: View, betweenStart: Int, depth: Int = 0) {
+            if (depth >= 64 || view.visibility != View.VISIBLE) return
             // Nested pagers own their text matrices independently of the outer page motion.
             if (view is LumenPagePager) return
             if (view.tag == ElasticInteractionController.EXCLUDED_TAG) return
@@ -323,7 +323,7 @@ public class PageTextChain(
                 val nextStart = if (isBoundary) between.size else betweenStart
                 if (!isBoundary) between.add(view)
                 try {
-                    for (i in 0 until view.childCount) walk(view.getChildAt(i), inHeading, nextBoundary, nextStart)
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i), inHeading, nextBoundary, nextStart, depth + 1)
                 } finally {
                     if (!isBoundary) between.removeAt(between.lastIndex)
                 }

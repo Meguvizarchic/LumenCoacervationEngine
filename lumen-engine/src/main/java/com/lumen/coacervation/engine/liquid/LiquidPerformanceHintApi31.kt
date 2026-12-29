@@ -12,6 +12,7 @@ import android.content.Context
 import android.os.PerformanceHintManager
 import android.os.Process
 import androidx.annotation.RequiresApi
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 
 /** API 31+ ADPF 会话；仅登记创建它的模块进程主线程。 */
 @RequiresApi(31)
@@ -28,7 +29,10 @@ internal class LiquidPerformanceHintApi31 private constructor(
         val next = targetDurationNanos.coerceAtLeast(1L)
         if (next == this.targetDurationNanos) return
         val current = session ?: return
-        if (runCatching { current.updateTargetWorkDuration(next) }.isFailure) {
+        try {
+            current.updateTargetWorkDuration(next)
+        } catch (error: Throwable) {
+            rethrowIfFatal(error)
             close()
             return
         }
@@ -37,10 +41,10 @@ internal class LiquidPerformanceHintApi31 private constructor(
 
     override fun reportActualWorkDuration(actualDurationNanos: Long) {
         val current = session ?: return
-        if (runCatching {
-                current.reportActualWorkDuration(actualDurationNanos.coerceAtLeast(1L))
-            }.isFailure
-        ) {
+        try {
+            current.reportActualWorkDuration(actualDurationNanos.coerceAtLeast(1L))
+        } catch (error: Throwable) {
+            rethrowIfFatal(error)
             close()
         }
     }
@@ -48,7 +52,11 @@ internal class LiquidPerformanceHintApi31 private constructor(
     override fun close() {
         val current = session ?: return
         session = null
-        runCatching { current.close() }
+        try {
+            current.close()
+        } catch (error: Throwable) {
+            rethrowIfFatal(error)
+        }
     }
 
     companion object {
@@ -59,9 +67,12 @@ internal class LiquidPerformanceHintApi31 private constructor(
             val target = initialTargetDurationNanos.coerceAtLeast(1L)
             val manager = context.getSystemService(PerformanceHintManager::class.java)
                 ?: return null
-            val session = runCatching {
+            val session = try {
                 manager.createHintSession(intArrayOf(Process.myTid()), target)
-            }.getOrNull() ?: return null
+            } catch (error: Throwable) {
+                rethrowIfFatal(error)
+                null
+            } ?: return null
             return LiquidPerformanceHintApi31(session, target)
         }
     }

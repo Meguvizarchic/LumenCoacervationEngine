@@ -96,8 +96,10 @@ internal class MicaBackdropDrawable : Drawable(), MaterialOpacityDrawable {
             val bitmap = it.bitmap
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            for (i in pixels.indices) pixels[i] = MicaPolicy.materialPixel(pixels[i], recipe)
-            Bitmap.createBitmap(pixels, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+            MicaPolicy.applyMaterial(pixels, recipe)
+            Bitmap.createBitmap(pixels, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also { created ->
+                created.prepareToDraw()
+            }
         }
         shader = material?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
         imagePaint.shader = shader
@@ -125,7 +127,9 @@ internal class MicaBackdropDrawable : Drawable(), MaterialOpacityDrawable {
     fun setPolicy(value: LumenMicaFallbackReason) {
         if (released) return
         val target = if (value == LumenMicaFallbackReason.NONE && material != null) 1f else 0f
-        if (motionDisabled() || options.highContrast || options.reduceTransparency) transition.snap(target)
+        val snap = motionDisabled() || options.highContrast || options.reduceTransparency
+        if (target == transition.target && (!snap || !transition.isRunning(now()))) return
+        if (snap) transition.snap(target)
         else transition.retarget(target, now(), MicaPolicy.TRANSITION_MS, eased = true)
         invalidateSelf()
     }

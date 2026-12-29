@@ -59,12 +59,13 @@ import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.runtime.PreparedBackdropCache
 import com.lumen.coacervation.engine.runtime.MaterialOpacityFrame
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
+import com.lumen.coacervation.engine.runtime.isolate
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private class LiquidWindowRefresh(
@@ -126,6 +127,7 @@ private class LiquidCaptureRequest(
  * 实时缓冲与已发布的稳定底图 `close()` 都不 recycle，过期请求在这里多算一次也不会触碰已释放像素；
  * 结论由主线程按票据丢弃。
  */
+@android.annotation.SuppressLint("ThreadConstraint")
 @AnyThread
 private fun postProcessRealtimeCapture(
     feedback: LiquidFeedbackSuppressor,
@@ -139,7 +141,7 @@ private fun postProcessRealtimeCapture(
     }
     if (request.probe) {
         // 连续探测原始截图逐字节相同、遮罩与底图不变：抑制后的结果必然仍等于基准，跳过整窗抑制填充。
-        val reused = runCatching {
+        val reused = isolate(allowOom = true) {
             feedback.reuseIdenticalProbe(request.serial, request.source, request.stableBackdrop, request.baseline,
                 request.maskReady, request.maskMatchesPrevious)
         }.getOrNull()
@@ -150,11 +152,11 @@ private fun postProcessRealtimeCapture(
             request.reusedProbe = true
             return
         }
-        if (runCatching { feedback.rememberProbeRaw(request.source) }.isFailure) feedback.forgetProbe()
+        if (isolate(allowOom = true) { feedback.rememberProbeRaw(request.source) }.isFailure) feedback.forgetProbe()
     } else {
         feedback.forgetProbe()
     }
-    val outcome = runCatching {
+    val outcome = isolate(allowOom = true) {
         feedback.sanitizeRealtimeCapture(request.source, request.stableBackdrop, request.mask, request.maskReady)
     }.getOrDefault(LiquidCaptureOutcome.FAILED)
     request.outcome = outcome
@@ -169,7 +171,7 @@ private fun postProcessRealtimeCapture(
     request.sameAsBaseline = runCatching { request.source.bitmap.sameAs(baseline.bitmap) }.getOrDefault(false)
     val region = request.glassRegion
     request.glassRegionEqual = request.sameAsBaseline || (region != null &&
-        runCatching { feedback.regionsEqual(request.source.bitmap, baseline.bitmap, region) }.getOrDefault(false))
+        isolate(allowOom = true) { feedback.regionsEqual(request.source.bitmap, baseline.bitmap, region) }.getOrDefault(false))
     if (request.probe) feedback.commitProbe(request.serial, request.stableBackdrop, baseline, request.maskReady,
         outcome, request.sameAsBaseline)
 }
@@ -218,8 +220,12 @@ internal class LiquidActivityRenderer(
     }
     private fun backdropKey(width: Int, height: Int) = BackdropKey(palette, backgroundConfig,
         width, height, density, effectProfile == LiquidEffectProfile.REALTIME_CAPTURE)
-    private val backgroundWorker = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "Lumen-LiquidBackground").apply { isDaemon = true }
+    private var backgroundWorkerStarted = false
+    private val backgroundWorker by lazy(LazyThreadSafetyMode.NONE) {
+        backgroundWorkerStarted = true
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Lumen-LiquidBackground").apply { isDaemon = true }
+        }
     }
     private val parameters: LiquidParameters = LumenEffectTuningPolicy.applyTo(
         LiquidTokenResolver.resolve(
@@ -287,6 +293,12 @@ internal class LiquidActivityRenderer(
     private val backdropHostLocation = IntArray(2)
     private val surfaceCoordinates = ViewSamplingMatrix()
     private val surfaceToBackdrop = Matrix()
+    private val rootScreenValues = FloatArray(9)
+    private val rootInverseValues = FloatArray(9)
+    private val surfaceToBackdropValues = FloatArray(9)
+    private var rootInverseValid = false
+    private var rootInverseView: View? = null
+    private var rootInverseDrawingTime = Long.MIN_VALUE
     private val refreshSurfaceTransform = FloatArray(9)
     private val refreshRootTransform = FloatArray(9)
     private val stretchCoordinates = LiquidStretchSampling()
@@ -306,6 +318,10 @@ internal class LiquidActivityRenderer(
     }
     private val chromeBackdrops = WeakHashMap<View, ChromeBackdrop>()
     private val chromeOffset = PointF()
+    private var chromeUnderlayHost: View? = null
+    private val chromeUnderlayDrawer: (Canvas, RectF) -> Unit = { recording, rect ->
+        chromeUnderlayHost?.let { drawWindowBackdrop(recording, it, rect, null, 1f) }
+    }
     /** 节点路径任一次出错即永久停用：退回窗口玻璃，不牵连主后端的降级链。 */
     private var chromeBackdropBroken = false
     private val surfaceViews = WeakHashMap<View, LiquidSurfaceFootprint>()
@@ -648,20 +664,27 @@ internal class LiquidActivityRenderer(
         val stretch = stretchWindows.stateFor(host)
         val stretchOpticalIntensity = stretch?.opticalIntensity ?: 1f
         val stretchEdgeDirY = stretch?.edgeDirection ?: 0f
+        chromeUnderlayHost = host
         return runCatching {
-            (entry.drawer as GlowChromeGlassApi31).draw(
-                canvas = canvas,
-                bounds = bounds,
-                radiusPx = radiusPx,
-                content = content,
-                contentOffsetX = chromeOffset.x,
-                contentOffsetY = chromeOffset.y,
-                alpha = alpha / 255f,
-                // 与窗口玻璃的浮动条同一套强度：常驻凝光下限 + 回弹方向增益。
-                opticalIntensity = if (realtime) maxOf(stretchOpticalIntensity, FLOATING_OPTICAL_FLOOR) else 1f,
-                stretchDirY = if (realtime) stretchEdgeDirY else 0f
-            ) { recording, rect -> drawWindowBackdrop(recording, host, rect, null, 1f) }
+            try {
+                (entry.drawer as GlowChromeGlassApi31).draw(
+                    canvas = canvas,
+                    bounds = bounds,
+                    radiusPx = radiusPx,
+                    content = content,
+                    contentOffsetX = chromeOffset.x,
+                    contentOffsetY = chromeOffset.y,
+                    alpha = alpha / 255f,
+                    // 与窗口玻璃的浮动条同一套强度：常驻凝光下限 + 回弹方向增益。
+                    opticalIntensity = if (realtime) maxOf(stretchOpticalIntensity, FLOATING_OPTICAL_FLOOR) else 1f,
+                    stretchDirY = if (realtime) stretchEdgeDirY else 0f,
+                    underlay = chromeUnderlayDrawer
+                )
+            } finally {
+                chromeUnderlayHost = null
+            }
         }.onFailure { error ->
+            rethrowIfFatal(error, allowLinkageError = true)
             chromeBackdropBroken = true
             Log.w(TAG, "chrome backdrop disabled", error)
             chromeBackdrops.values.forEach(::closeChromeBackdrop)
@@ -723,9 +746,11 @@ internal class LiquidActivityRenderer(
         if (existingRoot === root) return true
 
         boundRoot = root
+        invalidateRootInverse()
         root.getLocationOnScreen(rootScreenLocation)
         val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom,
                                                             oldLeft, oldTop, oldRight, oldBottom ->
+            invalidateRootInverse()
             val widthChanged = right - left != oldRight - oldLeft
             val heightChanged = bottom - top != oldBottom - oldTop
             if (widthChanged || heightChanged) {
@@ -745,11 +770,13 @@ internal class LiquidActivityRenderer(
         }
         rootScrollListener = scrollListener
         val observer = root.viewTreeObserver
-        boundRootObserver = WeakReference(observer)
-        observer.addOnScrollChangedListener(scrollListener)
-        if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE && !staticBackdropHost) {
-            observer.addOnDrawListener(realtimeDrawListener)
-            observer.addOnWindowFocusChangeListener(windowFocusListener)
+        if (observer.isAlive) {
+            boundRootObserver = WeakReference(observer)
+            observer.addOnScrollChangedListener(scrollListener)
+            if (effectProfile == LiquidEffectProfile.REALTIME_CAPTURE && !staticBackdropHost) {
+                observer.addOnDrawListener(realtimeDrawListener)
+                observer.addOnWindowFocusChangeListener(windowFocusListener)
+            }
         }
 
         rebuildBackdrop(root)
@@ -822,13 +849,15 @@ internal class LiquidActivityRenderer(
         releaseSuppressionUnderlay()
     }
 
-    override fun surface(fallbackColor: Int, radiusDp: Float, role: SurfaceRole): Drawable =
-        LiquidSurfaceDrawable(
+    override fun surface(fallbackColor: Int, radiusDp: Float, role: SurfaceRole): Drawable {
+        val safeRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        return LiquidSurfaceDrawable(
             renderer = this,
             fallbackColor = fallbackColor,
-            radiusPx = radiusDp.coerceAtLeast(0f) * density,
+            radiusPx = safeRadiusDp * density,
             role = role
         )
+    }
 
     /**
      * 回弹视口只让滚动前景共享同一个 Android 12+ stretch RenderNode（底层 Activity 背景保持
@@ -883,9 +912,13 @@ internal class LiquidActivityRenderer(
 
     @MainThread
     override fun onTrimMemory(level: Int) {
-        if (closed || !LiquidMemoryPolicy.shouldReleaseGraphics(level)) return
-        preparedBackdrops.clear()
-        releaseGraphicsForMemoryPressure()
+        if (closed) return
+        if (LiquidMemoryPolicy.shouldReleaseGraphics(level)) {
+            preparedBackdrops.clear()
+            releaseGraphicsForMemoryPressure()
+        } else if (LiquidMemoryPolicy.shouldTrimCaches(level)) {
+            trimRebuildableCaches()
+        }
     }
 
     @MainThread
@@ -893,6 +926,18 @@ internal class LiquidActivityRenderer(
         if (closed) return
         preparedBackdrops.clear()
         releaseGraphicsForMemoryPressure()
+    }
+
+    /** Android 14–17 分层修剪：释放可重建缓存、抑制底图、空闲捕获槽与悬浮栏显示列表，不降级主后端。 */
+    @MainThread
+    internal fun trimRebuildableCaches() {
+        if (closed) return
+        preparedBackdrops.clear()
+        releaseSuppressionUnderlay()
+        releaseIdleCaptureBuffers()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            chromeBackdrops.values.forEach { (it.drawer as GlowChromeGlassApi31).releaseDisplayList() }
+        }
     }
 
     private fun releaseGraphicsForMemoryPressure() {
@@ -909,6 +954,37 @@ internal class LiquidActivityRenderer(
         invalidateRegisteredSurfaces()
     }
 
+    private fun invalidateRootInverse() {
+        rootInverseValid = false
+        rootInverseView = null
+        rootInverseDrawingTime = Long.MIN_VALUE
+    }
+
+    /** 同帧按 `(boundRoot, root.drawingTime)` 缓存全局逆矩阵，帧间或局部重绘自动失效，避免分屏/IME 平移下折射错位。 */
+    private fun resolveSamplingMatrix(screenTransform: FloatArray, root: View): Boolean {
+        val drawingTime = root.drawingTime
+        val cacheHit = drawingTime != 0L && rootInverseValid && rootInverseView === root && rootInverseDrawingTime == drawingTime
+        if (!cacheHit) {
+            if (!surfaceCoordinates.localToScreen(root, rootScreenValues) ||
+                !SamplingMatrixMath.invert(rootScreenValues, rootInverseValues)
+            ) {
+                invalidateRootInverse()
+                return surfaceCoordinates.sourceToTarget(screenTransform, root, surfaceToBackdrop)
+            }
+            if (drawingTime != 0L) {
+                rootInverseView = root
+                rootInverseDrawingTime = drawingTime
+                rootInverseValid = true
+            } else {
+                invalidateRootInverse()
+            }
+        }
+        SamplingMatrixMath.multiply(rootInverseValues, screenTransform, surfaceToBackdropValues)
+        if (!SamplingMatrixMath.isFinite(surfaceToBackdropValues)) return false
+        surfaceToBackdrop.setValues(surfaceToBackdropValues)
+        return true
+    }
+
     internal fun drawRoot(
         canvas: Canvas,
         bounds: Rect,
@@ -917,6 +993,7 @@ internal class LiquidActivityRenderer(
         viewY: Int,
         fallbackColor: Int
     ) {
+        invalidateRootInverse()
         rootScreenLocation[0] = viewX
         rootScreenLocation[1] = viewY
         if (closed || fatalPosted) {
@@ -953,7 +1030,8 @@ internal class LiquidActivityRenderer(
         val material = surfaceMaterial ?: defaultMaterial
         val stretchOpticalIntensity = stretch?.opticalIntensity ?: 1f
         val stretchEdgeDirY = stretch?.edgeDirection ?: 0f
-        val effectiveRadiusPx = radiusPx.coerceIn(
+        val safeRadius = if (radiusPx.isFinite()) radiusPx else 0f
+        val effectiveRadiusPx = safeRadius.coerceIn(
             0f,
             minOf(bounds.width(), bounds.height()).coerceAtLeast(0) * 0.5f
         )
@@ -993,7 +1071,7 @@ internal class LiquidActivityRenderer(
         // Drawable 刚登记过同一帧的变换，复用它，避免每次 draw 再遍历宿主祖先链。
         val screenTransform = host?.let { surfaceViews[it]?.takeIf { footprint -> footprint.hasTransform }?.screenTransform }
         val samplingMatrix = if (screenTransform != null && root != null &&
-            surfaceCoordinates.sourceToTarget(screenTransform, root, surfaceToBackdrop)) surfaceToBackdrop else null
+            resolveSamplingMatrix(screenTransform, root)) surfaceToBackdrop else null
         stretchCoordinates.resolve(host, root, stretchSampling)
         var foreignFellBack = false
         var activeBackend = LiquidRenderBackend.TRANSLUCENT
@@ -1013,7 +1091,7 @@ internal class LiquidActivityRenderer(
                 val panelDriver = backends.foreignRefractionDriver(backdropSource)
                 // 外部窗口驱动与直采直画隔离于 drawWithFallback，避免外部窗口异常拖垮主后端。
                 val drewPanel = if (panelDriver != null) {
-                    runCatching {
+                    isolate(allowOom = true, allowLinkageError = true) {
                         panelDriver.setMaterial(material)
                         panelDriver.drawBackdrop(
                             canvas,
@@ -1262,7 +1340,7 @@ internal class LiquidActivityRenderer(
                 dispatchFatalFailure()
                 return
             }
-            val result = runCatching { draw(driver) }
+            val result = isolate(allowOom = true, allowLinkageError = true) { draw(driver) }
             if (result.isSuccess) {
                 successfulDraw = true
                 return
@@ -1283,9 +1361,9 @@ internal class LiquidActivityRenderer(
         if (closed || prewarmSlot.get() !== PREWARM_TAKEN) return
         if (preparedBackdrops.get(backdropKey(prewarmWidth, prewarmHeight)) != null) return
         prewarmSlot.set(PREWARM_PENDING)
-        val accepted = runCatching {
+        val accepted = isolate {
             backgroundWorker.execute {
-                val source = runCatching {
+                val source = isolate(allowOom = true) {
                     LiquidBackdropSource.create(palette, prewarmWidth, prewarmHeight)
                 }.getOrNull()
                 if (source != null && !prewarmSlot.compareAndSet(PREWARM_PENDING, source)) source.discardUnpublished()
@@ -1348,8 +1426,8 @@ internal class LiquidActivityRenderer(
         // 解码完成前的占位，不入缓存，否则会以自定义背景的键被当成图片恢复。
         val cached = if (autoMode) preparedBackdrops.get(backdropKey(width, height)) else null
         val prewarmed = takePrewarmedBackdrop(width, height)
-        val created = (cached?.let { runCatching { it.forkPublished(width, height) }.getOrNull() })
-            ?: prewarmed ?: runCatching { LiquidBackdropSource.create(palette, width, height) }.getOrNull()
+        val created = (cached?.let { isolate(allowOom = true) { it.forkPublished(width, height) }.getOrNull() })
+            ?: prewarmed ?: isolate(allowOom = true) { LiquidBackdropSource.create(palette, width, height) }.getOrNull()
         if (cached != null && prewarmed != null && created !== prewarmed) prewarmed.discardUnpublished()
         if (created == null) {
             if (existing == null) backends.advanceToTranslucent()
@@ -1390,78 +1468,80 @@ internal class LiquidActivityRenderer(
         customBackdropFuture?.cancel(true)
         val generation = ++customBackdropLoadGeneration
         customBackdropRequest = request
-        customBackdropFuture = backgroundWorker.submit {
-            val bitmap = runCatching {
-                LiquidBackgroundStore.decodeBackdrop(
-                    context = activity.applicationContext,
-                    config = backgroundConfig,
-                    targetWidth = target.width,
-                    targetHeight = target.height,
-                    backgroundColor = palette.background,
-                    dark = darkPalette
-                )
-            }.getOrNull()
-            if (bitmap == null) {
-                mainHandler.post {
-                    if (!closed && generation == customBackdropLoadGeneration) {
+        customBackdropFuture = isolate {
+            backgroundWorker.submit {
+                val bitmap = isolate(allowOom = true) {
+                    LiquidBackgroundStore.decodeBackdrop(
+                        context = activity.applicationContext,
+                        config = backgroundConfig,
+                        targetWidth = target.width,
+                        targetHeight = target.height,
+                        backgroundColor = palette.background,
+                        dark = darkPalette
+                    )
+                }.getOrNull()
+                if (bitmap == null) {
+                    mainHandler.post {
+                        if (!closed && generation == customBackdropLoadGeneration) {
+                            customBackdropRequest = null
+                            customBackdropFailed = true
+                        }
+                    }
+                    return@submit
+                }
+                if (Thread.currentThread().isInterrupted) { bitmap.recycle(); return@submit }
+                val source = isolate(allowOom = true) {
+                    LiquidBackdropSource.fromCustomBitmap(
+                        bitmap, assetId, width, height, density,
+                        crispRefraction = effectProfile == LiquidEffectProfile.REALTIME_CAPTURE
+                    )
+                }.getOrElse {
+                    bitmap.recycle()
+                    if (!Thread.currentThread().isInterrupted) mainHandler.post {
+                        if (!closed && generation == customBackdropLoadGeneration) {
+                            customBackdropFailed = true
+                            customBackdropRequest = null
+                        }
+                    }
+                    return@submit
+                }
+                if (Thread.currentThread().isInterrupted) { source.discardUnpublished(); return@submit }
+                val posted = mainHandler.post {
+                    if (closed || generation != customBackdropLoadGeneration || boundRoot !== root) {
+                        source.discardUnpublished()
+                        return@post
+                    }
+                    val currentWidth = root.width.takeIf { it > 0 }
+                        ?: activity.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                    val currentHeight = root.height.takeIf { it > 0 }
+                        ?: activity.resources.displayMetrics.heightPixels.coerceAtLeast(1)
+                    val currentTarget = LiquidBackdropSizingPolicy.resolve(currentWidth, currentHeight)
+                    if (currentWidth != width || currentHeight != height || currentTarget != target) {
+                        source.discardUnpublished()
+                        customBackdropRequest = null
+                        scheduleBackdropRebuild(root)
+                        return@post
+                    }
+                    if (isolate(allowOom = true) { source.markPublished() }.isFailure) {
+                        source.close() // Publication may have reached HWUI; never recycle this pair.
                         customBackdropRequest = null
                         customBackdropFailed = true
+                        return@post
                     }
-                }
-                return@submit
-            }
-            if (Thread.currentThread().isInterrupted) { bitmap.recycle(); return@submit }
-            val source = runCatching {
-                LiquidBackdropSource.fromCustomBitmap(
-                    bitmap, assetId, width, height, density,
-                    crispRefraction = effectProfile == LiquidEffectProfile.REALTIME_CAPTURE
-                )
-            }.getOrElse {
-                bitmap.recycle()
-                if (!Thread.currentThread().isInterrupted) mainHandler.post {
-                    if (!closed && generation == customBackdropLoadGeneration) {
-                        customBackdropFailed = true
-                        customBackdropRequest = null
-                    }
-                }
-                return@submit
-            }
-            if (Thread.currentThread().isInterrupted) { source.discardUnpublished(); return@submit }
-            val posted = mainHandler.post {
-                if (closed || generation != customBackdropLoadGeneration || boundRoot !== root) {
-                    source.discardUnpublished()
-                    return@post
-                }
-                val currentWidth = root.width.takeIf { it > 0 }
-                    ?: activity.resources.displayMetrics.widthPixels.coerceAtLeast(1)
-                val currentHeight = root.height.takeIf { it > 0 }
-                    ?: activity.resources.displayMetrics.heightPixels.coerceAtLeast(1)
-                val currentTarget = LiquidBackdropSizingPolicy.resolve(currentWidth, currentHeight)
-                if (currentWidth != width || currentHeight != height || currentTarget != target) {
-                    source.discardUnpublished()
+                    val previous = backdropSource
+                    captureRequests.invalidate()
+                    backdropSource = source
+                    preparedBackdrops.put(backdropKey(width, height), source, source.preparedByteCount)
+                    backdropGeneration++
                     customBackdropRequest = null
-                    scheduleBackdropRebuild(root)
-                    return@post
+                    bindPreparedBackendsToBackdrop(source)
+                    root.invalidate()
+                    invalidateRegisteredSurfaces()
+                    if (previous != null) retireBackdropAfterFrame(root, previous)
                 }
-                if (runCatching { source.markPublished() }.isFailure) {
-                    source.close() // Publication may have reached HWUI; never recycle this pair.
-                    customBackdropRequest = null
-                    customBackdropFailed = true
-                    return@post
-                }
-                val previous = backdropSource
-                captureRequests.invalidate()
-                backdropSource = source
-                preparedBackdrops.put(backdropKey(width, height), source, source.preparedByteCount)
-                backdropGeneration++
-                customBackdropRequest = null
-                bindPreparedBackendsToBackdrop(source)
-                root.invalidate()
-                invalidateRegisteredSurfaces()
-                if (previous != null) retireBackdropAfterFrame(root, previous)
+                if (!posted) source.discardUnpublished()
             }
-            if (!posted) source.discardUnpublished()
-        }
+        }.getOrNull()
     }
 
     private fun retireBackdropAfterFrame(root: View, source: LiquidBackdropSource) {
@@ -1474,7 +1554,7 @@ internal class LiquidActivityRenderer(
     private fun restorePreparedCustomBackdrop(root: View, width: Int, height: Int): Boolean {
         if (backgroundConfig.mode != LiquidBackgroundMode.CUSTOM) return false
         val prepared = preparedBackdrops.get(backdropKey(width, height)) ?: return false
-        val source = runCatching { prepared.forkPublished(width, height) }.getOrNull() ?: run {
+        val source = isolate(allowOom = true) { prepared.forkPublished(width, height) }.getOrNull() ?: run {
             preparedBackdrops.clear(); return false
         }
         customBackdropFuture?.cancel(true)
@@ -1540,6 +1620,7 @@ internal class LiquidActivityRenderer(
      */
     @MainThread
     override fun notifyPositionChanged() {
+        invalidateRootInverse()
         positionNotifications++
         lastContentShiftNanos = System.nanoTime()
         queueSurfaceRefresh(contentChanged = false)
@@ -1553,6 +1634,7 @@ internal class LiquidActivityRenderer(
             notifyPositionChanged()
             return
         }
+        invalidateRootInverse()
         positionNotifications++
         if (windowRoot === boundRoot?.rootView) lastContentShiftNanos = System.nanoTime()
         queueSurfaceRefresh(contentChanged = false, windowRoot = windowRoot)
@@ -1751,12 +1833,14 @@ internal class LiquidActivityRenderer(
 
     private fun registerRefreshWindow(windowRoot: View) {
         val observer = windowRoot.viewTreeObserver
+        if (!observer.isAlive) return
         val existing = refreshWindows[windowRoot]
-        if (existing?.observer?.get() === observer && observer.isAlive) return
-        existing?.let(::removeRefreshWindow)
+        if (existing?.observer?.get() === observer) return
+        existing?.let { removeRefreshWindow(it, windowRoot) }
         val rootRef = WeakReference(windowRoot)
         val preDraw = ViewTreeObserver.OnPreDrawListener {
             rootRef.get()?.let { root ->
+                invalidateRootInverse()
                 // 输入法 adjustPan / 整窗移动不经过 View 动画与滚动通知。
                 // 仅比较一份根变换；稳定窗口不遍历或失效所有表面。
                 val state = refreshWindows[root]
@@ -1769,6 +1853,7 @@ internal class LiquidActivityRenderer(
         }
         val scroll = ViewTreeObserver.OnScrollChangedListener {
             rootRef.get()?.let { root ->
+                invalidateRootInverse()
                 val state = refreshWindows[root] ?: return@let
                 // 真实滚动一律按位移标记：不得借"表面变换活跃窗口"改成 transformOnly，
                 // 否则 flushSurfaceRefresh 的 transform-only 门控会把整段滑动放过去不抑制。
@@ -1786,8 +1871,9 @@ internal class LiquidActivityRenderer(
         observer.addOnDrawListener(draw)
     }
 
-    private fun removeRefreshWindow(state: LiquidWindowRefresh) {
-        state.observer.get()?.takeIf { it.isAlive }?.let {
+    private fun removeRefreshWindow(state: LiquidWindowRefresh, windowRoot: View? = null) {
+        val stored = state.observer.get()
+        stored?.takeIf { it.isAlive }?.let {
             it.removeOnPreDrawListener(state.preDraw)
             it.removeOnScrollChangedListener(state.scroll)
             runCatching { it.removeOnDrawListener(state.draw) }.onFailure {
@@ -1799,6 +1885,12 @@ internal class LiquidActivityRenderer(
                 }
             }
         }
+        val current = windowRoot?.viewTreeObserver
+        if (current != null && current !== stored && current.isAlive) {
+            current.removeOnPreDrawListener(state.preDraw)
+            current.removeOnScrollChangedListener(state.scroll)
+            removeDrawListenerSafely(current, state.draw)
+        }
     }
 
     private fun queueSurfaceRefresh(contentChanged: Boolean, captureOnly: Boolean = false, windowRoot: View? = null,
@@ -1807,7 +1899,7 @@ internal class LiquidActivityRenderer(
         if (windowRoot != null) {
             val state = refreshWindows[windowRoot] ?: return
             if (!windowRoot.isAttachedToWindow) {
-                removeRefreshWindow(state)
+                removeRefreshWindow(state, windowRoot)
                 refreshWindows.remove(windowRoot)
             } else markWindowRefresh(windowRoot, state, contentChanged, captureOnly, transformOnly)
             return
@@ -1816,7 +1908,7 @@ internal class LiquidActivityRenderer(
         while (iterator.hasNext()) {
             val (root, state) = iterator.next()
             if (!root.isAttachedToWindow) {
-                removeRefreshWindow(state)
+                removeRefreshWindow(state, root)
                 iterator.remove()
             } else {
                 markWindowRefresh(root, state, contentChanged, captureOnly, transformOnly)
@@ -2143,12 +2235,13 @@ internal class LiquidActivityRenderer(
             realtimeRootLocation[0] + root.width,
             realtimeRootLocation[1] + root.height
         )
+        // 先拿单飞票据再改写 feedback.mask：防止在途请求未完成时并发覆写同一条 Path。
+        val ticket = captureRequests.begin() ?: return
         // 必须在发起截图前构建：此刻 footprint 里保存的是最近一次绘制的位置，正是 PixelCopy
         // 即将读到的那一帧的几何。放到回调里构建会与截图内容错位。
         realtimeMaskReady = feedback.buildSuppressionMask(
             root, captureSource, rootScreenLocation[0], rootScreenLocation[1], surfaceViews
         )
-        val ticket = captureRequests.begin() ?: return
         realtimeCaptureNextIndex = (sourceIndex + 1).mod(captureSources.size)
         // 基准在发起时冻结：单飞期间不会有提交改绑，后台比较的正是此刻绑定给后端的那张。
         val baseline = realtimeBackdropSource?.takeIf {
@@ -2171,7 +2264,7 @@ internal class LiquidActivityRenderer(
             postProcessRealtimeCapture(suppressor, request, result)
             mainHandler.post { recipient.get()?.handleRealtimeCaptureResult(request, result) }
         }
-        val requested = runCatching {
+        val requested = isolate {
             nativeCaptureRequests++
             nativeCapturePixels += captureSource.bitmap.width.toLong() * captureSource.bitmap.height
             PixelCopy.request(
@@ -2338,7 +2431,7 @@ internal class LiquidActivityRenderer(
         if (baseline.isClosed || request.source.isClosed) return false
         val target = request.source.bitmap
         if (baseline.bitmap.width != target.width || baseline.bitmap.height != target.height) return false
-        return runCatching {
+        return isolate(allowOom = true) {
             restoreCanvas.setBitmap(target)
             try {
                 restoreCanvas.drawBitmap(baseline.bitmap, 0f, 0f, restorePaint)
@@ -2354,7 +2447,7 @@ internal class LiquidActivityRenderer(
     private fun captureWorker(): Handler? {
         captureHandler?.let { return it }
         if (closed) return null
-        val thread = runCatching {
+        val thread = isolate(allowOom = true) {
             HandlerThread("Lumen-LiquidCapture").apply { start() }
         }.getOrNull() ?: return null
         val handler = Handler(thread.looper)
@@ -2366,7 +2459,12 @@ internal class LiquidActivityRenderer(
     /** 抑制器的截图侧状态只在截图线程上改；线程尚未启动（或已退出）时没有并发方，直接执行。 */
     private fun onCaptureWorker(task: () -> Unit) {
         val handler = captureHandler
-        if (handler == null || !handler.post(task)) task()
+        if (handler != null) {
+            if (handler.post(task)) return
+            // Looper 正在退出但截图线程仍在执行在飞后处理时，不得切回主线程并发修改 feedback 状态。
+            if (captureThread?.isAlive == true) return
+        }
+        task()
     }
 
     /** 内存压力/缓冲重建时释放预缩放抑制底图；只断引用，在飞的后处理自己持有到结束。 */
@@ -2535,8 +2633,9 @@ internal class LiquidActivityRenderer(
         fatalPosted = true
         val root = boundRoot
         val callback = onFatalFailure
-        if (root != null) root.post { if (!closed) callback?.invoke() }
-        else callback?.invoke()
+        val deliver = Runnable { if (!closed) callback?.invoke() }
+        if (root != null && root.isAttachedToWindow) root.post(deliver)
+        else mainHandler.post(deliver)
     }
 
     /** Drawable.draw 已真实成功返回后才排队确认，避免 OnDrawListener 的绘制前时序。 */
@@ -2563,7 +2662,7 @@ internal class LiquidActivityRenderer(
         customBackdropFuture?.cancel(true)
         customBackdropFuture = null
         customBackdropRequest = null
-        backgroundWorker.shutdownNow()
+        if (backgroundWorkerStarted) backgroundWorker.shutdownNow()
         // 从未取用的预热结果没有发布过，可以直接回收；仍在绘制的那份交还时会自行丢弃。
         (prewarmSlot.getAndSet(PREWARM_TAKEN) as? LiquidBackdropSource)?.discardUnpublished()
         val root = boundRoot
@@ -2579,7 +2678,7 @@ internal class LiquidActivityRenderer(
         rootScrollListener = null
         removeDrawListenerSafely(storedObserver, realtimeDrawListener)
         if (currentObserver !== storedObserver) removeDrawListenerSafely(currentObserver, realtimeDrawListener)
-        runCatching {
+        isolate {
             storedObserver?.removeOnWindowFocusChangeListener(windowFocusListener)
             if (currentObserver !== storedObserver) currentObserver?.removeOnWindowFocusChangeListener(windowFocusListener)
         }
@@ -2588,7 +2687,7 @@ internal class LiquidActivityRenderer(
         stretchWindows.clear()
         chromeBackdrops.values.forEach(::closeChromeBackdrop)
         chromeBackdrops.clear()
-        refreshWindows.values.forEach(::removeRefreshWindow)
+        refreshWindows.entries.forEach { (windowRoot, state) -> removeRefreshWindow(state, windowRoot) }
         refreshWindows.clear()
         onFirstVisibleDraw = null
         onFatalFailure = null
@@ -2605,6 +2704,10 @@ internal class LiquidActivityRenderer(
         retiredBackdropSources.forEach(LiquidBackdropSource::close)
         retiredBackdropSources.clear()
         refreshRate.restore()
+        if (root != null && rootDrawable != null && root.background === rootDrawable) {
+            root.background = null
+        }
+        invalidateRootInverse()
         boundRoot = null
         rootDrawable = null
     }

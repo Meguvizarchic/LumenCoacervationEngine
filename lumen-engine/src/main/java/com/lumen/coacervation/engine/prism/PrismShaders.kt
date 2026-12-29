@@ -17,6 +17,9 @@
    limitations under the License.
  */
 
+// Modifications Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+
 package com.lumen.coacervation.engine.prism
 
 /**
@@ -49,7 +52,7 @@ float2 prismGrad(float2 p, float2 halfSize, float radius) {
 }
 """
 
-    /** 作为 RenderEffect 作用在采样节点上：`content` 是节点内容（已模糊、已调饱和度）。 */
+    /** 作为 RenderEffect 作用在采样节点上：`content` 是节点内容（已模糊；API 33+ 在本着色器内同步完成饱和度调节以省去一趟离屏 pass）。 */
     const val LENS = """
 uniform shader content;
 uniform float2 size;
@@ -59,13 +62,22 @@ uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
 uniform float dispersion;
+uniform float saturation;
 $SDF
+half4 prismSaturate(half4 c) {
+    if (abs(saturation - 1.0) < 0.0001 || c.a <= 0.0001) return c;
+    float invA = 1.0 / max(float(c.a), 0.0001);
+    float3 rgb = float3(c.rgb) * invA;
+    float y = dot(rgb, float3(0.213, 0.715, 0.072));
+    float3 sat = clamp(mix(float3(y), rgb, saturation), 0.0, 1.0);
+    return half4(half3(sat * float(c.a)), c.a);
+}
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
     float2 c = coord + offset - halfSize;
     float r = min(radius, min(halfSize.x, halfSize.y));
     float sd = prismSd(c, halfSize, r);
-    if (refractionHeight <= 0.0 || -sd >= refractionHeight) return content.eval(coord);
+    if (refractionHeight <= 0.0 || -sd >= refractionHeight) return prismSaturate(content.eval(coord));
     sd = min(sd, 0.0);
     float x = 1.0 - (-sd) / refractionHeight;
     // Inward pull, at most half the short side: samples stay inside the recorded node.
@@ -77,22 +89,22 @@ half4 main(float2 coord) {
     float lg = length(g);
     float2 grad = lg > 0.0001 ? g / lg : float2(0.0);
     float2 refracted = coord + d * grad;
-    if (dispersion <= 0.0) return content.eval(refracted);
+    if (dispersion <= 0.0) return prismSaturate(content.eval(refracted));
     float2 o = d * grad * (dispersion * (c.x * c.y) / max(halfSize.x * halfSize.y, 0.0001));
     half4 color = half4(0.0);
-    half4 red = content.eval(refracted + o);
+    half4 red = prismSaturate(content.eval(refracted + o));
     color.r += red.r / 3.5; color.a += red.a / 7.0;
-    half4 orange = content.eval(refracted + o * (2.0 / 3.0));
+    half4 orange = prismSaturate(content.eval(refracted + o * (2.0 / 3.0)));
     color.r += orange.r / 3.5; color.g += orange.g / 7.0; color.a += orange.a / 7.0;
-    half4 yellow = content.eval(refracted + o * (1.0 / 3.0));
+    half4 yellow = prismSaturate(content.eval(refracted + o * (1.0 / 3.0)));
     color.r += yellow.r / 3.5; color.g += yellow.g / 3.5; color.a += yellow.a / 7.0;
-    half4 green = content.eval(refracted);
+    half4 green = prismSaturate(content.eval(refracted));
     color.g += green.g / 3.5; color.a += green.a / 7.0;
-    half4 cyan = content.eval(refracted - o * (1.0 / 3.0));
+    half4 cyan = prismSaturate(content.eval(refracted - o * (1.0 / 3.0)));
     color.g += cyan.g / 3.5; color.b += cyan.b / 3.0; color.a += cyan.a / 7.0;
-    half4 blue = content.eval(refracted - o * (2.0 / 3.0));
+    half4 blue = prismSaturate(content.eval(refracted - o * (2.0 / 3.0)));
     color.b += blue.b / 3.0; color.a += blue.a / 7.0;
-    half4 purple = content.eval(refracted - o);
+    half4 purple = prismSaturate(content.eval(refracted - o));
     color.r += purple.r / 7.0; color.b += purple.b / 3.0; color.a += purple.a / 7.0;
     // Channels come from different taps; keep the result a valid premultiplied colour.
     color.rgb = min(color.rgb, half3(color.a));

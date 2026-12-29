@@ -24,6 +24,7 @@ import androidx.core.view.NestedScrollingParentHelper
 import androidx.core.view.ViewCompat
 import androidx.core.widget.EdgeEffectCompat
 import com.lumen.coacervation.engine.interaction.ElasticGestureClaim
+import com.lumen.coacervation.engine.runtime.isolate
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,11 +71,11 @@ public object LiquidStretchOverscrollPolicy {
 
     fun normalizedDistance(deltaPixels: Int, viewportHeight: Int): Float {
         if (viewportHeight <= 0) return 0f
-        return (abs(deltaPixels).toFloat() / viewportHeight.toFloat()).coerceIn(0f, 1f)
+        return (abs(deltaPixels.toLong()).toFloat() / viewportHeight.toFloat()).coerceIn(0f, 1f)
     }
 
     fun displacement(pointerX: Float, viewportWidth: Int, edge: LiquidStretchEdge): Float {
-        if (viewportWidth <= 0) return 0.5f
+        if (viewportWidth <= 0 || !pointerX.isFinite()) return 0.5f
         val fromLeft = (pointerX / viewportWidth.toFloat()).coerceIn(0f, 1f)
         return if (edge == LiquidStretchEdge.BOTTOM) 1f - fromLeft else fromLeft
     }
@@ -84,7 +85,8 @@ public object LiquidStretchOverscrollPolicy {
         consumedDistance: Float,
         viewportHeight: Int
     ): Int {
-        val magnitude = (abs(consumedDistance) * viewportHeight.coerceAtLeast(0)).roundToInt()
+        if (!consumedDistance.isFinite() || viewportHeight <= 0) return 0
+        val magnitude = (abs(consumedDistance) * viewportHeight).roundToInt()
         return when (edge) {
             LiquidStretchEdge.TOP -> -magnitude
             LiquidStretchEdge.BOTTOM -> magnitude
@@ -97,7 +99,8 @@ public object LiquidStretchOverscrollPolicy {
         consumedDistance: Float,
         viewportHeight: Int
     ): Int {
-        val magnitude = (abs(consumedDistance) * viewportHeight.coerceAtLeast(0)).roundToInt()
+        if (!consumedDistance.isFinite() || viewportHeight <= 0) return 0
+        val magnitude = (abs(consumedDistance) * viewportHeight).roundToInt()
         return when (edge) {
             LiquidStretchEdge.TOP -> magnitude
             LiquidStretchEdge.BOTTOM -> -magnitude
@@ -105,8 +108,11 @@ public object LiquidStretchOverscrollPolicy {
         }
     }
 
-    fun absorbVelocity(velocityY: Float): Int =
-        abs(velocityY).roundToInt().coerceIn(1, MAX_ABSORB_VELOCITY)
+    fun absorbVelocity(velocityY: Float): Int {
+        if (velocityY.isNaN()) return 1
+        if (velocityY.isInfinite()) return MAX_ABSORB_VELOCITY
+        return abs(velocityY).roundToInt().coerceIn(1, MAX_ABSORB_VELOCITY)
+    }
 
     fun unconsumedAction(
         isTouch: Boolean,
@@ -688,7 +694,7 @@ public class LiquidStretchViewport private constructor(
     }
 
     private fun isAllowedNow(): Boolean {
-        if (!runCatching(isStretchAllowed).getOrDefault(false)) return false
+        if (!isolate { isStretchAllowed() }.getOrDefault(false)) return false
         // Sampling expresses one native warp. A new outer stretch ends inner decoration,
         // while independent sibling viewports may continue contributing to window optics.
         var ancestor = parent as? View

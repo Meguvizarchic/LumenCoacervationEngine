@@ -50,8 +50,14 @@ internal object LumenSurfacePolicy {
         return w <= budget.toLong() / h
     }
 
-    fun gpuAllowed(api: Int, backend: LumenSurfaceBackend, enabled: Boolean, failed: Boolean): Boolean =
-        api >= 31 && enabled && !failed && backend != LumenSurfaceBackend.SOFTWARE && backend != LumenSurfaceBackend.STATIC
+    fun gpuAllowed(
+        api: Int,
+        backend: LumenSurfaceBackend,
+        enabled: Boolean,
+        failed: Boolean,
+        blurCapable: Boolean = true
+    ): Boolean =
+        api >= 31 && enabled && !failed && blurCapable && backend != LumenSurfaceBackend.SOFTWARE && backend != LumenSurfaceBackend.STATIC
 
     fun softwareAllowed(sampling: LumenSurfaceSampling): Boolean =
         sampling.enabled && sampling.backend != LumenSurfaceBackend.STATIC &&

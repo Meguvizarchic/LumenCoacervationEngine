@@ -98,7 +98,6 @@ public class IconAnchoredMotionController(
     private var state = MotionState.PREPARING_ENTRY
     private var predictiveActive = false
     private var predictiveStartExpansion = 1f
-    private var wasInterrupted = false
     private var contentElevation = content.elevation
     private var entryNotified = false
 
@@ -182,7 +181,6 @@ public class IconAnchoredMotionController(
         titleMotion?.expanded()
         state = MotionState.EXPANDED
         predictiveActive = false
-        wasInterrupted = false
         contentTiming = IconAnchoredContentTiming.TIMED
         expansion = 1f
         // 顺序不能反：先恢复卡片，再摘表面并关闭裁剪，中间不能出现"两者都不可见"的一帧。
@@ -223,7 +221,7 @@ public class IconAnchoredMotionController(
 
     fun progressPredictiveBack(rawProgress: Float) {
         if (!predictiveActive || isClosing) return
-        val mapped = predictiveBackInterpolator.getInterpolation(rawProgress.coerceIn(0f, 1f))
+        val mapped = predictiveBackInterpolator.getInterpolation(com.lumen.coacervation.engine.motion.clamp01Finite(rawProgress))
         apply(predictiveStartExpansion * (1f - mapped))
     }
 
@@ -332,10 +330,8 @@ public class IconAnchoredMotionController(
      */
     private fun prepareExitFrame(timing: IconAnchoredContentTiming): IconAnchoredMotionGeometry? {
         if (InterruptibleMotionPolicy.preserveFrame(state)) {
-            wasInterrupted = true
             return geometry
         }
-        wasInterrupted = false
         val resolved = resolveGeometry() ?: return null
         contentTiming = timing
         contentElevation = content.elevation.takeIf { it > 0f } ?: contentElevation
@@ -414,20 +410,23 @@ public class IconAnchoredMotionController(
 
     private fun apply(value: Float) {
         val base = geometry ?: return
-        val clamped = value.coerceIn(0f, 1f)
+        val clamped = com.lumen.coacervation.engine.motion.clamp01Finite(value)
         // 展开端目标逐帧对齐卡片的**当前** layout 矩形：几何在形变开始前解析一次，
         // 之后卡片仍可能被重排版（insets 落定、搜索框展开等），陈旧的 expandedBounds
         // 会让承载层最后一帧与卡片错位 ~1px——交接瞬间整圈描边与光学采样区平移一档，
         // 表现为"落定瞬间边缘光跳变"。卡片矩形读取是零成本字段，逐帧刷新没有开销。
-        val liveExpanded = MotionRect(
-            left = content.left.toFloat(),
-            top = content.top.toFloat(),
-            right = content.right.toFloat(),
-            bottom = content.bottom.toFloat()
-        )
-        val current = if (!liveExpanded.isValid || liveExpanded == base.expandedBounds) {
+        val liveLeft = content.left.toFloat()
+        val liveTop = content.top.toFloat()
+        val liveRight = content.right.toFloat()
+        val liveBottom = content.bottom.toFloat()
+        val baseExpanded = base.expandedBounds
+        val current = if (liveRight <= liveLeft || liveBottom <= liveTop ||
+            (liveLeft == baseExpanded.left && liveTop == baseExpanded.top &&
+                liveRight == baseExpanded.right && liveBottom == baseExpanded.bottom)
+        ) {
             base
         } else {
+            val liveExpanded = MotionRect(liveLeft, liveTop, liveRight, liveBottom)
             base.copy(expandedBounds = liveExpanded)
         }
         geometry = current

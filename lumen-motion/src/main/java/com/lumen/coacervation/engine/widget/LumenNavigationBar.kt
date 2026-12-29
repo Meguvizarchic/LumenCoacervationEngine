@@ -513,14 +513,15 @@ public class LumenNavigationBar(
                     val seconds = it.animatedFraction * NavigationBarMotion.SPRING_DURATION_MS / 1000f
                     press = spring.value(seconds).coerceIn(0f, 1f)
                     pressVelocity = spring.velocity(seconds)
-                    applyVisuals()
+                    if (reboundAnimator?.isRunning != true) applyVisuals()
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (token != pressGeneration) return
                     pressAnimator = null; press = target; pressVelocity = 0f
-                    applyVisuals(); after?.invoke()
+                    if (reboundAnimator?.isRunning != true) applyVisuals()
+                    after?.invoke()
                 }
             })
         }
@@ -615,8 +616,10 @@ public class LumenNavigationBar(
         if (renderer != null) {
             if (renderer.needsFrames()) startPrismFrames() else stopPrismFrames()
         }
-        if (moved && notifyPositionChanged) onVisualMovement()
+        if (moved && notifyPositionChanged && !suppressVisualMovement) onVisualMovement()
     }
+
+    private var suppressVisualMovement = false
 
     /**
      * Lays out the prism pill and the selection View's transform for this frame. The bar re-records (pill copy and
@@ -685,7 +688,7 @@ public class LumenNavigationBar(
      */
     fun setLegibility(boost: Float, haloColor: Int) {
         if (disposed) return
-        val step = (boost.coerceIn(0f, 1f) * 32f).roundToInt()
+        val step = (com.lumen.coacervation.engine.motion.clamp01Finite(boost) * 32f).roundToInt()
         if (step == legibilityStep) return
         legibilityStep = step
         val amount = step / 32f
@@ -734,13 +737,20 @@ public class LumenNavigationBar(
     override fun effectiveMaterialOpacity(): Float = materialOpacity
 
     fun dispose() {
-        resetInteraction()
-        prism?.release()
+        if (disposed) return
+        suppressVisualMovement = true
+        try {
+            resetInteraction()
+        } finally {
+            suppressVisualMovement = false
+        }
         disposed = true
+        prism?.release()
     }
 
     override fun onDetachedFromWindow() {
         resetInteraction()
+        prism?.release()
         super.onDetachedFromWindow()
     }
 

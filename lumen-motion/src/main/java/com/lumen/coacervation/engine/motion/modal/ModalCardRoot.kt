@@ -56,9 +56,12 @@ public class ModalCardRoot(context: Context) : FrameLayout(context) {
      * [opacity] 是子面板此刻的不透明度（承载层 alpha），决定区域内父面板保留多少。
      */
     fun <T> excludeMotionSurface(source: T, opacity: Float) where T : View, T : LiquidMotionSurfaceFrameProvider {
-        coverOpacity = opacity.coerceIn(0f, 1f)
+        coverOpacity = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else 0f
         source.copyLiquidMotionBounds(exclusionRect)
-        if (exclusionRect.isEmpty || !source.isAttachedToWindow || !isAttachedToWindow) {
+        if (exclusionRect.isEmpty || !exclusionRect.left.isFinite() || !exclusionRect.top.isFinite() ||
+            !exclusionRect.right.isFinite() || !exclusionRect.bottom.isFinite() ||
+            !source.isAttachedToWindow || !isAttachedToWindow
+        ) {
             clearExclusion()
             return
         }
@@ -68,7 +71,8 @@ public class ModalCardRoot(context: Context) : FrameLayout(context) {
             (sourceLocation[0] - ownLocation[0]).toFloat(),
             (sourceLocation[1] - ownLocation[1]).toFloat()
         )
-        val radius = source.liquidMotionCornerRadiusPx()
+        val rawRadius = source.liquidMotionCornerRadiusPx()
+        val radius = if (rawRadius.isFinite()) rawRadius.coerceAtLeast(0f) else 0f
         exclusion.rewind()
         exclusion.addRoundRect(exclusionRect, radius, radius, Path.Direction.CW)
         hasExclusion = true
@@ -83,20 +87,26 @@ public class ModalCardRoot(context: Context) : FrameLayout(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        if (!hasExclusion || coverOpacity <= 0f) {
+        if (!hasExclusion || !coverOpacity.isFinite() || coverOpacity <= 0f) {
             super.dispatchDraw(canvas)
             return
         }
         val outside = canvas.save()
-        canvas.clipOutPath(exclusion)
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(outside)
-        val insideAlpha = ((1f - coverOpacity) * 255f).roundToInt()
+        try {
+            canvas.clipOutPath(exclusion)
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(outside)
+        }
+        val insideAlpha = ((1f - coverOpacity.coerceIn(0f, 1f)) * 255f).roundToInt()
         if (insideAlpha <= 0) return
         val inside = canvas.save()
-        canvas.clipPath(exclusion)
-        canvas.saveLayerAlpha(exclusionRect, insideAlpha)
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(inside)
+        try {
+            canvas.clipPath(exclusion)
+            canvas.saveLayerAlpha(exclusionRect, insideAlpha)
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(inside)
+        }
     }
 }

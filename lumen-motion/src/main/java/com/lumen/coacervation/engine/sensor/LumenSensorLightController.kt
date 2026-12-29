@@ -93,11 +93,16 @@ public class LumenSensorLightController @JvmOverloads constructor(
         current.removeOnWindowFocusChangeListener(this)
         observer=current;current.addOnPreDrawListener(this);current.addOnWindowFocusChangeListener(this)
     }
-    private fun unobserve(){observer?.takeIf {it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)};observer=null}
+    private fun unobserve(){
+        val previous=observer;observer=null
+        previous?.takeIf {it.isAlive}?.let{it.removeOnPreDrawListener(this);it.removeOnWindowFocusChangeListener(this)}
+        val current=host.get()?.viewTreeObserver
+        if(current!=null&&current!==previous&&current.isAlive){current.removeOnPreDrawListener(this);current.removeOnWindowFocusChangeListener(this)}
+    }
     override fun onPreDraw():Boolean {if(closed){unobserve();return true};refresh();return true}
     override fun onWindowFocusChanged(hasFocus:Boolean){if(closed){unobserve();return};refresh()}
-    override fun onViewAttachedToWindow(v:View){observe();refresh()}
-    override fun onViewDetachedFromWindow(v:View){unregister();unobserve();state=LumenSensorLightState.HIDDEN}
+    override fun onViewAttachedToWindow(v:View){if(closed)return;observe();refresh()}
+    override fun onViewDetachedFromWindow(v:View){if(closed)return;unregister();unobserve();state=LumenSensorLightState.HIDDEN}
     override fun close(){if(closed)return;checkMain();unregister();closed=true;state=LumenSensorLightState.CLOSED;unobserve();host.get()?.removeOnAttachStateChangeListener(this)}
     private fun checkMain(){check(Looper.myLooper()===Looper.getMainLooper()){"Sensor light APIs require the main thread"}}
 }

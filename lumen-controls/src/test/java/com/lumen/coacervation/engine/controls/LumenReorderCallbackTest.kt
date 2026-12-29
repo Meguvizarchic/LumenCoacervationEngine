@@ -17,6 +17,8 @@ class LumenReorderCallbackTest {
     @Test fun dropSettleDurationGrowsWithDistanceAndIsBounded() {
         assertEquals(LumenReorderCallback.DROP_SETTLE_MIN_MS, LumenReorderCallback.dropSettleDurationMs(0f))
         assertEquals(LumenReorderCallback.DROP_SETTLE_MIN_MS, LumenReorderCallback.dropSettleDurationMs(-50f))
+        assertEquals(LumenReorderCallback.DROP_SETTLE_MIN_MS, LumenReorderCallback.dropSettleDurationMs(Float.NaN))
+        assertEquals(LumenReorderCallback.DROP_SETTLE_MIN_MS, LumenReorderCallback.dropSettleDurationMs(Float.POSITIVE_INFINITY))
         assertEquals(236L, LumenReorderCallback.dropSettleDurationMs(100f))
         assertEquals(LumenReorderCallback.DROP_SETTLE_MAX_MS, LumenReorderCallback.dropSettleDurationMs(10_000f))
         var previous = 0L

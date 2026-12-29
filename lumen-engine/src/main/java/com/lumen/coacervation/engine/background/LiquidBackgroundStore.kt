@@ -26,6 +26,8 @@ import androidx.core.graphics.ColorUtils
 import androidx.annotation.WorkerThread
 import com.lumen.coacervation.engine.liquid.LiquidBackdropSizingPolicy
 import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.runtime.isolate
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -152,7 +154,8 @@ public object LiquidBackgroundStore {
                 LiquidBackgroundImportResult.Failure(LiquidBackgroundImportFailure.READ_FAILED)
             } catch (_: OutOfMemoryError) {
                 LiquidBackgroundImportResult.Failure(LiquidBackgroundImportFailure.DIMENSIONS_TOO_LARGE)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                rethrowIfFatal(error, allowOom = true)
                 LiquidBackgroundImportResult.Failure(LiquidBackgroundImportFailure.UNSUPPORTED_IMAGE)
             } finally {
                 normalized?.recycle()
@@ -183,7 +186,7 @@ public object LiquidBackgroundStore {
         check(Looper.myLooper() !== Looper.getMainLooper()) { "Background preview must be decoded off the main thread" }
         if (config.mode != LiquidBackgroundMode.CUSTOM || viewWidth <= 0 || viewHeight <= 0) return null
         val target = LiquidBackdropSizingPolicy.resolvePreview(viewWidth, viewHeight)
-        return runCatching {
+        return isolate(allowOom = true) {
             decodeBackdrop(context, config, target.width, target.height, palette.background,
                 ColorUtils.calculateLuminance(palette.surface) < 0.5)
         }.getOrNull()
@@ -214,9 +217,11 @@ public object LiquidBackgroundStore {
             )
         }
         val source = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+        var target: Bitmap? = null
         return try {
-            val target = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(target)
+            val created = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            target = created
+            val canvas = Canvas(created)
             canvas.drawColor(backgroundColor)
             val transform = LiquidBackgroundSizingPolicy.centerCrop(
                 source.width,
@@ -235,9 +240,11 @@ public object LiquidBackgroundStore {
                 if (dark) 0x28 else 0x20
             )
             canvas.drawRect(0f, 0f, targetWidth.toFloat(), targetHeight.toFloat(), paint)
-            target.prepareToDraw()
-            target
+            created.prepareToDraw()
+            target = null
+            created
         } finally {
+            target?.recycle()
             source.recycle()
         }
     }
@@ -306,13 +313,18 @@ public object LiquidBackgroundStore {
         ) {
             decoded
         } else {
-            Bitmap.createScaledBitmap(
-                decoded,
-                orientedTarget.width,
-                orientedTarget.height,
-                true
-            ).also {
-                if (it !== decoded) decoded.recycle()
+            try {
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    orientedTarget.width,
+                    orientedTarget.height,
+                    true
+                ).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } catch (error: Throwable) {
+                decoded.recycle()
+                throw error
             }
         }
         return NormalizeResult(scaled, null)
