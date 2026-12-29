@@ -12,7 +12,6 @@ import com.lumen.coacervation.engine.contract.MotionSource
 import com.lumen.coacervation.engine.contract.after
 import com.lumen.coacervation.engine.contract.before
 import com.lumen.coacervation.engine.host.LumenMaterialOpacityTarget
-import com.lumen.coacervation.engine.motion.modal.PanelContentClip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,7 +19,7 @@ import org.junit.Test
 
 /**
  * 动效与控件热路径及实景边界加固测试：
- * - `PanelContentClip` 水平内缩与圆角净空（带留白弹窗不误裁、全幅内嵌页保原圆角）；
+ * - `PanelContentClip` 有限半径守卫与宿主显式 `outlineProvider` 权威优先级；
  * - `LumenSlider` Fluent/Mica 离窗重挂恢复；
  * - `PrismSelectionRenderer` API 33 离窗重挂恢复与 `magnification` 防除零；
  * - `LumenMaterialOpacityScope` 单目标重入注册/关闭安全；
@@ -28,71 +27,12 @@ import org.junit.Test
  */
 class MotionWaveB2HardeningTest {
 
-    @Test fun panelContentClipSkipsInsetModalScrollsAndKeepsFlushEmbeddedPagesRounded() {
-        // Typical padded modal: 320x480dp, 28dp corners, 24dp horizontal padding, 26dp top, 18dp bottom.
-        // Scroll child starts below title (80dp) and ends at bottom padding (462dp).
-        assertEquals(
-            0f,
-            PanelContentClip.effectiveClipRadius(
-                panelWidth = 320f,
-                panelHeight = 480f,
-                childLeft = 24f,
-                childTop = 80f,
-                childRight = 296f,
-                childBottom = 462f,
-                panelRadiusPx = 28f
-            ),
-            1e-4f
+    @Test fun panelContentClipGuardsFiniteRadiusAndKeepsHostOutlineAuthoritative() {
+        val source = MotionSource.file("PanelContentClip")
+        assertTrue(source.contains("if (!radiusPx.isFinite() || radiusPx <= 0f) return"))
+        assertTrue(
+            source.contains("if (view.clipToOutline || provider != null && provider !== ViewOutlineProvider.BACKGROUND) return")
         )
-
-        // Flush full-bleed embedded page: touches all edges -> retains full panel corner radius.
-        assertEquals(
-            28f,
-            PanelContentClip.effectiveClipRadius(
-                panelWidth = 320f,
-                panelHeight = 480f,
-                childLeft = 0f,
-                childTop = 0f,
-                childRight = 320f,
-                childBottom = 480f,
-                panelRadiusPx = 28f
-            ),
-            1e-4f
-        )
-
-        // Flush at bottom with 10dp horizontal inset -> concentric inner radius 28 - 10 = 18dp.
-        assertEquals(
-            18f,
-            PanelContentClip.effectiveClipRadius(
-                panelWidth = 320f,
-                panelHeight = 480f,
-                childLeft = 10f,
-                childTop = 40f,
-                childRight = 310f,
-                childBottom = 480f,
-                panelRadiusPx = 28f
-            ),
-            1e-4f
-        )
-
-        // Horizontal inset >= radius -> always clears corners.
-        assertEquals(
-            0f,
-            PanelContentClip.effectiveClipRadius(
-                panelWidth = 320f,
-                panelHeight = 480f,
-                childLeft = 30f,
-                childTop = 0f,
-                childRight = 290f,
-                childBottom = 480f,
-                panelRadiusPx = 28f
-            ),
-            1e-4f
-        )
-
-        // Degenerate/non-finite inputs fail closed to 0f.
-        assertEquals(0f, PanelContentClip.effectiveClipRadius(0f, 100f, 0f, 0f, 0f, 100f, 28f), 1e-4f)
-        assertEquals(0f, PanelContentClip.effectiveClipRadius(320f, 480f, 0f, 0f, 320f, 480f, Float.NaN), 1e-4f)
     }
 
     @Test fun materialOpacityScopeSingleTargetHandlesReentrantRegisterAndCloseSafely() {

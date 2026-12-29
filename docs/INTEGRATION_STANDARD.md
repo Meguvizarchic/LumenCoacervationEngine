@@ -929,7 +929,7 @@ slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex
 
 宿主已经设置的 `clipToOutline` 或自定义 outline provider 保持优先；内嵌页自己的圆角背景
 也保持原半径。只有原先的矩形默认 outline 才跟随面板半径，并钳制到当前视口短边的一半。
-当前 `main` 新增几何净空与同心内缩判定：当滚动区因父容器水平内边距与面板外缘保持足够留白、四角已完全落入面板圆角以内时，不再强行覆写面板大圆角裁剪，避免截断边缘行或触发弹性溢出冻结；贴边全幅内嵌页仍保持完整面板圆角。
+若带水平内边距的弹窗滚动区希望保留直角或更小内圆角而不继承面板外圆角，请为该滚动容器显式设置自定义 `outlineProvider`（如 `ViewOutlineProvider.BOUNDS` 或自定义圆角 `ViewOutlineProvider`），`PanelContentClip` 会将其视为宿主权威配置而不再覆写。
 尺寸变化由 outline 的当前宽高决定，新增内容由下次布局识别；不增加逐帧遍历、位图或离屏层。
 不使用这些公共面板根层的自定义窗口，仍由宿主维护自身的裁剪边界。
 
