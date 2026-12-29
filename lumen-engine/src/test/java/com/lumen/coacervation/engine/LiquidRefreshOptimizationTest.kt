@@ -147,8 +147,8 @@ class LiquidRefreshOptimizationTest {
             unchanged.contains("refreshRate.resetThroughput()"))
         // 2026-09-23 逐像素比较移到截图线程，基准在发起时冻结；提交时基准必须仍是绑定源。
         val postProcess = renderer.after("private fun postProcessRealtimeCapture(").before("\n}")
-        assertTrue("逐像素比较在 PixelCopy 回调里，异常只能当作有变化",
-            postProcess.contains("runCatching { request.source.bitmap.sameAs(baseline.bitmap) }.getOrDefault(false)"))
+        assertTrue("逐像素比较在 PixelCopy 回调里，异常只能当作有变化且不得吞掉致命错误",
+            postProcess.contains("isolate(allowOom = true) { request.source.bitmap.sameAs(baseline.bitmap) }.getOrDefault(false)"))
         assertTrue("基准换了就不能采信后台比较结论", result.contains("bound === request.baseline"))
         val frame = renderer.after("private fun onRealtimeFrame(").before("private fun requestRealtimeCapture(")
         assertTrue("静止期不得继续逐帧回调", frame.contains("|| realtimeIdle"))

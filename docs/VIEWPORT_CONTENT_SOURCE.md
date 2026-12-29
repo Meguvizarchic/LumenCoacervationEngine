@@ -47,6 +47,7 @@ mapper 读取代理 matrix 时递归复用同一组 scratch 数组。屏幕上�
 同时，子 View 的全局矩阵直接由父 View 刚算出的全局矩阵乘以自身 step 求得，公式与运算次序同祖先
 备忘，结果逐位一致，省去逐 View 的 `IdentityHashMap` 查找、写入与数组拷贝；同一设备与夹具前后各 5 轮：
 p50 111–133 µs → 71–88 µs，p90 125–149 µs → 76–95 µs。
+当前 `main` 进一步引入按 `Class` 缓存的自绘容器判定（识别覆写 `onDraw` 的 `RecyclerView`/`TabLayout`/自定义容器及带有效分割线的 `LinearLayout`）：带静态 `ColorDrawable` 背景的 `RecyclerView`/`TabLayout` 不再漏掉自身绘制更新，同时普通 `FrameLayout`/`LinearLayout` + `ColorDrawable` 仍保持对屏外子孙脏污染的免疫。
 
 JVM 回归覆盖区域并集、边界裁剪、向外取整、连续移动及上述矩阵等式；源码契约保护 overlay
 可见性、软件探针、依赖和关闭出口。sample Android 回归覆盖 owner 可见性与恢复、带自身滚动
@@ -59,7 +60,13 @@ JVM 回归覆盖区域并集、边界裁剪、向外取整、连续移动及上�
 
 ## 验证命令与适用范围
 
+```bash
+# Linux / macOS
+./gradlew :lumen-engine:testDebugUnitTest :sample:assembleReleaseAndroidTest :sample:assembleRelease --console=plain --no-daemon
+```
+
 ```powershell
+# Windows
 .\gradlew.bat :lumen-engine:testDebugUnitTest :sample:assembleReleaseAndroidTest :sample:assembleRelease --console=plain --no-daemon
 ```
 

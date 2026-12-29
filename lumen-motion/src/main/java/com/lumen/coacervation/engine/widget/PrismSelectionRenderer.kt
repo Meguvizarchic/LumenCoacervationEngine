@@ -206,13 +206,25 @@ internal class PrismSelectionRenderer(private val density: Float) {
         canvas.withScale(scale, scale) { drawCopies(this, items, icons, labels) }
         canvas.setBitmap(null)
         barToMask.setScale(1f / scale, 1f / scale)
+        if (Build.VERSION.SDK_INT >= 33 && shaderApi33 == null && !sharedShaderFailed) {
+            shaderApi33 = sharedShaderApi33 ?: try {
+                PrismSelectionShaderApi33().also { sharedShaderApi33 = it }
+            } catch (error: RuntimeException) {
+                sharedShaderFailed = true
+                Log.w(TAG, "prism selection shader unavailable", error)
+                null
+            }
+            copyPaint.color = if (shaderApi33 != null) Color.WHITE else color
+        }
         val shader = shaderApi33
         if (Build.VERSION.SDK_INT >= 33 && shader is PrismSelectionShaderApi33) {
-            if (boundShaderMask !== bitmap || boundShaderMatrix != barToMask) {
-                shader.setMask(bitmap, barToMask)
-                boundShaderMask = bitmap
-                boundShaderMatrix.set(barToMask)
-            }
+            val resolved = shader.createMaskShader(bitmap, barToMask)
+            instanceMaskShaderApi33 = resolved
+            instanceMaskBitmap = bitmap
+            instanceMaskMatrix.set(barToMask)
+            shader.bindMaskShader(resolved)
+            boundShaderMask = bitmap
+            boundShaderMatrix.set(barToMask)
             shader.install(copyPaint)
         }
     }

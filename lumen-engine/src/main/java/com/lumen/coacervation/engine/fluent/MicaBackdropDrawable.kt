@@ -50,6 +50,7 @@ internal class MicaBackdropDrawable : Drawable(), MaterialOpacityDrawable {
     /** Material opacity: weight of the wallpaper material over the opaque base (MATERIAL_OPACITY.md §4.4). */
     var imageWeight = 1f
         set(value) {
+            if (!value.isFinite()) return
             val next = value.coerceIn(0f, 1f)
             if (next == field) return
             field = next
@@ -152,15 +153,17 @@ internal class MicaBackdropDrawable : Drawable(), MaterialOpacityDrawable {
     override fun draw(canvas: Canvas) {
         if (released || bounds.isEmpty) return
         draws++
-        // Opaque at normal Drawable alpha, including the entire fallback transition.
-        fill.color = withAlpha(recipe.fallback, alphaValue)
-        canvas.drawRect(rect, fill)
         if (motionDisabled()) transition.snap(transition.target)
         val now = now()
         val weight = transition.value(now, eased = true)
         // The base stays opaque at any material opacity; only the wallpaper material thins out over it.
         val imageAlpha = (weight * alphaValue * imageWeight).roundToInt()
         micaVisible = weight > 0f && shader != null && imageAlpha > 0
+        // MicaPolicy.applyMaterial produces strictly opaque pixels (alpha 255): skip full-screen base overdraw when fully covered.
+        if (!micaVisible || imageAlpha < 255) {
+            fill.color = withAlpha(recipe.fallback, alphaValue)
+            canvas.drawRect(rect, fill)
+        }
         if (micaVisible) {
             imagePaint.alpha = imageAlpha
             canvas.drawRect(rect, imagePaint)

@@ -451,8 +451,8 @@ internal class FrostedMaterialRenderer(
         }
         if (!mapped) return false
         // The thinner frost has the blurred frost's size, so it shares the mapping.
-        val shader = thin ?: sampleShader
-        shader?.setLocalMatrix(shaderMatrix)
+        val shader = thin ?: sampleShader ?: return false
+        shader.setLocalMatrix(shaderMatrix)
         if (thin != null) samplePaint.shader = thin
         samplePaint.alpha = opacity
         canvas.drawRoundRect(bounds, radius, radius, samplePaint)
@@ -890,22 +890,28 @@ private class ModernSurfaceDrawable(
             if (style.live && !sampling && view != null) renderer?.stopLiveSample(view)
             // Unsampled, the fallback stands in for the frost and thins out with it.
             val unsampledAlpha = (tintFull * fillWeight + (frameAlpha - tintFull) * backdropWeight).roundToInt()
-            fill.color = ColorUtils.setAlphaComponent(drawColor, if (sampled) overlayAlpha else unsampledAlpha)
-            canvas.drawRoundRect(rect, drawRadius, drawRadius, fill)
+            val fillAlpha = if (sampled) overlayAlpha else unsampledAlpha
+            if (fillAlpha > 0) {
+                fill.color = ColorUtils.setAlphaComponent(drawColor, fillAlpha)
+                canvas.drawRoundRect(rect, drawRadius, drawRadius, fill)
+            }
             // Motion hosts own their collapsing stroke. A second full-opacity edge would flash at handoff.
             // 边缘高光默认关闭（alpha 全 0）时直接跳过描边，省一次 drawRoundRect。
             if (motionProvider == null && (style.upperEdgeAlpha > 0 || style.lowerEdgeAlpha > 0)) {
-                edgeRect.set(rect)
-                edgeRect.inset(edge.strokeWidth / 2, edge.strokeWidth / 2)
-                if (edgeTop != rect.top || edgeBottom != rect.bottom) {
-                    edgeTop = rect.top; edgeBottom = rect.bottom
-                    edgeMatrix.setScale(1f, rect.height().coerceAtLeast(1f))
-                    edgeMatrix.postTranslate(0f, rect.top)
-                    edgeShader.setLocalMatrix(edgeMatrix)
+                val edgeAlpha = (frameAlpha * (material?.edge ?: 1f)).roundToInt()
+                if (edgeAlpha > 0) {
+                    edgeRect.set(rect)
+                    edgeRect.inset(edge.strokeWidth / 2, edge.strokeWidth / 2)
+                    if (edgeTop != rect.top || edgeBottom != rect.bottom) {
+                        edgeTop = rect.top; edgeBottom = rect.bottom
+                        edgeMatrix.setScale(1f, rect.height().coerceAtLeast(1f))
+                        edgeMatrix.postTranslate(0f, rect.top)
+                        edgeShader.setLocalMatrix(edgeMatrix)
+                    }
+                    edge.alpha = edgeAlpha
+                    canvas.drawRoundRect(edgeRect, (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f),
+                        (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f), edge)
                 }
-                edge.alpha = (frameAlpha * (material?.edge ?: 1f)).roundToInt()
-                canvas.drawRoundRect(edgeRect, (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f),
-                    (drawRadius - edge.strokeWidth / 2).coerceAtLeast(0f), edge)
             }
         } finally {
             renderer?.clearRegisteredForDraw()

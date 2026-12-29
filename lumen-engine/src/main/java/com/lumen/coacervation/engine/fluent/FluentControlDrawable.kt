@@ -192,10 +192,16 @@ internal class FluentControlDrawable(private val density: Float, private val hos
     private fun quantise(value: Float): Float =
         if (value >= 1f) 1f else (value * SHADOW_STEPS).roundToInt() / SHADOW_STEPS.toFloat()
 
+    private var lastWeightsBinding: LumenSurfaceBinding? = null
+    private var lastWeightsBackdrop = Float.NaN
+    private var lastWeightsBlur = Float.NaN
+    private var lastWeightsRadiusBackdrop = Float.NaN
+
     fun release() {
         if (released) return
         released = true
         unscheduleSelf(recheck); recheckPending = false
+        lastWeightsBinding = null
         releaseNoise()
         blend = null
         strokeShader = null
@@ -219,7 +225,14 @@ internal class FluentControlDrawable(private val density: Float, private val hos
                 fill.color = withAlpha(recipe.fallback, (alphaValue * backdrop).roundToInt())
                 canvas.drawRect(rect, fill)
             }
-            if (binding != null) binding.setMaterialWeights(backdrop, 1f, 1f, 1f, material.blurRadius, material.radiusBackdrop)
+            if (binding != null && (lastWeightsBinding !== binding || lastWeightsBackdrop != backdrop ||
+                    lastWeightsBlur != material.blurRadius || lastWeightsRadiusBackdrop != material.radiusBackdrop)) {
+                binding.setMaterialWeights(backdrop, 1f, 1f, 1f, material.blurRadius, material.radiusBackdrop)
+                lastWeightsBinding = binding
+                lastWeightsBackdrop = backdrop
+                lastWeightsBlur = material.blurRadius
+                lastWeightsRadiusBackdrop = material.radiusBackdrop
+            }
             if (binding != null && !binding.isRecordingContent && sampling) {
                 // The Drawable alpha (a motion fade) applies to the backdrop as well as to the acrylic layers.
                 binding.draw(canvas, alphaValue / 255f)
@@ -229,6 +242,7 @@ internal class FluentControlDrawable(private val density: Float, private val hos
                 val pending = availability.pendingLossIn(now)
                 if (pending >= 0L && !recheckPending) {
                     recheckPending = true
+                    unscheduleSelf(recheck)
                     scheduleSelf(recheck, SystemClock.uptimeMillis() + pending + 1L)
                 }
             } else if (binding == null) {
@@ -241,8 +255,11 @@ internal class FluentControlDrawable(private val density: Float, private val hos
                 // Avoid compounding fallback alpha (2A - A²) when the backing base was already painted with no backdrop on top.
                 if (!(willSample && weight == 0f && lastBackend == LumenSurfaceBackend.STATIC)) {
                     // The fallback stands in for the backdrop, so it thins out with the backdrop weight.
-                    fill.color = withAlpha(recipe.fallback, ((1f - weight) * alphaValue * backdrop).roundToInt())
-                    canvas.drawRect(rect, fill)
+                    val fallbackAlpha = ((1f - weight) * alphaValue * backdrop).roundToInt()
+                    if (fallbackAlpha > 0) {
+                        fill.color = withAlpha(recipe.fallback, fallbackAlpha)
+                        canvas.drawRect(rect, fill)
+                    }
                 }
             }
             if (options.stateLayerEnabled) {
@@ -304,7 +321,7 @@ internal class FluentControlDrawable(private val density: Float, private val hos
 
     override fun onBoundsChange(bounds: Rect) {
         rect.set(bounds)
-        clip.reset()
+        clip.rewind()
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
         val half = strokePaint.strokeWidth / 2f
         strokeRect.set(rect)
@@ -331,6 +348,12 @@ internal class FluentControlDrawable(private val density: Float, private val hos
                 floatArrayOf(0f, FluentElevationPolicy.STROKE_BAND_STOP, 1f), Shader.TileMode.CLAMP)
             strokePaint.shader = strokeShader
         }
+    }
+
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        // A background swap unschedules our recheck; let the next draw arm it again.
+        recheckPending = false
+        return super.setVisible(visible, restart)
     }
 
     override fun isStateful(): Boolean = true

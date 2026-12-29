@@ -10,6 +10,11 @@ package com.lumen.coacervation.engine.compose
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
@@ -293,12 +298,7 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
     private fun currentDurationScale(): Float {
         if (!ValueAnimator.areAnimatorsEnabled()) return 0f
         val context = hostContext ?: return 1f
-        val raw = try {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        } catch (_: SecurityException) {
-            1f
-        }
-        return if (raw.isFinite() && raw >= 0f) raw else 1f
+        return ComposeAnimatorDurationScale.current(context)
     }
 
     private fun releaseMotion() {
@@ -347,5 +347,71 @@ private class ElasticNode(private var enabled: Boolean) : Modifier.Node(),
     private companion object {
         const val NO_POINTER = Long.MIN_VALUE
         const val PRESS_TOLERANCE = .0003f
+    }
+}
+
+/**
+ * Compose 弹性修饰符使用的动画时长倍率读取器：
+ * - API 33+ 走 [ComposeAnimatorScaleApi33] 进程内零 IPC 读取；
+ * - API 27–32 在 `applicationContext` 上注册进程级 [ContentObserver] + 1000ms TTL 缓存，
+ *   避免 120Hz 动画热路径每帧发起 `Settings.Global` Binder IPC 且绝不持有 Activity 引用。
+ */
+private object ComposeAnimatorDurationScale {
+    private const val CACHE_TTL_MS = 1_000L
+
+    @Volatile
+    private var cached = Float.NaN
+
+    @Volatile
+    private var cachedAtUptimeMs = 0L
+
+    @Volatile
+    private var observerRegistered = false
+    private val observerLock = Any()
+
+    fun current(context: Context): Float {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return normalize(ComposeAnimatorScaleApi33.current())
+        }
+        val now = SystemClock.uptimeMillis()
+        val snapshot = cached
+        if (observerRegistered && !snapshot.isNaN() && now - cachedAtUptimeMs < CACHE_TTL_MS) {
+            return snapshot
+        }
+        val app = context.applicationContext ?: context
+        if (!observerRegistered) registerObserver(app)
+        val raw = try {
+            Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (_: SecurityException) {
+            1f
+        }
+        val normalized = normalize(raw)
+        if (observerRegistered) {
+            cached = normalized
+            cachedAtUptimeMs = now
+        }
+        return normalized
+    }
+
+    private fun normalize(raw: Float): Float = if (raw.isFinite() && raw >= 0f) raw else 1f
+
+    @Suppress("DEPRECATION")
+    private fun registerObserver(appContext: Context) {
+        synchronized(observerLock) {
+            if (observerRegistered) return
+            val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE) ?: return
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    cached = Float.NaN
+                }
+            }
+            observerRegistered = try {
+                appContext.contentResolver.registerContentObserver(uri, false, observer)
+                true
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError || error is ThreadDeath || error is LinkageError) throw error
+                false
+            }
+        }
     }
 }

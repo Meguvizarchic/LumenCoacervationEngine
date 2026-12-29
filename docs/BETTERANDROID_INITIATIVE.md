@@ -28,7 +28,7 @@
 
 ### 2.2 版本边界必须能被 lint 证明
 
-引擎有 12 个 API 隔离类，还有大量 `@RequiresApi` 构造调用（`ENGINEERING_RULES.md` §2）。对引擎来说，**版本边界就是崩溃边界**。
+引擎通过专门的 `*ApiNN` 隔离类与大量 `@RequiresApi` 构造调用严格隔离高版本平台类型（清单与核对命令见 `ENGINEERING_RULES.md` §2.3）。对引擎来说，**版本边界就是崩溃边界**。
 
 Android Lint 的 `NewApi` 检查只认两种写法：
 

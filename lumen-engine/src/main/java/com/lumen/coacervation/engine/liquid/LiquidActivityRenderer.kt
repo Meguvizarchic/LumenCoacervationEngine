@@ -168,7 +168,7 @@ private fun postProcessRealtimeCapture(
     }
     // 异常一律当"有变化"处理，不能抛出去。先比整图（原生 memcmp）：相同则玻璃区域必然相同；
     // 不同时才按玻璃区域再比一次，区分"只在区域外变化"。
-    request.sameAsBaseline = runCatching { request.source.bitmap.sameAs(baseline.bitmap) }.getOrDefault(false)
+    request.sameAsBaseline = isolate(allowOom = true) { request.source.bitmap.sameAs(baseline.bitmap) }.getOrDefault(false)
     val region = request.glassRegion
     request.glassRegionEqual = request.sameAsBaseline || (region != null &&
         isolate(allowOom = true) { feedback.regionsEqual(request.source.bitmap, baseline.bitmap, region) }.getOrDefault(false))
@@ -576,13 +576,14 @@ internal class LiquidActivityRenderer(
         if (host.rootView !== root.rootView) return false
         val source = backdropSource?.takeIf { !it.isClosed } ?: return false
         host.getLocationOnScreen(backdropHostLocation)
+        val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 0f
         source.drawPresentationRegion(
             canvas = canvas,
             bounds = bounds,
             rootOffsetX = (backdropHostLocation[0] - rootScreenLocation[0]).toFloat(),
             rootOffsetY = (backdropHostLocation[1] - rootScreenLocation[1]).toFloat(),
             alphaMask = alphaMask,
-            alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
+            alpha = (safeAlpha * 255f).roundToInt()
         )
         return true
     }
@@ -630,6 +631,7 @@ internal class LiquidActivityRenderer(
         existing?.let(::closeChromeBackdrop)
         // 构造里会编译 AGSL：失败与绘制期失败同等处理，永久停用节点路径，不能抛进调用方的 pre-draw。
         val drawer = runCatching { LiquidChromeBackdropApi31.create(parameters, density) }.getOrElse { error ->
+            rethrowIfFatal(error, allowLinkageError = true)
             chromeBackdropBroken = true
             Log.w(TAG, "chrome backdrop unavailable", error)
             chromeBackdrops.remove(host)
@@ -1232,12 +1234,14 @@ internal class LiquidActivityRenderer(
             translucentFallback -> fallbackColor
             else -> palette.surface
         }
-        overlayPaint.color = ColorUtils.setAlphaComponent(tintColor, surfaceAlpha)
-        canvas.drawRoundRect(
-            bounds.left.toFloat(), bounds.top.toFloat(),
-            bounds.right.toFloat(), bounds.bottom.toFloat(),
-            radiusPx, radiusPx, overlayPaint
-        )
+        if (surfaceAlpha > 0) {
+            overlayPaint.color = ColorUtils.setAlphaComponent(tintColor, surfaceAlpha)
+            canvas.drawRoundRect(
+                bounds.left.toFloat(), bounds.top.toFloat(),
+                bounds.right.toFloat(), bounds.bottom.toFloat(),
+                radiusPx, radiusPx, overlayPaint
+            )
+        }
         // Thin neutral separation; floating bars get a clearer edge without a saturated fill.
         val edgeAlpha = (parameters.highlightAlpha *
             LiquidSurfaceEdgePolicy.alphaMultiplier(role) * alpha * (material?.edge ?: 1f)).toInt().coerceIn(0, 255)
@@ -1283,7 +1287,7 @@ internal class LiquidActivityRenderer(
                     edgeBandPaint
                 )
             }
-        } else {
+        } else if (edgeAlpha > 0) {
             outlinePaint.color = ColorUtils.setAlphaComponent(Color.WHITE, edgeAlpha)
             canvas.drawRoundRect(
                 bounds.left + inset, bounds.top + inset,
@@ -2256,7 +2260,7 @@ internal class LiquidActivityRenderer(
         timerProbePending = false
         realtimeCaptureInFlight = request
         realtimeNextCaptureNanos = frameTimeNanos + refreshRate.frameIntervalNanos
-        val recipient = WeakReference(this)
+        val recipient = selfRef
         val suppressor = feedback
         val callbackHandler = captureWorker() ?: mainHandler
         // 回调在截图线程上：遮罩与逐像素比较不再占 UI 线程，主线程只做提交。
@@ -2387,6 +2391,9 @@ internal class LiquidActivityRenderer(
      * 外部窗口里的表面、上一次已由内容节点玻璃画出的悬浮栏（[isCaptureIndependent]：输入是内容节点与稳定底图）
      * 不读实时截图，不计入。栏退回截图时，那一帧画的是照常绑定的最新截图，那次绘制唤醒的探测已把它算进区域。
      */
+    private val selfRef = WeakReference(this)
+    private var glassRegionScratch = IntArray(16)
+
     private fun buildGlassRegion(root: View, captureSource: LiquidBackdropSource): IntArray? {
         val backend = backends.current?.backend
         if (!hasProvenFootprint(backend)) return null
@@ -2398,7 +2405,7 @@ internal class LiquidActivityRenderer(
         val deltaPx = if (refraction) glassSamplingDeltaPx else 0f
         val blurTexels = if (refraction) 0 else LiquidGlassFootprintPolicy.blurReachTexels(glassBlurRadiusPx,
             captureSource.fullWidth, captureSource.fullHeight, bitmap.width, bitmap.height)
-        var rects = IntArray(16)
+        var rects = glassRegionScratch
         var index = 0
         for ((surface, footprint) in surfaceViews) {
             if (!surface.isAttachedToWindow || !surface.isShown || surface.alpha <= 0f) continue
@@ -2412,7 +2419,10 @@ internal class LiquidActivityRenderer(
                 if (!surfaceCoordinates.sourceToTarget(footprint.screenTransform, root, regionMatrix)) return null
                 regionMatrix
             } else null
-            if (index + 4 > rects.size) rects = rects.copyOf(rects.size * 2)
+            if (index + 4 > rects.size) {
+                rects = rects.copyOf(rects.size * 2)
+                glassRegionScratch = rects
+            }
             glassFootprint.bitmapRect(footprint.left, footprint.top, footprint.right, footprint.bottom,
                 (footprint.originX - rootScreenLocation[0]).toFloat(), (footprint.originY - rootScreenLocation[1]).toFloat(),
                 mapping, deltaPx, scaleX, scaleY, bitmap.width, bitmap.height, rects, index, blurTexels)
@@ -2528,7 +2538,7 @@ internal class LiquidActivityRenderer(
             // 后台只留下了正在显示的那一块（[releaseIdleCaptureBuffers]）：补齐其余缓冲，保留绑定，
             // 下一次截图写进新补的缓冲，不会改写玻璃正在读的那一块。
             val grown = ArrayList<LiquidBackdropSource>(LiquidRealtimeCapturePolicy.BUFFER_COUNT).apply { addAll(existing) }
-            val added = runCatching {
+            val added = isolate(allowOom = true) {
                 while (grown.size < LiquidRealtimeCapturePolicy.BUFFER_COUNT) {
                     val bitmap = createRealtimeBitmap(target.width, target.height)
                     bitmap.eraseColor(palette.background)
@@ -2550,7 +2560,7 @@ internal class LiquidActivityRenderer(
 
         releaseRealtimeCaptureSources(rebindStableBackdrop = true)
         val created = ArrayList<LiquidBackdropSource>(LiquidRealtimeCapturePolicy.BUFFER_COUNT)
-        val result = runCatching {
+        val result = isolate(allowOom = true) {
             repeat(LiquidRealtimeCapturePolicy.BUFFER_COUNT) {
                 val bitmap = createRealtimeBitmap(target.width, target.height)
                 bitmap.eraseColor(palette.background)

@@ -33,9 +33,10 @@ GlowEngine（契约 / SPI）─────────────── glow/
    LumenControlShadow ──────────────────────── host/ material/ 可选控件软阴影（投射层 + 接触环，进程级位图缓存）
 
 进程级：
-   LumenEngine ── 配置、材质选择、实时取样开关、内存压力
+   LumenEngine ── 配置、材质选择、实时取样开关、空闲预热（prewarmShaders，main 新增）、内存压力
    SkinRepository ── 材质状态机（持久化）   SkinRenderSessionRegistry ── 渲染会话登记
-   LumenMemoryPressureHub ── 可丢弃图形资源的弱登记表
+   LumenMemoryPressureHub ── API 34–37.2 分级内存回调弱登记表（10/40/60 修剪缓存，15/≥80 全量释放）
+   LumenPowerSaveHub ── 全进程单接收器省电模式广播枢纽（Fluent/Prism/Mica 共享，避免逐控件 Binder IPC）
 ```
 
 ## 2. 包与职责
@@ -168,10 +169,11 @@ onDestroy → session.close()：注销内存压力监听、关闭两个渲染器
 
 | 单例 | 状态 | 线程安全 |
 |---|---|---|
-| `LumenEngine` | 配置（读取即冻结） | `synchronized` |
+| `LumenEngine` | 配置（读取即冻结）与进程共享 AGSL 空闲预热入口 | `synchronized` / 主线程 |
 | `SkinRepository` | 材质状态缓存（不含 Android 对象） | `@Synchronized` |
 | `SkinRenderSessionRegistry` | 当前有权的渲染会话 | 由 `SkinRepository` 保护 |
-| `LumenMemoryPressureHub` | 会话的弱引用登记 | 主线程 |
+| `LumenMemoryPressureHub` | 会话与缓存的弱引用登记（API 34–37.2 分级：`10/40/60` 修剪可重建缓存、`15/≥80` 全量释放） | 内部锁 + 主线程派发 |
+| `LumenPowerSaveHub` | 全进程单接收器省电模式广播枢纽（Fluent/Prism/Mica 共享，最后监听摘除即自动反注册） | 主线程 |
 | `LiquidBackgroundStore` | 无（每次读取偏好） | 内部锁 |
 
 因为存在这些单例，同一进程只能有一份引擎（`INTEGRATION_STANDARD.md` §1.2）。

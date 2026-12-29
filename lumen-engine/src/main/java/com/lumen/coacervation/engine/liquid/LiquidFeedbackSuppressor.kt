@@ -334,7 +334,7 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
     /**
      * 截图线程：两张抑制后的截图在 [rects]（位图像素，left/top/right/bottom 依次排列，右下不含）内是否逐像素相同。
      * 只比较玻璃可能读到的区域（见 [LiquidGlassFootprintPolicy]）。区域为空表示没有玻璃读取截图，视为相同。
-     * 逐行读入复用的单行 `IntArray` 比对，零临时位图分配并在首个差异行立即短路退出。
+     * 按最多 16 行（上限 64 KiB / 缓冲）分条带读入复用 `IntArray` 比对，大幅减少 JNI 锁/解锁次数且首个差异像素即短路退出。
      */
     @AnyThread
     fun regionsEqual(capture: Bitmap, baseline: Bitmap, rects: IntArray): Boolean {
@@ -351,18 +351,24 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
             val height = bottom - top
             index += 4
             if (width <= 0 || height <= 0) continue
-            if (compareRowA.size < width) {
-                compareRowA = IntArray(width)
-                compareRowB = IntArray(width)
+            val stripRows = minOf(height, maxOf(1, minOf(COMPARE_STRIP_MAX_ROWS, COMPARE_STRIP_MAX_PIXELS / width)))
+            val needed = width * stripRows
+            if (compareRowA.size < needed) {
+                compareRowA = IntArray(needed)
+                compareRowB = IntArray(needed)
             }
-            val rowA = compareRowA
-            val rowB = compareRowB
-            for (y in top until bottom) {
-                capture.getPixels(rowA, 0, width, left, y, width, 1)
-                baseline.getPixels(rowB, 0, width, left, y, width, 1)
-                for (x in 0 until width) {
-                    if (rowA[x] != rowB[x]) return false
+            val bufA = compareRowA
+            val bufB = compareRowB
+            var y = top
+            while (y < bottom) {
+                val rows = minOf(stripRows, bottom - y)
+                val count = width * rows
+                capture.getPixels(bufA, 0, width, left, y, width, rows)
+                baseline.getPixels(bufB, 0, width, left, y, width, rows)
+                for (i in 0 until count) {
+                    if (bufA[i] != bufB[i]) return false
                 }
+                y += rows
             }
         }
         return true
@@ -370,6 +376,9 @@ internal class LiquidFeedbackSuppressor(private val paddingPx: Float) {
 
     private companion object {
         val EMPTY_ROW = IntArray(0)
+        const val COMPARE_STRIP_MAX_ROWS = 16
+        /** 16,384 ints = 64 KiB per reusable strip buffer. */
+        const val COMPARE_STRIP_MAX_PIXELS = 16_384
     }
 
     private fun underlayReadyFor(stableBackdrop: LiquidBackdropSource, width: Int, height: Int): Boolean {

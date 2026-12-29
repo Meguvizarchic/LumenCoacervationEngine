@@ -49,10 +49,13 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
         clear: Shader,weak: Shader,strong: Shader,scale: Float,margin: Float,inputWidth: Float,inputHeight: Float,
         alpha: Float,detail: LumenDetailMode,
         materialBackdrop: Float=1f,materialFill: Float=1f,materialEdge: Float=1f,materialShadow: Float=1f,
-        materialBlur: Float=1f): Boolean {
+        materialBlur: Float=1f,tintOpacity: Float=c.tintOpacity): Boolean {
         val s=shader?:return false
         if(!canvas.isHardwareAccelerated)return false
         val width=bounds.width();val height=bounds.height()
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f ||
+            !scale.isFinite() || scale <= 0f || !inputWidth.isFinite() || !inputHeight.isFinite() ||
+            inputWidth <= 0f || inputHeight <= 0f) return false
         val a=state.shapeA;val b=state.shapeB
         val ax=if(state.customShape)a[0]else 0f;val ay=if(state.customShape)a[1]else 0f
         val aw=if(state.customShape)a[2]else width;val ah=if(state.customShape)a[3]else height
@@ -75,6 +78,7 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
             cachedLightY = sin(radians).toFloat() * horizontal
         }
         val safeMaterialBlur = if (materialBlur.isFinite()) materialBlur.coerceIn(0f, 1f) else 1f
+        val safeTintOpacity = if (tintOpacity.isFinite()) tintOpacity.coerceIn(0f, 1f) else c.tintOpacity
         s.setInputShader("clearInput",clear);s.setInputShader("weakInput",weak);s.setInputShader("strongInput",strong)
         s.setFloatUniform("viewport",width,height,-bounds.left,-bounds.top)
         s.setFloatUniform("inputInfo",scale,margin,inputWidth,inputHeight)
@@ -126,7 +130,7 @@ internal class DirectSurfaceProgramApi33(private val counters: LumenGraphicsCoun
         s.setColorUniform("edgeColor",topEdge)
         s.setColorUniform("edgeColorBottom",c.edgeBottomColor?:topEdge)
         val strokeWidth=if(e.material.normalizeBySize)minOf(c.edgeWidthDp*density,short*e.material.maxEdgeFraction)else c.edgeWidthDp*density
-        s.setFloatUniform("style",if(c.tintEnabled)c.tintOpacity*materialFill else 0f,if(c.edgeEnabled)strokeWidth else 0f,
+        s.setFloatUniform("style",if(c.tintEnabled)safeTintOpacity*materialFill else 0f,if(c.edgeEnabled)strokeWidth else 0f,
             (if(customEdge)1f else 70f/255f)*c.edgeIntensity*materialEdge,alpha)
         s.setFloatUniform("fade",if(c.sampling.fadeEnabled)1f else 0f,c.sampling.fadeHold,c.sampling.fadeEnd,
             if(c.sampling.fadeDirection==LumenSurfaceFadeDirection.BOTTOM_TO_TOP)1f else 0f)

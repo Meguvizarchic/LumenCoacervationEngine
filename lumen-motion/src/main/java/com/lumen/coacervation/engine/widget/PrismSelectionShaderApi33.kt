@@ -73,7 +73,8 @@ internal class PrismSelectionShaderApi33 {
         shader.setFloatUniform("refractionHeight", lensHeight)
         shader.setFloatUniform("refractionAmount", -lensAmount)
         shader.setFloatUniform("dispersion", dispersion)
-        shader.setFloatUniform("magnification", magnification)
+        val safeMagnification = if (magnification.isFinite()) magnification.coerceAtLeast(0.01f) else 1f
+        shader.setFloatUniform("magnification", safeMagnification)
         // setColorUniform converts through Color/float[]: only on an actual colour change, never per frame.
         if (color != appliedColor || !colorApplied) {
             appliedColor = color
@@ -121,7 +122,7 @@ half4 main(float2 coord) {
     half4 solid = half4(tint.rgb * tint.a, tint.a);
     float2 c = coord - center;
     float r = min(radius, min(halfSize.x, halfSize.y));
-    float2 base = center + c / magnification;
+    float2 base = center + c / max(magnification, 0.001);
     float sd = prismSd(c, halfSize, r);
     if (refractionHeight <= 0.0 || -sd >= refractionHeight) {
         return solid * mask.eval(base).a;

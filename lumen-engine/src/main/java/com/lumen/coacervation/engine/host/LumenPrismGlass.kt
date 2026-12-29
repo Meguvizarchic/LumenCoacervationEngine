@@ -23,9 +23,9 @@ import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
  * 表面色、边缘高光、内阴影、按压光晕与外阴影，每层都可在 [LumenPrismOptions] 里单独开关与调参。
  * 文字、子 View、点击与无障碍仍归宿主；[close] 恢复原背景。
  *
- * 背景来自宿主持有的 [LumenSurfaceSession] 对 [source] 的采样，[source] 不能包含 [view]（与
- * [LumenSurfaceSession.bind] 同一规则）。没有会话时显示不透明回退色。与高级材质（`SkinId.LIQUID`）
- * 互不依赖：本类不改变窗口材质，也不参与其健康确认。
+ * 背景来自宿主持有的 [LumenSurfaceSession] 对 [source] 或自定义 [LumenContentSource]（如 [LumenViewportContentSource]）的采样，
+ * 来源不能包含 [view]（与 [LumenSurfaceSession.bind] 同一规则）。没有会话时显示不透明回退色；需要监听采样后端切换时请用
+ * [setBackendListener] 替代逐帧轮询 [diagnostics]。与高级材质（`SkinId.LIQUID`）互不依赖：本类不改变窗口材质，也不参与其健康确认。
  *
  * 平台分级：API 33+ 完整配方；API 31–32 没有折射（模糊与饱和度仍在）；API 27–30 走会话的软件模糊，
  * 没有饱和度与折射；外阴影需要 API 28；表面色、高光、内阴影与按压光各级一致。
@@ -42,7 +42,8 @@ public class LumenPrismGlass private constructor(
 ) : AutoCloseable, LumenMaterialOpacityTarget {
     private val lease = DrawOnlyBackdropLease(view, session, source, observeWindowFocus = false) { refreshPolicy() }
     private val binding: LumenSurfaceBinding? get() = lease.binding
-    private val density = view.resources.displayMetrics.density
+    private val initialDensity = view.resources.displayMetrics.density
+    private fun currentDensity(): Float = lease.hostView?.resources?.displayMetrics?.density ?: initialDensity
     private var palette = palette
     private var options = options
     private var materialOpacity = 1f
@@ -75,8 +76,9 @@ public class LumenPrismGlass private constructor(
 
     private val original: Drawable? = view.background
     /** Installed directly as the background (no wrapper), so its invalidations always reach the View. */
-    private val drawable: PrismGlassDrawable = PrismGlassDrawable(density, object : PrismGlassDrawable.Host {
+    private val drawable: PrismGlassDrawable = PrismGlassDrawable(initialDensity, object : PrismGlassDrawable.Host {
         override val backdrop: LumenSurfaceBinding? get() = binding
+        override fun currentDensity(): Float = this@LumenPrismGlass.currentDensity()
         override fun onMaterialChanged() {
             if (closed) return
             lease.markMaterialUsed()
@@ -92,7 +94,7 @@ public class LumenPrismGlass private constructor(
             "The prism source must not be the glass view itself"
         }
         lease.contentSource = contentSource
-        drawable.configure(options, palette)
+        drawable.configure(options, palette, currentDensity())
         replaceBackground(view, drawable)
         lease.start(view)
         refreshPolicy()
@@ -106,15 +108,18 @@ public class LumenPrismGlass private constructor(
         binding?.setBackendListener(listener)
     }
 
+    /** 更新棱镜玻璃配方（圆角、模糊、折射、高光、阴影与回退策略等），并同步检查当前显示密度；关闭后为空操作。 */
     public fun update(value: LumenPrismOptions) {
         if (closed) return
         checkMain()
-        if (value == options && !lease.isBindRejected) return
+        val liveDensity = currentDensity()
+        val densityChanged = drawable.updateDensity(liveDensity)
+        if (value == options && !lease.isBindRejected && !densityChanged) return
         options = value
         lease.clearRejection()
         // One session call: the GPU glass is rebuilt at most once per update.
         binding?.updatePrism(PrismPolicy.recipe(value), surfaceOptions())
-        drawable.configure(value, palette)
+        drawable.configure(value, palette, liveDensity)
         resolveMaterial()
         refreshPolicy()
     }
@@ -149,9 +154,11 @@ public class LumenPrismGlass private constructor(
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
-        if (value == palette) return
+        val liveDensity = currentDensity()
+        val densityChanged = drawable.updateDensity(liveDensity)
+        if (value == palette && !densityChanged) return
         palette = value
-        drawable.configure(options, value)
+        drawable.configure(options, value, liveDensity)
     }
 
     /** Forward when the glass moves without a layout pass (animation, manual scroll), as for surface bindings. */
@@ -161,6 +168,7 @@ public class LumenPrismGlass private constructor(
         lease.notifyPositionChanged()
     }
 
+    /** 返回只读诊断快照（玻璃可见态、回退原因、采样后端、折射链激活态与绘制计数）；不含 View 或内容引用。 */
     public fun diagnostics(): LumenPrismDiagnostics {
         if (!closed) checkMain()
         return LumenPrismDiagnostics(
@@ -197,17 +205,21 @@ public class LumenPrismGlass private constructor(
         if (PrismPolicy.releasesBackdrop(base)) {
             lease.release()
         } else if (lease.contentSource != null) {
+            val previousBinding = binding
             lease.ensureContentSource { owner, custom ->
                 owner.bindSourceDrawOnly(view, surfaceOptions(), custom, preserveBackdropColors = true,
                     prism = PrismPolicy.recipe(options))
             }
-            binding?.setBackendListener(backendListener)
+            val currentBinding = binding
+            if (currentBinding !== previousBinding) currentBinding?.setBackendListener(backendListener)
         } else {
+            val previousBinding = binding
             lease.ensure { owner, content ->
                 owner.bindViewDrawOnly(view, surfaceOptions(), content, preserveBackdropColors = true,
                     prism = PrismPolicy.recipe(options))
             }
-            binding?.setBackendListener(backendListener)
+            val currentBinding = binding
+            if (currentBinding !== previousBinding) currentBinding?.setBackendListener(backendListener)
         }
         val reason = if (base == LumenPrismFallbackReason.NONE && binding == null) LumenPrismFallbackReason.NO_BACKDROP else base
         drawable.setPolicy(reason)

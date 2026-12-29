@@ -53,9 +53,10 @@ import kotlin.math.roundToInt
  * 绘制路径不分配对象、不建 shader：渐变与模糊遮罩在配置或尺寸变化时重建，径向光只改 localMatrix。
  * 动画只在按压或回退过渡进行中才续帧。
  */
-internal class PrismGlassDrawable(private val density: Float, private val host: Host) : Drawable(), MaterialOpacityDrawable {
+internal class PrismGlassDrawable(private var density: Float, private val host: Host) : Drawable(), MaterialOpacityDrawable {
     internal interface Host {
         val backdrop: LumenSurfaceBinding?
+        fun currentDensity(): Float = Float.NaN
         fun onMaterialChanged() {}
     }
 
@@ -109,8 +110,17 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
         get() = if (policy == LumenPrismFallbackReason.NONE && !availability.available)
             LumenPrismFallbackReason.BACKDROP_UNAVAILABLE else policy
 
-    fun configure(value: LumenPrismOptions, palette: LumenPalette) {
+    fun updateDensity(nextDensity: Float): Boolean {
+        if (released || !nextDensity.isFinite() || nextDensity <= 0f || nextDensity == density) return false
+        density = nextDensity
+        highlight.strokeWidth = options.highlight.widthDp * density * 2f
+        configureShadow(options)
+        return true
+    }
+
+    fun configure(value: LumenPrismOptions, palette: LumenPalette, nextDensity: Float = density) {
         if (released) return
+        if (nextDensity.isFinite() && nextDensity > 0f) density = nextDensity
         options = value
         // Same shade rule as Fluent, Mica and the Activity delegate: the page background decides.
         dark = luminance(palette.background) < 0.5
@@ -133,7 +143,8 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     private fun configureShadow(value: LumenPrismOptions) {
         val options = value.shadow
         shadow.color = withAlpha(options.color, (options.opacity * 255f).roundToInt())
-        val radius = options.radiusDp * density
+        val rawRadius = options.radiusDp * density
+        val radius = if (rawRadius.isFinite()) rawRadius.coerceAtLeast(0f) else 0f
         // The blur mask is rebuilt only when the radius changes, never per frame (ENGINEERING_RULES §5).
         if (Build.VERSION.SDK_INT >= 28 && radius != shadowRadiusPx) {
             shadowRadiusPx = radius
@@ -223,13 +234,19 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
             lastWeight = weight
             // Scale tint with crossfade weight so fading out of fallback never pops at weight == 0+.
             if (weight > 0f && alpha(tint) > 0) {
-                fill.color = withAlpha(tint, (alpha(tint) * alphaValue / 255f * material.fill * weight).roundToInt())
-                canvas.drawRect(rect, fill)
+                val tintAlpha = (alpha(tint) * alphaValue / 255f * material.fill * weight).roundToInt()
+                if (tintAlpha > 0) {
+                    fill.color = withAlpha(tint, tintAlpha)
+                    canvas.drawRect(rect, fill)
+                }
             }
             if (weight < 1f) {
                 // The fallback stands in for the sampled glass, so it thins out with the backdrop weight.
-                fill.color = withAlpha(fallbackColor, ((1f - weight) * alphaValue * material.backdrop).roundToInt())
-                canvas.drawRect(rect, fill)
+                val fallbackAlpha = ((1f - weight) * alphaValue * material.backdrop).roundToInt()
+                if (fallbackAlpha > 0) {
+                    fill.color = withAlpha(fallbackColor, fallbackAlpha)
+                    canvas.drawRect(rect, fill)
+                }
             }
             drawPress(canvas, now)
             if (options.innerShadow.enabled && inner.shader != null) {
@@ -282,8 +299,8 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
         }
         val glowAlpha = (options.press.glowOpacity * progress * alphaValue).roundToInt()
         if (glowAlpha > 0) {
-            val cx = if (hotspotX.isNaN()) rect.centerX() else hotspotX
-            val cy = if (hotspotY.isNaN()) rect.centerY() else hotspotY
+            val cx = if (hotspotX.isFinite()) hotspotX else rect.centerX()
+            val cy = if (hotspotY.isFinite()) hotspotY else rect.centerY()
             val r = minOf(rect.width(), rect.height()) * PrismPolicy.GLOW_RADIUS_FACTOR
             glowMatrix.setScale(r, r)
             glowMatrix.postTranslate(cx, cy)
@@ -294,6 +311,7 @@ internal class PrismGlassDrawable(private val density: Float, private val host: 
     }
 
     override fun onBoundsChange(bounds: Rect) {
+        updateDensity(host.currentDensity())
         rect.set(bounds)
         radius = PrismPolicy.radiusPx(options, density, rect.width(), rect.height())
         clip.rewind()

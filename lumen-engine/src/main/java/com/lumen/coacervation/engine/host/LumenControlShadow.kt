@@ -15,7 +15,7 @@ import com.lumen.coacervation.engine.material.ControlShadowDrawable
 /**
  * 控件软阴影的独立入口：不经过 Activity 委托也能给任意控件加阴影（适配标准 §5.6）。
  *
- * 典型用法是给引擎表面背景加一层：`view.background = LumenControlShadow.wrap(lumen.cardBackground(), 15f, density, options)`；
+ * 典型用法是给引擎表面背景加一层：`view.background = LumenControlShadow.wrap(lumen.cardBackground(), 15f, density, options, dark)`；
  * 也可以只要阴影层（`shadowOnly`），叠在宿主自己的背景之下。阴影画在控件边界之外，
  * 祖先需要 `clipChildren=false` 或按 [outsetPx] 预留间距。
  *

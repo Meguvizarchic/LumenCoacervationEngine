@@ -1,4 +1,4 @@
-# 构建门禁（docs/ENGINEERING_RULES.md §11）：四个任务都必须通过，Lint 0 错误。
+# 构建门禁（docs/ENGINEERING_RULES.md §11）：编译、单测、Lint 0 错误、Python 工具单测、DEX 字节码审计与 Meguviz 桥门禁。
 # 缺少的 SDK 平台由 AGP 按 compileSdk 自动下载（GitHub 托管机已接受 SDK 许可）。
 name: CI
 

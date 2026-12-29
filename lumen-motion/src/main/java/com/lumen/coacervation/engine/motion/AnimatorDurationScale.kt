@@ -62,10 +62,13 @@ internal object AnimatorDurationScale {
                     cached = Float.NaN
                 }
             }
-            val registered = runCatching {
+            val registered = try {
                 context.contentResolver.registerContentObserver(uri, false, observer)
                 true
-            }.getOrDefault(false)
+            } catch (error: Throwable) {
+                rethrowIfFatalMotionError(error)
+                false
+            }
             observerRegistered = registered
         }
     }

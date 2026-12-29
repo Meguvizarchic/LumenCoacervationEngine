@@ -440,6 +440,7 @@ public class LumenSlider @JvmOverloads constructor(
 
     private fun releaseMaterials() {
         fluent?.close(); fluent = null
+        fluentReleasedOnDetach = false
     }
 
     private fun trackHeightPx(): Float = when {
@@ -958,8 +959,12 @@ public class LumenSlider @JvmOverloads constructor(
         super.onAttachedToWindow()
         if (fluentReleasedOnDetach && configured && !disposed) {
             fluentReleasedOnDetach = false
-            installGroove()
-            applyMaterialOpacity()
+            if ((kind == SliderKind.FLUENT || kind == SliderKind.MICA) && fluent == null) {
+                fluent = LumenFluentControl(thumb, palette, fluentOptions())
+                syncThumbEnabled()
+                applyMaterialOpacity()
+                thumb.invalidate()
+            }
         }
     }
 

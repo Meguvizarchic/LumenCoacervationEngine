@@ -23,9 +23,13 @@ public class LumenPreparedBackdropCache<K : Any, V : Any> @JvmOverloads construc
     maxBytes: Long = PreparedBackdropCache.MAX_BYTES_PER_RENDERER
 ) : AutoCloseable {
     private val cache = PreparedBackdropCache<K, V>(maxBytes)
+    /** 当前缓存持有的已登记字节数；空缓存或已关闭时为 0。 */
     public val retainedBytes: Long get() = cache.retainedBytes
+    /** 按不可变配置快照 [key] 查询缓存值；未命中或已关闭时返回 `null`。 */
     public fun get(key: K): V? = cache.get(key)
+    /** 写入缓存条目并申报其占用的全部像素字节数 [byteCount]；超出预算或已关闭时返回 `false`。 */
     public fun put(key: K, value: V, byteCount: Long): Boolean = cache.put(key, value, byteCount)
+    /** 仅丢弃缓存引用而不回收或关闭已发布的像素；关闭后为空操作。 */
     public fun clear() = cache.clear()
     override fun close() = cache.close()
 }

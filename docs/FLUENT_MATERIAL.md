@@ -47,7 +47,7 @@ Mica 面向整个窗口的底层，使用独立可选入口 `LumenMicaBackdrop`�
 | `DISABLED` | `acrylic.enabled = false` | 是 |
 | `REDUCE_TRANSPARENCY` | 宿主传入 `reduceTransparency = true`（Android 没有公开的系统开关） | 是 |
 | `LOW_RAM_DEVICE` | `ActivityManager.isLowRamDevice()`，可用 `fallbackOnLowRamDevice` 关闭 | 是 |
-| `POWER_SAVE` | `PowerManager.isPowerSaveMode()`，在挂载、窗口焦点变化、`update()` 时重读 | 是 |
+| `POWER_SAVE` | `PowerManager.isPowerSaveMode()`，经进程级单接收器枢纽 `LumenPowerSaveHub` 共享监听并在挂载/窗口焦点变化/`update()` 时重读，避免逐控件注册广播触发 AMS Binder IPC | 是 |
 | `WINDOW_INACTIVE` | 仅 `fallbackWhenWindowInactive = true`（背景亚克力语义） | 否（焦点频繁切换，不反复重建） |
 | `NO_BACKDROP` | 没有会话 / 来源、会话已关闭，或会话表面数超出预算 | — |
 | `BACKDROP_UNAVAILABLE` | 绑定连续 120ms 没有采到帧（预算超限、首帧未到、会话暂停等） | 否（继续探测，恢复后淡入） |
@@ -76,7 +76,7 @@ Mica 面向整个窗口的底层，使用独立可选入口 `LumenMicaBackdrop`�
 ## 5. 接入
 
 ```kotlin
-val session = LumenSurfaceSession(context, palette)               // 宿主持有
+val session = LumenSurfaceSession.forActivity(this)                // 宿主持有（销毁自动关闭）
 val flyout = LumenFluentControl(panel, palette,
     LumenFluentControlOptions(elevation = LumenFluentElevationOptions(level = LumenFluentElevation.FLYOUT)),
     session, content)                                              // content 是 panel 背后的内容，且不包含 panel
@@ -89,8 +89,19 @@ session.updatePalette(newPalette); flyout.updatePalette(newPalette)
 // 控件在没有布局的情况下移动（动画、手动滚动）
 flyout.notifyPositionChanged()
 // onStart / onStop：会话的 resume / pause 由宿主负责
-// onDestroy：先关控件，再关会话
-flyout.close(); button.close(); session.close()
+// onDestroy：先关控件，再关会话（forActivity 在 super.onDestroy() 内关闭）
+flyout.close(); button.close()
+```
+
+### 无 View 静态快路径（当前 `main` / 下一版本新增）
+
+只需要 Fluent 3dp 方向性立体高光描边或静态背景（例如 Compose 卡片、列表项或脱离 Activity 的静态面板）时，**不要**为了取 Drawable 而构造临时 `View(context)` + `LumenFluentControl`，直接调用无状态伴生工厂（零窗口监听、零广播、零噪声纹理引用、无需 `close()`）：
+
+```kotlin
+// 仅绘制 WinUI 3dp 方向性立体高光边线（无底色、无背景采样）
+val stroke = LumenFluentControl.staticStrokeDrawable(palette, density, cornerRadiusDp = 12f)
+// 等价于关闭实时亚克力与平台阴影的静态 Fluent 背景 + 立体描边
+val staticBg = LumenFluentControl.staticBackgroundDrawable(palette, density, fluentOptions)
 ```
 
 - 全部入口只能在主线程调用；`close()` 之后的迟到调用为空操作。

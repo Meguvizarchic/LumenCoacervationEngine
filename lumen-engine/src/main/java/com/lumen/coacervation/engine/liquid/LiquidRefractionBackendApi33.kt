@@ -72,6 +72,18 @@ internal class LiquidRefractionBackendApi33(
     private var appliedScatterRadius = 1f
     private var appliedScatterStrength = 1f
     private var appliedSpecular = 1f
+    private var appliedSizeW = Float.NaN
+    private var appliedSizeH = Float.NaN
+    private var appliedOffsetX = Float.NaN
+    private var appliedOffsetY = Float.NaN
+    private var appliedMapped = -1
+    private var appliedStretch0 = Float.NaN
+    private var appliedStretch1 = Float.NaN
+    private var appliedStretch2 = Float.NaN
+    private var appliedRadius = Float.NaN
+    private var appliedIntensity = Float.NaN
+    private var appliedDirection = Float.NaN
+    private var appliedMotionLite = -1
 
     init {
         val current = requireNotNull(shader)
@@ -93,6 +105,18 @@ internal class LiquidRefractionBackendApi33(
         appliedScatterRadius = 1f
         appliedScatterStrength = 1f
         appliedSpecular = 1f
+        appliedSizeW = Float.NaN
+        appliedSizeH = Float.NaN
+        appliedOffsetX = Float.NaN
+        appliedOffsetY = Float.NaN
+        appliedMapped = -1
+        appliedStretch0 = Float.NaN
+        appliedStretch1 = Float.NaN
+        appliedStretch2 = Float.NaN
+        appliedRadius = Float.NaN
+        appliedIntensity = Float.NaN
+        appliedDirection = Float.NaN
+        appliedMotionLite = -1
         SharedLiquidRefractionProgram.activeOwner = this
     }
 
@@ -186,14 +210,25 @@ internal class LiquidRefractionBackendApi33(
         val bound = checkNotNull(source) { "Liquid refraction backdrop is not bound" }
         applyMaterialUniforms()
         check(!bound.isClosed) { "Cannot draw with a closed Liquid backdrop" }
+        if (bounds.isEmpty) return
         val current = checkNotNull(shader) { "Liquid refraction backend is closed" }
         val safeRadius = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f
         val safeIntensity = if (opticalIntensity.isFinite()) opticalIntensity.coerceIn(1f, 1.85f) else 1f
         val safeDirection = if (stretchDirY.isFinite()) stretchDirY.coerceIn(-1f, 1f) else 0f
         val safeAlpha = if (contentAlpha.isFinite()) contentAlpha.coerceIn(0f, 1f) else 1f
+        val widthF = bounds.width().toFloat()
+        val heightF = bounds.height().toFloat()
+        val offsetX = -bounds.left.toFloat()
+        val offsetY = -bounds.top.toFloat()
         try {
-            current.setFloatUniform("size", bounds.width().toFloat(), bounds.height().toFloat())
-            current.setFloatUniform("offset", -bounds.left.toFloat(), -bounds.top.toFloat())
+            if (widthF != appliedSizeW || heightF != appliedSizeH) {
+                current.setFloatUniform("size", widthF, heightF)
+                appliedSizeW = widthF; appliedSizeH = heightF
+            }
+            if (offsetX != appliedOffsetX || offsetY != appliedOffsetY) {
+                current.setFloatUniform("offset", offsetX, offsetY)
+                appliedOffsetX = offsetX; appliedOffsetY = offsetY
+            }
             // offset 只把形状归零；纹理仍按承载 View 的完整局部坐标取样。
             if (localToBackdrop != null) localToBackdrop.getValues(samplingValues)
             val mapped = localToBackdrop != null && !LiquidRefreshVisibilityPolicy.isTranslationOnly(samplingValues)
@@ -201,21 +236,43 @@ internal class LiquidRefractionBackendApi33(
             val originX = if (localToBackdrop != null && !mapped) samplingValues[2] else viewX.toFloat()
             val originY = if (localToBackdrop != null && !mapped) samplingValues[5] else viewY.toFloat()
             current.setFloatUniform("backdropOrigin", originX + bounds.left, originY + bounds.top)
-            current.setFloatUniform("backdropMapped", if (mapped) 1f else 0f)
+            val mappedFlag = if (mapped) 1 else 0
+            if (mappedFlag != appliedMapped) {
+                current.setFloatUniform("backdropMapped", if (mapped) 1f else 0f)
+                appliedMapped = mappedFlag
+            }
             if (mapped) {
                 current.setFloatUniform("backdropMapX", samplingValues[0], samplingValues[1], samplingValues[2])
                 current.setFloatUniform("backdropMapY", samplingValues[3], samplingValues[4], samplingValues[5])
                 current.setFloatUniform("backdropMapW", samplingValues[6], samplingValues[7], samplingValues[8])
             }
-            current.setFloatUniform("stretchSampling", stretchSampling?.get(0) ?: 0f,
-                stretchSampling?.get(1) ?: 0f, stretchSampling?.get(2) ?: 0f)
-            current.setFloatUniform("cornerRadii", safeRadius, safeRadius, safeRadius, safeRadius)
-            run {
-                val opticalIntensity = safeIntensity
-                current.setFloatUniform("opticalIntensity", opticalIntensity.coerceIn(1f, 1.85f))
+            val s0 = stretchSampling?.get(0) ?: 0f
+            val s1 = stretchSampling?.get(1) ?: 0f
+            val s2 = stretchSampling?.get(2) ?: 0f
+            if (s0 != appliedStretch0 || s1 != appliedStretch1 || s2 != appliedStretch2) {
+                current.setFloatUniform("stretchSampling", s0, s1, s2)
+                appliedStretch0 = s0; appliedStretch1 = s1; appliedStretch2 = s2
             }
-            current.setFloatUniform("stretchDirY", safeDirection)
-            current.setFloatUniform("motionLite", if (motionLite) 1f else 0f)
+            if (safeRadius != appliedRadius) {
+                current.setFloatUniform("cornerRadii", safeRadius, safeRadius, safeRadius, safeRadius)
+                appliedRadius = safeRadius
+            }
+            if (safeIntensity != appliedIntensity) {
+                run {
+                    val opticalIntensity = safeIntensity
+                    current.setFloatUniform("opticalIntensity", opticalIntensity.coerceIn(1f, 1.85f))
+                }
+                appliedIntensity = safeIntensity
+            }
+            if (safeDirection != appliedDirection) {
+                current.setFloatUniform("stretchDirY", safeDirection)
+                appliedDirection = safeDirection
+            }
+            val liteFlag = if (motionLite) 1 else 0
+            if (liteFlag != appliedMotionLite) {
+                current.setFloatUniform("motionLite", if (motionLite) 1f else 0f)
+                appliedMotionLite = liteFlag
+            }
             // paint.alpha 与 shader 输出 alpha 相乘：浮动表面借此透出真实下层内容，
             // 不需要 shader 侧再开一个 uniform。其余表面恒为 255，与旧版逐像素一致。
             paint.alpha = (safeAlpha * 255f).roundToInt()
@@ -414,7 +471,8 @@ float2 backdropPoint(float2 canvasCoord) {
     if (backdropMapped > 0.5) {
         float3 p = float3(canvasCoord, 1.0);
         float w = dot(backdropMapW, p);
-        root = float2(dot(backdropMapX, p), dot(backdropMapY, p)) / w;
+        float safeW = abs(w) > 0.00001 ? w : (w < 0.0 ? -0.00001 : 0.00001);
+        root = float2(dot(backdropMapX, p), dot(backdropMapY, p)) / safeW;
     }
     // HWUI warps the foreground after this shader. Look up the eventual output position
     // so that the picture in the moving glass still matches the stationary background.

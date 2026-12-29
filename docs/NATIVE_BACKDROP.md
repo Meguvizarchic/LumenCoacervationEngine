@@ -75,7 +75,7 @@ binding.close()
 session.close()
 ```
 
-低于 37.2 的设备和软件 Canvas 可以运行同一段接入代码，会使用原有 GPU、软件或静态回退。调用方无需直接接触 RenderNode。开关不持久化，宿主自行保存选择。动态透明度、渐隐或增强配置一旦不匹配即回到既有路径；不要依靠开关强制这些效果进入原生路径。
+低于 37.2 的设备和软件 Canvas 可以直接无条件运行同一段接入代码——宿主**不需要**自写 `@RequiresApi(37)` 门禁或重复实现 `RenderTargetBackdropPolicy` 准入判断，引擎内部已按完整 SDK 版本与表面资格自动决定使用原生路径还是既有 GPU/软件/静态回退。调用方无需直接接触 RenderNode。开关不持久化，宿主自行保存选择。动态透明度、渐隐或增强配置一旦不匹配即回到既有路径；不要依靠开关强制这些效果进入原生路径。
 
 ## 资源、切换和诊断
 
@@ -118,6 +118,6 @@ session.close()
 - [RenderNode](https://developer.android.com/reference/android/graphics/RenderNode)：硬件 Canvas 要求、同线程使用、录制/尺寸、Outline 拷贝和显示列表释放。
 - [Build.VERSION.SDK_INT_FULL](https://developer.android.com/reference/android/os/Build.VERSION#SDK_INT_FULL)：从 API 36 提供，包含主/次版本。
 - [Build.VERSION_CODES_FULL](https://developer.android.com/reference/android/os/Build.VERSION_CODES_FULL)：`CINNAMON_BUN_2` 对应完整 SDK 版本。
-- [AGP 9.4 CompileSdkSpec](https://developer.android.com/reference/tools/gradle-api/9.4/com/android/build/api/dsl/CompileSdkSpec)：编译主/次 SDK 版本配置。
+- [AGP CompileSdkSpec](https://developer.android.com/reference/tools/gradle-api/9.4/com/android/build/api/dsl/CompileSdkSpec)：编译主/次 SDK 版本配置（本仓库当前采用 AGP 9.5 沿用同一 DSL）。
 - [AOSP SkiaRecordingCanvas.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp)：main 分支的 backdrop 指令与子节点录制顺序。
 - [AOSP BackdropFilterDrawable.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/hwui/pipeline/skia/BackdropFilterDrawable.cpp)：main 分支的背景快照、设备边界裁剪与滤镜绘制；源码核对不能代替 API 37.2 设备证据。

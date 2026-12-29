@@ -146,6 +146,11 @@ public class LumenComposeState internal constructor(internal val view: View, pal
     }
 }
 
+/**
+ * 为当前窗口的 [LocalView] 记住一份 [LumenComposeState]，并随重组同步 [palette] 与 [options]。
+ * 每个 [LumenComposeHost]（含 Dialog 内）须独立创建一份；离开 Composition 时通过 `DisposableEffect` 与
+ * [RememberObserver] 自动关闭。
+ */
 @Composable
 public fun rememberLumenComposeState(palette: LumenPalette,
     options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()

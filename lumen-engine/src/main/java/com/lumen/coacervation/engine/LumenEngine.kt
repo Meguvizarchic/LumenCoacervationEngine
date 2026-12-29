@@ -67,6 +67,11 @@ public object LumenEngine {
     @Volatile private var current: LumenEngineConfig = LumenEngineConfig()
     @Volatile private var frozen = false
 
+    /**
+     * 覆盖引擎全局配置（如自定义偏好文件名与背景资产子目录）。
+     * 必须在首次创建会话或读取 [config] 之前调用；重复传入与当前相同的配置允许幂等通过，
+     * 冻结后再传入不同配置会抛出 [IllegalStateException]。
+     */
     @MainThread
     @JvmStatic
     public fun configure(config: LumenEngineConfig) {

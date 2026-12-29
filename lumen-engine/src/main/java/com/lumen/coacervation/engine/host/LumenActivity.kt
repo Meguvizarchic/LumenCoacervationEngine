@@ -45,7 +45,7 @@ public abstract class LumenActivity : Activity() {
     protected open fun resolveEffectTuning(): LumenEffectTuning = LumenEffectTuning.DEFAULT
 
     /**
-     * 本 Activity 的控件软阴影配置（自未发布版本）。默认关闭；覆盖返回开启的配置后，
+     * 本 Activity 的控件软阴影配置（自 1.5.0）。默认关闭；覆盖返回开启的配置后，
      * `lumen.surface()` 一族背景外包软阴影层，改动后重建 Activity 生效。
      */
     protected open fun resolveControlShadow(): LumenControlShadowOptions = LumenControlShadowOptions.DISABLED

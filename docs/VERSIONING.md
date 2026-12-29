@@ -59,7 +59,7 @@
 
 1.6.3 新增落地回弹的统一后端公开入口（`LumenRecoil` / `RecoilSession` / `RecoilPose`，`ReturnRecoilLanding` 增加 `gain`）、全局调参（`LumenRecoilConfig` 的开关、强度与时长）与手风琴分节的可选回弹接入（`SectionExpansionController` 的 `recoil` 参数），并修复回弹终止条件、重排后续跑、嵌套位移叠加、按压交接、裁剪占用归还与外扩/浮移叠加越界，优化逐帧重复的裁剪定界与位移通知。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.3，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
 
-1.6.2 新增公开 API：`LumenSurfaceSession.forActivity`、`ensure` / `ensureSource`、`LumenSurfacePresets.card`、`LumenSurfaceOptions.withTint`、`LumenViewportContentSource` 的简写构造、`LumenControlOutline.create` 与视口前景入口（逐条见 `CHANGELOG.md` 和 `API.md` 里标注“未发布”的条目），并包含进程内共享着色程序、软件透镜批次、滚动矩阵等性能优化、热状态监听泄漏修复，以及库 AAR 元数据不再要求消费者用 compileSdk 37.2 编译的修复。新增公开 API 按上表属于次版本，本次按用户明确指定保持 1.6.2，作为编号例外；与 1.6.1 的公开 API 对比（2026-11-09，`javap -public`）没有删除或改变任何声明，只有新增，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。可选桥 `lumen-bridge-meguviz-android` 默认不进构建，不随这个版本发布。
+1.6.2 新增公开 API：`LumenSurfaceSession.forActivity`、`ensure` / `ensureSource`、`LumenSurfacePresets.card`、`LumenSurfaceOptions.withTint`、`LumenViewportContentSource` 的简写构造、`LumenControlOutline.create` 与视口前景入口（逐条见 `CHANGELOG.md` 和 `API.md` 里标注“自 1.6.2”的条目），并包含进程内共享着色程序、软件透镜批次、滚动矩阵等性能优化、热状态监听泄漏修复，以及库 AAR 元数据不再要求消费者用 compileSdk 37.2 编译的修复。新增公开 API 按上表属于次版本，本次按用户明确指定保持 1.6.2，作为编号例外；与 1.6.1 的公开 API 对比（2026-11-09，`javap -public`）没有删除或改变任何声明，只有新增，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。可选桥 `lumen-bridge-meguviz-android` 默认不进构建，不随这个版本发布。
 
 1.6.1 为修订：只修复演示 Sample 的 `SurfaceSandboxActivity` 启动方式（原生 backdrop 演示改为仅由演示入口显式开启，直接启动恢复静止页面）并新增设备测试 `SurfaceSandboxLaunchModeTest`；九个库模块（`lumen-*`）的源码与 1.6.0 相同，公开 API、契约版本 1、`SkinId` 与持久化协议、minSdk 27 与 1.6.0 一致。1.6.0 的 tag 不可移动，且该版发布时没有走库附件与演示包流水线，所以修复以 1.6.1 发出。
 
@@ -109,20 +109,11 @@ check(LumenEngine.CONTRACT_VERSION == 1) { "凝光视效引擎契约已变化，
 ## 5. 发布检查
 
 1. 更新 `gradle.properties` 的 `lumen.version` 和 `CHANGELOG.md`。
-2. 如有 API 变化，同步 `API.md`；如有标准变化，同步 `INTEGRATION_STANDARD.md`。按 `docs/README.md` 的维护规则核对现行文档，新增文档归类，历史快照不改写。
-3. 跑构建门禁（`ENGINEERING_RULES.md` §11）和 DEX 审计（§2.4）。
+2. 如有 API 变化，同步 `API.md`；如有标准变化，同步 `INTEGRATION_STANDARD.md`。按 `docs/README.md` 的维护规则核对现行文档，新增发布审阅写入 `docs/RELEASE_x.y.z_REVIEW.md` 并登记到 `docs/ARCHIVE.md`，既有历史快照不改写。
+3. 跑完整构建门禁（`ENGINEERING_RULES.md` §11）、Python 工具回归测试与 DEX 审计（§2.4）。
 4. `./gradlew publishAllPublicationsToProjectLocalRepository --no-daemon`，产物在 `build/repo`。
-5. 提交并推送，然后**打与 `lumen.version` 同名的 tag**：
-   `git tag x.y.z && git push origin x.y.z`，再 `gh release create x.y.z --title "LumenCoacervationEngine x.y.z"`。
-   - JitPack 按 tag 构建，`com.github.jichuo1.LumenCoacervationEngine:<模块>:x.y.z` 即坐标。
-   - **tag 必须等于 `lumen.version`**：不一致时产物会装进 `lumen.version` 的目录，按 tag 拉取会失败。
-   - **tag 推送后不可删除或移动**：移动后的 tag 不会被重新构建（已构建的产物会继续提供）。下文
-     “删除重建”指的是 JitPack 侧的**构建记录**而非 git tag——**失败**的构建记录随时可删除后重试；
-     已**成功**构建的版本不要删除（需要修复时发补丁版本；官方允许 7 天内重建，同样建议走补丁版本）。
-6. 验证 JitPack 构建：`bash tools/jitpack_ensure.sh x.y.z`，输出 “JitPack 构建验证通过” 才算发布完成。
-   JitPack 以请求触发为主（官方另有定期巡检可能提前补建，发布后主动请求一次以确保触发并核验）。
-   构建机解析插件的偶发失败（与代码无关，AGP 等版本在 Google Maven 一直可用）会留下
-   “Build failed” 记录并被缓存，直接重请求只会命中旧记录；脚本会触发构建、命中失败记录时删除并
-   重试（令牌取 `JITPACK_TOKEN`，缺省用 `gh auth token`），最后逐个核对各模块 pom 可下载。
-   重试耗尽时先做别的事、稍后重跑同一命令即可（故障窗口从几分钟到一小时以上不等，2026-10-12
-   实测有 4 轮重试全部撞在故障窗口内）。
+5. 提交并推送，然后**打与 `lumen.version` 同名的不可变 tag**：
+   `git tag x.y.z && git push origin x.y.z`，再按 `.github/workflows/release-assets.yml` 与 `demo.yml` 创建 Release 并附上库产物与四档冒烟验收后的演示包。
+   - **tag 必须等于 `lumen.version`**，且**推送后不可删除或移动**。
+6. 按 [CENTRAL_PUBLISHING.md](CENTRAL_PUBLISHING.md) 运行 `Central bundle` 工作流、本机 GPG 签名并在 Central Portal 发布到 **Maven Central（主分发渠道，`io.github.jichuo1:<模块>:x.y.z`）**；可选桥 `lumen-bridge-meguviz-android` 在 `-Plumen.meguviz=true` 下按同一规范单独发布。
+   - *历史渠道说明*：JitPack（`tools/jitpack_ensure.sh`）已不再作为推荐分发渠道，仅保留既有配置供历史版本兼容。

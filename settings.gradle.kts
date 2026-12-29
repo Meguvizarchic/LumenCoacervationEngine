@@ -34,6 +34,6 @@ include(":lumen-assets-lottie")
 include(":lumen-assets-pag")
 include(":lumen-assets-rive")
 
-// 可选：Meguviz 家族桥（docs/MEGUVIZ_BRIDGE.md）。Meguviz 1.2.0 上 Maven Central 之前默认不进构建，
-// CI、JitPack 与不用 Meguviz 的宿主不受影响；本地联调用 -Plumen.meguviz=true，并以家族 init 脚本解析 staging。
+// 可选：Meguviz 家族桥（docs/MEGUVIZ_BRIDGE.md）。默认不进主构建以保持不用 Meguviz 的宿主零依赖；
+// 本地联调与 CI `meguviz-bridge` 任务通过 -Plumen.meguviz=true 纳入构建。
 if (providers.gradleProperty("lumen.meguviz").orNull == "true") include(":lumen-bridge-meguviz-android")

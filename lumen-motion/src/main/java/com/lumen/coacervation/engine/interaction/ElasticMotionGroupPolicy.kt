@@ -77,10 +77,19 @@ public object ElasticMotionGroupPolicy {
      * 与形变组本身相交的兄弟（叠放、浮层）不在任何方向上，忽略。坐标都是父容器坐标（含平移）。
      * [siblings] 每 4 个数一组：left, top, right, bottom。
      */
-    fun neighborGaps(left: Float, top: Float, right: Float, bottom: Float, siblings: FloatArray, out: FloatArray) {
+    fun neighborGaps(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        siblings: FloatArray,
+        out: FloatArray,
+        activeLength: Int = siblings.size
+    ) {
         out.fill(Float.POSITIVE_INFINITY)
+        val bound = minOf(activeLength, siblings.size)
         var i = 0
-        while (i + 3 < siblings.size) {
+        while (i + 3 < bound) {
             val sl = siblings[i]
             val st = siblings[i + 1]
             val sr = siblings[i + 2]

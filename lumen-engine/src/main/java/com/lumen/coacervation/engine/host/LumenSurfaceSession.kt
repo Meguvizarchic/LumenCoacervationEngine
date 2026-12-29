@@ -66,7 +66,12 @@ import java.util.IdentityHashMap
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
-/** A reversible local session. It never changes a root background, hierarchy, Window or preferences. */
+/**
+ * A reversible local session. It never changes a root background, hierarchy, Window or preferences.
+ *
+ * Activity 宿主推荐用 [forActivity] 自动随销毁关闭，刷新表面直接调用幂等 [ensure] / [ensureSource]；
+ * **请勿**将 [LumenSurfaceBinding] 或引擎背景 `Drawable` 作为 `WeakHashMap<View, *>` 的值缓存（会经会话与回调链形成强引用泄漏环）。
+ */
 @MainThread
 public class LumenSurfaceSession @JvmOverloads constructor(
     context: Context,
@@ -136,13 +141,16 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public fun bind(view: View, surface: LumenSurfaceOptions = LumenSurfaceOptions(), source: View? = null): LumenSurfaceBinding =
         bindSource(view, surface, source?.let(::ViewContentSource))
 
+    /** 使用自定义 [LumenContentSource]（如 [LumenViewportContentSource]）绑定可逆背景，使用默认增强选项。 */
     public fun bindSource(view: View, surface: LumenSurfaceOptions, source: LumenContentSource?): LumenSurfaceBinding {
         return bindSource(view,surface,source,LumenSurfaceEnhancements.DEFAULT)
     }
 
+    /** [bind] 的局部视效增强重载（四角轮廓、融合、按压、光源、渐进模糊等）；[source] 不得包含 [view]。 */
     public fun bind(view: View,surface: LumenSurfaceOptions,source: View?,enhancements: LumenSurfaceEnhancements): LumenSurfaceBinding =
         bindSource(view,surface,source?.let(::ViewContentSource),enhancements)
 
+    /** [bindSource] 的局部视效增强重载；自定义 [source] 必须排除注入的目标表面。 */
     public fun bindSource(view: View,surface: LumenSurfaceOptions,source: LumenContentSource?,enhancements: LumenSurfaceEnhancements): LumenSurfaceBinding {
         if (closed) return LumenSurfaceBinding(null, -1L)
         checkMain()
@@ -484,11 +492,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entry.invalidateFrame()
     }
 
+    /** 注册状态回调（异步合并并在 draw/layout 栈外派发，不暴露用户内容、路径或 View）；传 `null` 解除监听。 */
     public fun setListener(value: LumenSurfaceListener?) {
         if (closed) return
         checkMain(); listener = value
     }
 
+    /** 实时切换调色板并推进配色代次，无需重建 Activity；关闭后为空操作。 */
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
@@ -511,6 +521,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         registerTrim()
     }
 
+    /** 通知所有采样内容源已发生变化，标记来源脏并失效绑定帧（同时解除内存释放冻结）。 */
     public fun notifyContentChanged() {
         if (closed) return
         checkMain(); memoryReleased = false
@@ -582,6 +593,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         // Neither source recording nor footprint publication belongs to a scroll callback.
     }
 
+    /** 暂停全部表面采样并释放 GPU 节点（不销毁绑定与配置），适用于页面切后台；幂等。 */
     public fun pause() {
         if (closed || paused) return
         checkMain(); paused = true
@@ -590,6 +602,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entries.forEach { it.releaseGpu(); it.resetState(LumenSurfaceFailure.PAUSED); it.invalidateFrame() }
     }
 
+    /** 恢复采样并解除暂停/内存释放标记，下一帧按需重新录制；关闭后为空操作。 */
     public fun resume() {
         if (closed) return
         checkMain(); paused = false; memoryReleased = false
@@ -605,12 +618,14 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         entries.forEach { it.releaseGpu(); it.resetState(LumenSurfaceFailure.MEMORY_PRESSURE); it.invalidateFrame() }
     }
 
+    /** 返回会话级只读诊断快照（关闭/暂停态、绑定数量、各后端绘制计数、最近失败原因与配色代次）。 */
     public fun diagnostics(): LumenSurfaceDiagnostics {
         if (!closed) checkMain()
         return LumenSurfaceDiagnostics(closed, paused, entries.size, gpuDraws, softwareDraws, staticDraws,
             retiredRecordings + groups.sumOf { it.recordings + it.retiredSoftware + it.sampler.recordings }, firstDraws, lastFailure, paletteGeneration)
     }
 
+    /** 返回会话级图形性能计数器快照（录制/效果构建/着色器编译次数、软件预算占用与像素规模）。 */
     public fun performanceDiagnostics(): LumenSurfacePerformance {
         if(!closed)checkMain()
         val total=LumenGraphicsCounters().apply { absorb(retiredGraphics) }
@@ -918,7 +933,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
 
     public companion object {
         /**
-         * 一行创建随 [activity] 生命周期管理的局部会话（未发布）：配色默认取 Activity 当前深浅色下的
+         * 一行创建随 [activity] 生命周期管理的局部会话（自 1.6.2）：配色默认取 Activity 当前深浅色下的
          * [LumenPalette.neutral]，Activity 销毁时引擎自动 [close]，宿主不必在 onDestroy 里关闭会话。
          *
          * 自动关闭发生在 `super.onDestroy()` 内部（Application 分发 onActivityDestroyed 时），晚于宿主自己
@@ -951,7 +966,10 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         private var trackedEpochs=snapshotEpochs()
         private fun snapshotEpochs()=LongArray(trackedSources.size){isolate {trackedSources[it].sourceEpoch}.getOrDefault(-1L)}
         private fun dependenciesChanged(): Boolean {
-            for(i in 0 until trackedSources.size)if(isolate {trackedSources[i].sourceEpoch}.getOrDefault(-1L)!=trackedEpochs[i])return true
+            for (i in 0 until trackedSources.size) {
+                val epoch = try { trackedSources[i].sourceEpoch } catch (error: Throwable) { rethrowIfFatal(error); -1L }
+                if (epoch != trackedEpochs[i]) return true
+            }
             return false
         }
         var declaredEpoch=isolate {(source as? LumenVersionedContentSource)?.sourceEpoch?:0L}.getOrDefault(0L)
@@ -1030,8 +1048,15 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             }
             observer = null
         }
+        private var lostFocus = false
         override fun onWindowFocusChanged(hasFocus: Boolean) {
             if (closed) return
+            if (!hasFocus) {
+                lostFocus = true
+            } else if (lostFocus) {
+                lostFocus = false
+                if (!paused && memoryReleased) memoryReleased = false
+            }
             dirty = true
             for (i in 0 until entries.size) if (entries[i].group === this) entries[i].invalidateFrame()
         }
@@ -1165,7 +1190,12 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             for (i in 0 until entries.size) {
                 val entry = entries[i]
                 val host = entry.host.get() ?: continue
-                if (entry.group !== this || !entry.config.enabled || !entry.config.sampling.enabled ||
+                if (entry.group !== this) continue
+                if (entry.paintedAtZeroAlpha && entry.target.alpha > 0f) {
+                    entry.paintedAtZeroAlpha = false
+                    entry.invalidateFrame()
+                }
+                if (!entry.config.enabled || !entry.config.sampling.enabled ||
                     entry.config.material == LumenSurfaceMaterial.STATIC || entry.config.opacity == 0f) continue
                 // A clear surface (zero backdrop weight) needs no content recording.
                 if (!entry.needsBackdrop()) continue
@@ -1252,7 +1282,10 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             capture = null; dirty = true; budgetRejected = false
             captureGeometry.clear()
         }
-        fun release() { timeline.sourceChanged();releaseGpu(); sampler.suspend(); autoSuspended = true }
+        fun release() {
+            main.removeCallbacks(trailing); trailingPosted = false
+            timeline.sourceChanged(); releaseGpu(); sampler.suspend(); autoSuspended = true
+        }
         fun close() {
             unobserve(); main.removeCallbacks(trailing)
             source.coordinateView.removeOnAttachStateChangeListener(this)
@@ -1435,9 +1468,12 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         /** Uptime of the last weight change; the settle runnable is posted once and re-arms itself (no per-frame post). */
         private var materialChangedAt = 0L
         private var settlePosted = false
+        /** True when a live-sampling surface recorded static fallback at target.alpha <= 0f on a hardware Canvas. */
+        var paintedAtZeroAlpha = false
         val materialSettle: Runnable = object : Runnable {
             override fun run() {
                 settlePosted = false
+                if (closed || detached || paused) return
                 val wait = materialChangedAt + MaterialOpacityPolicy.SETTLE_MILLIS - SystemClock.uptimeMillis()
                 if (wait > 0L) { settlePosted = true; main.postDelayed(this, wait); return }
                 if (materialSettled) return
@@ -1454,7 +1490,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         /** Next blur level to pre-compile, counting down; 0 = nothing (never requested, or done). */
         var warmLevel = 0
         private var warmRequested = false
-        val warmStep = Runnable { invalidateFrame() }
+        val warmStep = Runnable { if (!closed && !detached && !paused) invalidateFrame() }
         fun requestWarm() {
             if (warmRequested) return
             warmRequested = true
@@ -1735,7 +1771,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         }
         override fun onBoundsChange(bounds: Rect) {
             rectangle.set(bounds)
-            val r = entry.config.radiusDp * density
+            val r = entry.appearance.radiusDp * density
             if (clipLeft != bounds.left || clipTop != bounds.top || clipRight != bounds.right ||
                 clipBottom != bounds.bottom || clipRadius != r
             ) {
@@ -1749,12 +1785,18 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         override fun draw(canvas: Canvas) {
             val host = entry.host.get() ?: return
             val c = entry.appearance
-            if (recordingDepth > 0 || closed || entry.detached || !options.enabled || !c.enabled || c.opacity == 0f || entry.target.alpha <= 0f || bounds.isEmpty) return
-            var reason = when { !c.sampling.enabled || c.material == LumenSurfaceMaterial.STATIC || c.sampling.backend == LumenSurfaceBackend.STATIC -> LumenSurfaceFailure.NONE; paused -> LumenSurfaceFailure.PAUSED; memoryReleased -> LumenSurfaceFailure.MEMORY_PRESSURE; else -> failure(host, entry) }
+            if (recordingDepth > 0 || closed || entry.detached || !options.enabled || !c.enabled || c.opacity == 0f || alphaValue == 0 || bounds.isEmpty) return
+            val hiddenTarget = entry.target.alpha <= 0f
+            // Software canvases do not defer View.alpha to RenderNode: skip drawing completely to avoid ghosts.
+            // Hardware canvases still record static fallback so subsequent View.animate().alpha(1f) fades in cleanly.
+            if (hiddenTarget && !canvas.isHardwareAccelerated) return
+            val liveConfigured = c.sampling.enabled && c.material != LumenSurfaceMaterial.STATIC && c.sampling.backend != LumenSurfaceBackend.STATIC
+            entry.paintedAtZeroAlpha = hiddenTarget && liveConfigured
+            var reason = when { !liveConfigured -> LumenSurfaceFailure.NONE; paused -> LumenSurfaceFailure.PAUSED; memoryReleased -> LumenSurfaceFailure.MEMORY_PRESSURE; else -> failure(host, entry) }
             var backend = LumenSurfaceBackend.STATIC
             val alpha = c.opacity * alphaValue / 255f * entry.drawAlpha
             val backdropAlpha = alpha * c.backdropOpacity * entry.materialBackdrop
-            val nativeOk = reason == LumenSurfaceFailure.NONE && entry.nativeEligible(canvas.isHardwareAccelerated, alpha)
+            val nativeOk = !hiddenTarget && reason == LumenSurfaceFailure.NONE && entry.nativeEligible(canvas.isHardwareAccelerated, alpha)
             if (!nativeOk) entry.leaveNative()
             var visibleEffect = false
             var enhancedPainted=false
@@ -1768,7 +1810,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                 } else if(!entry.enhanced())canvas.clipPath(clip)
             }
             try {
-                if (reason == LumenSurfaceFailure.NONE && c.sampling.enabled && c.material != LumenSurfaceMaterial.STATIC &&
+                if (!hiddenTarget && reason == LumenSurfaceFailure.NONE && c.sampling.enabled && c.material != LumenSurfaceMaterial.STATIC &&
                     c.sampling.backend != LumenSurfaceBackend.STATIC && entry.needsBackdrop()) {
                     val group = entry.group!!
                     if (group.failed) reason = LumenSurfaceFailure.GPU_FAILED
@@ -1796,15 +1838,13 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                                         val program=entry.direct?:LumenSurfaceEffectFactory.direct(entry.graphics).also {entry.direct=it}
                                         entry.frame.rtl=entry.target.layoutDirection==View.LAYOUT_DIRECTION_RTL
                                         updateNormalTransform(host)
-                                        val effectiveDirect = if (entry.tintOpacityOverride.isFinite())
-                                            c.copy(tintOpacity = entry.effectiveTintOpacity(), fallbackTintOpacity = entry.effectiveFallbackTintOpacity())
-                                        else c
-                                        enhancedPainted=program.draw(canvas,rectangle,effectiveDirect,entry.enhancements,entry.frame,palette,density,clear,
+                                        enhancedPainted=program.draw(canvas,rectangle,c,entry.enhancements,entry.frame,palette,density,clear,
                                             weak,strong,
                                             rawScale,rawMargin,rawWidth,rawHeight,alpha,detail,
                                             // The shader thins the blur itself, so it takes the radius-path weight.
                                             if(entry.appearance.sampling.blurEnabled)entry.materialRadiusBackdrop else entry.materialBackdrop,
-                                            entry.materialFill,entry.materialEdge,entry.materialShadow,entry.materialBlur)
+                                            entry.materialFill,entry.materialEdge,entry.materialShadow,entry.materialBlur,
+                                            entry.effectiveTintOpacity())
                                         if(enhancedPainted){entry.gpuPixels=execution;backend=LumenSurfaceBackend.GPU;gpuDraws++}
                                     }catch(error:Throwable){rethrowIfFatal(error,allowLinkageError=true);entry.gpuFailed=true;entry.direct?.discard();entry.direct=null;reason=LumenSurfaceFailure.GPU_FAILED}
                                 }
@@ -1916,9 +1956,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                     }
                 }
                 // A clear (zero backdrop weight) dynamic surface is intentionally unsampled, not pending.
-                val clearGlass = !entry.needsBackdrop() && c.sampling.enabled && c.material != LumenSurfaceMaterial.STATIC &&
-                    c.sampling.backend != LumenSurfaceBackend.STATIC
-                if (backend == LumenSurfaceBackend.STATIC) {
+                val clearGlass = !entry.needsBackdrop() && liveConfigured
+                if (!hiddenTarget && backend == LumenSurfaceBackend.STATIC) {
                     staticDraws++
                     if (reason == LumenSurfaceFailure.NONE && c.sampling.enabled && c.material != LumenSurfaceMaterial.STATIC &&
                         c.sampling.backend != LumenSurfaceBackend.STATIC && !clearGlass) reason = LumenSurfaceFailure.FRAME_PENDING
@@ -1978,13 +2017,15 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                 else if(entry.stateBackend==LumenSurfaceBackend.GPU){val pad=entry.requiredBounds.left;rectangle.offset(pad,pad)}
                 drawRegion(rectangle,Color.CYAN);drawRegion(entry.outputBounds,Color.BLUE);rectangle.set(bounds)
             }
-            entry.report(backend, reason, (canvas.isHardwareAccelerated || !host.isHardwareAccelerated) && visibleEffect && entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f)
-            if (canvas.isHardwareAccelerated && backend != LumenSurfaceBackend.STATIC && visibleEffect &&
-                entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f) {
-                val group = entry.group
-                if (group != null && (sampleGeometryReady || entry.sourceToTargetFromGroup(group, sampleMatrix))) {
-                    if (!sampleGeometryReady) sampleMatrix.getValues(scrollGeometryValues)
-                    entry.scrollGeometry.record(scrollGeometryValues)
+            if (!hiddenTarget) {
+                entry.report(backend, reason, (canvas.isHardwareAccelerated || !host.isHardwareAccelerated) && visibleEffect && entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f)
+                if (canvas.isHardwareAccelerated && backend != LumenSurfaceBackend.STATIC && visibleEffect &&
+                    entry.target.isShown && entry.target.isAttachedToWindow && alpha > 0f) {
+                    val group = entry.group
+                    if (group != null && (sampleGeometryReady || entry.sourceToTargetFromGroup(group, sampleMatrix))) {
+                        if (!sampleGeometryReady) sampleMatrix.getValues(scrollGeometryValues)
+                        entry.scrollGeometry.record(scrollGeometryValues)
+                    }
                 }
             }
         }
@@ -2078,34 +2119,56 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     }
 }
 
-/** A binding owns only the background it installed. Closing it cannot undo an unrelated host change. */
+/**
+ * A binding owns only the background it installed. Closing it cannot undo an unrelated host change.
+ *
+ * **请勿**将本绑定作为 `WeakHashMap<View, *>` 的值缓存（会经所属会话与背景回调链反向强引用目标 View 形成泄漏环）；
+ * 重复刷新请直接使用 [LumenSurfaceSession.ensure] / [LumenSurfaceSession.ensureSource]。
+ */
 @MainThread
 public class LumenSurfaceBinding internal constructor(session: LumenSurfaceSession?, public val id: Long) : AutoCloseable,
     LumenMaterialOpacityTarget {
     private val session = WeakReference(session)
+    /** 本绑定是否仍在所属会话中处于活动状态；解绑或会话关闭后为 `false`。 */
     public val isBound: Boolean get()=session.get()?.isBound(id)==true
     /** Draw-only bindings share the View renderer without installing a background. */
     public fun draw(canvas: Canvas) { session.get()?.draw(id, canvas) }
+    /** 仅通知本绑定对应的表面位置变化，触发下次绘制重算几何。 */
     public fun notifyPositionChanged() { session.get()?.positionChanged(id) }
+    /** 就地更新表面外观与采样选项；选项逐字段相等时为空操作。 */
     public fun update(options: LumenSurfaceOptions) { session.get()?.update(id, options) }
+    /** 就地更新局部视效增强选项（四角轮廓、融合、按压、光源、渐进模糊等）。 */
     public fun updateEnhancements(options: LumenSurfaceEnhancements) { session.get()?.updateEnhancements(id, options) }
+    /** 返回本绑定当前的采样/输出边界调试快照；未绑定或关闭时返回 `null`。 */
     public fun samplingRegions(): LumenSurfaceSamplingRegions? = session.get()?.regions(id)
+    /** 更新局部按压光晕的触点像素坐标 `(x, y)` 与压力值 `pressure`（`0..1`）。 */
     public fun setPressPixels(x: Float,y: Float,pressure: Float) {session.get()?.updatePress(id,x,y,pressure)}
+    /** 更新单/双自定义圆角矩形形状的像素坐标（供融合背景等动态几何驱动）。 */
     public fun setShapesPixels(ax: Float,ay: Float,aw: Float,ah: Float,bx: Float,by: Float,bw: Float,bh: Float,secondShape: Boolean) {session.get()?.updateShapes(id,ax,ay,aw,ah,bx,by,bw,bh,secondShape)}
+    /** 清除自定义形状，恢复跟随宿主 View 完整边界。 */
     public fun clearCustomShapes(){session.get()?.clearShapes(id)}
+    /** 覆盖局部光源方向向量 `(x, y, z)`（`z >= 0`，内部自动归一化）。 */
     public fun setLightDirection(x: Float,y: Float,z: Float) {session.get()?.updateLight(id,x,y,z)}
+    /** 设置增强效果的帧时钟（纳秒）；`manual = true` 供固定步进测试与确定性回放使用。 */
     public fun setFrameTimeNanos(now: Long,manual: Boolean) {session.get()?.frameTime(id,now,manual)}
+    /** 在表面本地像素坐标 `(x, y)` 处发射一次按压涟漪。 */
     public fun emitRipplePixels(x: Float,y: Float) {session.get()?.ripple(id,x,y)}
+    /** 立即清除进行中的按压与涟漪等瞬态增强效果。 */
     public fun clearTransientEffects() {session.get()?.clearTransient(id)}
+    /** 传入外部质量/温控压力提示（`0..1`，值越大越倾向降低开销）。 */
     public fun setQualityPressure(pressure: Float) {session.get()?.qualityHint(id,pressure)}
+    /** 返回本绑定的只读状态诊断快照（请求/实际材质、后端、失败原因、可见帧标记）；已解绑或关闭时为 `null`。 */
     public fun diagnostics(): LumenSurfaceState? = session.get()?.state(id)
     /**
      * Opt in to the CURRENT render target's already drawn pixels on Android 37.2+, rather than a
      * selectable content source. Only basic, opaque, untransformed FROSTED View backgrounds qualify.
      * The bound View source remains the explicit GPU/software fallback. Custom sources and composites
      * retain explicit sampling. The caller owns drawing order and render-target/layer semantics.
+     *
+     * 可在 API 27+ 无条件直接调用，低版本或不满足条件时引擎自动安全回退，无需宿主手写 `@RequiresApi(37)` 门禁。
      */
     public fun setRenderTargetBackdropEnabled(enabled: Boolean) { session.get()?.setRenderTargetBackdropEnabled(id, enabled) }
+    /** 返回 API 37.2 原生 render-target backdrop 状态快照；已解绑或关闭时为 `null`。 */
     public fun renderTargetBackdropState(): LumenRenderTargetBackdropState? = session.get()?.renderTargetBackdropState(id)
     /** Keeps the legibility declared last (AUTO until one is declared), like the Fluent and Prism controls. */
     override fun setMaterialOpacity(value: Float) { session.get()?.setMaterialOpacity(id, value, null) }

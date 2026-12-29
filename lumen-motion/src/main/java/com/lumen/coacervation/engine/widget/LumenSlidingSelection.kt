@@ -47,9 +47,10 @@ import kotlin.math.roundToInt
  * choice.select(savedIndex, animate = false)
  * ```
  *
- * 选项由宿主构造；本控件接管选项的点击（选中后回调 [onSelect]），并维护 `isSelected` 供无障碍朗读。
+ * 选项由宿主构造；本控件接管选项的点击（选中后回调 [onSelect]，滑行动画落定后回调 [onSelectSettled]），并维护 `isSelected` 供无障碍朗读。
+ * 主题/配色变更后可调用 [refreshHighlights] 按当前覆盖权重重推一遍所有选项高亮，无需重新设置监听器。
  *
- * @param indicatorBackground 选中框的表面，通常是 `lumen.selectionBackground(...)`。圆角应与选项的涟漪一致。
+ * @param indicatorBackground 选中框的表面，通常是 `lumen.selectionBackground(...)`；仅需文字高亮驱动时可传 `null`（默认）。圆角应与选项的涟漪一致。
  * @param orientation 选项排列方向：[LinearLayout.VERTICAL]（默认）或 [LinearLayout.HORIZONTAL]。
  */
 @MainThread
@@ -86,11 +87,15 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     }
 
     private var highlightListener: OnHighlightListener? = null
+    /** 选中框与目标选项几何回调（原始类型参数，供 `LumenFusedSelection` 等局部融合背景驱动，逐帧零装箱）。 */
     public fun interface OnGeometryListener {
+        /** 汇报当前选中框矩形 `(left, top, right, bottom)`、目标项矩形 `(targetLeft..targetBottom)` 及是否处于运动/变换态 [moving]。 */
         public fun onGeometry(left: Float,top: Float,right: Float,bottom: Float,targetLeft: Float,targetTop: Float,targetRight: Float,targetBottom: Float,moving: Boolean)
     }
     private var geometryListener: OnGeometryListener?=null
+    /** 返回当前注册的几何监听器，未设置时为 `null`。 */
     public fun getOnGeometryListener(): OnGeometryListener? = geometryListener
+    /** 设置选中框几何监听器并立即按当前布局上报一次几何。 */
     public fun setOnGeometryListener(listener: OnGeometryListener?) {geometryListener=listener;reportGeometry()}
     private fun reportGeometry(){
         if(!hasRendered||selectedIndex<0||geometryListener==null)return

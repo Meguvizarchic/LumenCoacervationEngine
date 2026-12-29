@@ -12,6 +12,7 @@ package com.lumen.coacervation.engine.bridge.meguviz.android
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Handler
 import android.os.Looper
 import com.lumen.coacervation.engine.LumenEngine
 import com.lumen.coacervation.engine.host.LumenSurfaceSession
@@ -20,6 +21,8 @@ import com.lumen.coacervation.engine.model.LumenPalette
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver
 import io.github.jichuo1.meguviz.android.window.WindowSession
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.LongConsumer
 
 /**
@@ -34,8 +37,8 @@ import java.util.function.LongConsumer
  * - 只能在窗口会话的所有者线程（主线程）调用；窗口会话已关闭或不再接受登记时抛 [IllegalStateException]，
  *   不会留下无人关闭的会话。
  *
- * 暂停与恢复仍由宿主决定（`LumenSurfaceSession.pause()` / `resume()`）：`WindowSession` 在 1.2.0 中没有
- * 可订阅的可见性事件，本桥不猜测宿主的可见性语义；通过 [Activity.openLumenSurfaces] 打开时会自动跟随 `Lifecycle` 启停。
+ * 暂停与恢复仍由宿主决定（`LumenSurfaceSession.pause()` / `resume()`）：基于当前依赖基线（MeguvizAndroid 1.2.0），
+ * 本桥不猜测宿主的可见性语义；通过 [Activity.openLumenSurfaces] 打开时会自动跟随 `Lifecycle` 启停。
  */
 @JvmOverloads
 public fun WindowSession.openLumenSurfaces(
@@ -67,13 +70,18 @@ public fun WindowSession.openLumenSurfaces(
  * 随窗口会话关闭自动反注册，也可提前调用返回的 [Registration.close] 解除。
  *
  * - **API < 37.2 或系统无 `MemoryBudgetManager` 时**：安全返回 `null`，零额外分配、零异常；
+ * - **线程模型（防主线程 ANR）**：必须在窗口会话所有者线程（主线程）调用；[looper] 既可保持默认主 [Looper]，
+ *   也可传入宿主维护的后台 `HandlerThread.looper`（Android 17.2+ 官方推荐，避免内存回收期系统持锁阻塞主线程）。
+ *   回调先在 [looper] 线程读取 `snapshot()`，再切回窗口会话所有者线程执行分级释放与 [onOverBudget] 回调；
+ *   关闭反注册亦自动投递回 [looper] 线程执行，确保满足 `MemoryBudgetObserver` 的线程封闭契约。
  * - **分级释放**：
+ *   - 平台 `OnOverBudgetListener.onOverBudget(long)` 实传触发上限 `budgetBytes`，本桥从 `snapshot()` 读取真实
+ *     `processUsageBytes` / `packageUsageBytes` 与预算分母比对；
  *   - 传入局部 [session] 且首次轻度超限（进程与包占用均低于预算的 115%）时，先调用 `session.releaseGraphics()`
  *     只释放当前窗口图形资源，避免一窗超限误伤其他窗口；
- *   - 重度超限（≥ 115%）、缺少预算分母、连续再次超限，或未指定 [session] 时，升级为 [LumenEngine.releaseGraphics]
- *     释放全进程图形资源；
- *   - 释放后再回调可选的 [onOverBudget]（传入平台原始 `usageBytes`），方便宿主共用同一条系统监听联动释放自身缓存。
- * - 必须在窗口会话所有者线程（主线程）调用，且 [looper] 必须为主 [Looper]，确保关闭反注册与图形释放同线程安全。
+ *   - 重度超限（≥ 115%）、缺少真实用量或预算分母、连续再次超限，或未指定 [session] 时，升级为
+ *     [LumenEngine.releaseGraphics] 释放全进程图形资源；
+ *   - 释放后在主线程回调可选的 [onOverBudget]（传入平台原始 `budgetBytes`），方便宿主联动释放自身缓存。
  */
 @JvmOverloads
 public fun WindowSession.bindLumenMemoryBudget(
@@ -82,49 +90,56 @@ public fun WindowSession.bindLumenMemoryBudget(
     session: LumenSurfaceSession? = null,
     onOverBudget: ((Long) -> Unit)? = null
 ): Registration? {
-    dispatcher().checkOwner()
-    require(looper === Looper.getMainLooper()) {
-        "bindLumenMemoryBudget requires Looper.getMainLooper() so WindowSession teardown and LumenEngine.releaseGraphics() share the owner thread"
-    }
+    val ownerDispatcher = dispatcher()
+    ownerDispatcher.checkOwner()
     val lifecycle = lifecycle()
     check(!lifecycle.isClosed && !lifecycle.admissionClosed()) { "WindowSession is closed" }
     val host = context ?: checkNotNull(window()) { "WindowSession has no window" }.context
     val escalator = MemoryBudgetEscalator(hasScopedSession = session != null)
-    var released = false
-    var observerRef: MemoryBudgetObserver? = null
-    val observer = MemoryBudgetObserver.observeProcess(host, looper, LongConsumer { usageBytes ->
-        if (released || lifecycle.isClosed || lifecycle.admissionClosed()) return@LongConsumer
-        val current = observerRef ?: return@LongConsumer
-        val snapshot = try {
-            current.snapshot()
-        } catch (error: Throwable) {
-            if (isFatalBridgeError(error)) throw error
-            null
-        }
-        val action = escalator.classify(
-            usageBytes = usageBytes,
-            processBudgetBytes = snapshot?.processBudgetBytes ?: 0L,
-            packageUsageBytes = snapshot?.packageUsageBytes ?: 0L,
-            packageBudgetBytes = snapshot?.packageBudgetBytes ?: 0L
-        )
-        when (action) {
-            MemoryBudgetAction.SESSION_GRAPHICS -> {
+    val released = AtomicBoolean(false)
+    val observerRef = AtomicReference<MemoryBudgetObserver?>(null)
+    val observer = MemoryBudgetObserver.observeProcess(host, looper, LongConsumer { budgetBytes ->
+        handleOverBudgetEvent(
+            budgetBytes = budgetBytes,
+            released = released,
+            lifecycle = lifecycle,
+            ownerDispatcher = ownerDispatcher,
+            escalator = escalator,
+            readSnapshot = {
+                observerRef.get()?.snapshot()?.let { snap ->
+                    MemoryBudgetReading(
+                        processBudgetBytes = snap.processBudgetBytes,
+                        processUsageBytes = snap.processUsageBytes,
+                        packageBudgetBytes = snap.packageBudgetBytes,
+                        packageUsageBytes = snap.packageUsageBytes
+                    )
+                }
+            },
+            releaseScoped = {
                 if (session != null && !session.isClosed) session.releaseGraphics()
                 else LumenEngine.releaseGraphics()
-            }
-            MemoryBudgetAction.PROCESS_GRAPHICS -> LumenEngine.releaseGraphics()
-        }
-        onOverBudget?.invoke(usageBytes)
+            },
+            releaseProcess = { LumenEngine.releaseGraphics() },
+            onOverBudget = onOverBudget
+        )
     }) ?: return null
-    observerRef = observer
+    observerRef.set(observer)
     val closeObserver = Runnable {
-        if (released) return@Runnable
-        released = true
-        val active = observerRef
-        observerRef = null
-        active?.close()
+        if (!released.compareAndSet(false, true)) return@Runnable
+        val active = observerRef.getAndSet(null) ?: return@Runnable
+        if (Looper.myLooper() === looper) {
+            active.close()
+        } else {
+            Handler(looper).post {
+                try {
+                    active.close()
+                } catch (error: Throwable) {
+                    if (isFatalBridgeError(error)) throw error
+                }
+            }
+        }
     }
-    val registration = Registration(dispatcher(), closeObserver)
+    val registration = Registration(ownerDispatcher, closeObserver)
     try {
         own(registration)
     } catch (failure: Throwable) {
@@ -137,6 +152,58 @@ public fun WindowSession.bindLumenMemoryBudget(
         throw primary
     }
     return registration
+}
+
+internal class MemoryBudgetReading(
+    val processBudgetBytes: Long,
+    val processUsageBytes: Long,
+    val packageBudgetBytes: Long,
+    val packageUsageBytes: Long
+)
+
+/**
+ * 内存超限回调入口（运行在观察器注册时的 [Looper] 线程，可能是后台 `HandlerThread`）：
+ * - 在调用方线程仅判线程安全的 [released] 与 `lifecycle.admissionClosed()`，绝不调用要求所有者线程的
+ *   `lifecycle.isClosed`；
+ * - 在观察器线程读取 [readSnapshot]，再经 [ownerDispatcher] 切回窗口所有者线程做分级判定、图形释放与宿主回调。
+ */
+internal fun handleOverBudgetEvent(
+    budgetBytes: Long,
+    released: AtomicBoolean,
+    lifecycle: io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope,
+    ownerDispatcher: io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher,
+    escalator: MemoryBudgetEscalator,
+    readSnapshot: () -> MemoryBudgetReading?,
+    releaseScoped: () -> Unit,
+    releaseProcess: () -> Unit,
+    onOverBudget: ((Long) -> Unit)?
+) {
+    if (released.get() || lifecycle.admissionClosed()) return
+    val snapshot = try {
+        readSnapshot()
+    } catch (error: Throwable) {
+        if (isFatalBridgeError(error)) throw error
+        null
+    }
+    val processUsageBytes = snapshot?.processUsageBytes ?: 0L
+    val processBudgetBytes = snapshot?.processBudgetBytes?.takeIf { it > 0L } ?: budgetBytes
+    val packageUsageBytes = snapshot?.packageUsageBytes ?: 0L
+    val packageBudgetBytes = snapshot?.packageBudgetBytes ?: 0L
+    val deliver = Runnable {
+        if (released.get() || lifecycle.isClosed || lifecycle.admissionClosed()) return@Runnable
+        val action = escalator.classify(
+            usageBytes = processUsageBytes,
+            processBudgetBytes = processBudgetBytes,
+            packageUsageBytes = packageUsageBytes,
+            packageBudgetBytes = packageBudgetBytes
+        )
+        when (action) {
+            MemoryBudgetAction.SESSION_GRAPHICS -> releaseScoped()
+            MemoryBudgetAction.PROCESS_GRAPHICS -> releaseProcess()
+        }
+        onOverBudget?.invoke(budgetBytes)
+    }
+    if (ownerDispatcher.isOwnerThread()) deliver.run() else ownerDispatcher.post(deliver)
 }
 
 internal enum class MemoryBudgetAction {

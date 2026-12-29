@@ -56,12 +56,14 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
     private fun frameTimeForBinding(now: Long): Long =
         if(clock is LumenFixedFrameClock)now.coerceAtLeast(0L) else sessionTimeNanos
 
+    /** 更新局部按压、光源配置及减少动效开关，并立即推进一帧；关闭后为空操作。 */
     public fun update(press: LumenLocalPressOptions,light: LumenSurfaceLightOptions,reduceMotion: Boolean=false) {
         if(closed)return
         this.press=press;this.light=light;reducedMotion=reduceMotion
         if(!press.enabled||reduceMotion)cancel()
         resetLight();advanceFrame()
     }
+    /** 转发宿主触摸事件以驱动按压光晕、涟漪与光源偏移；本方法不替换宿主监听器，也不消费点击。 */
     public fun observeTouch(event: MotionEvent) {
         if(closed||paused)return
         val view=host.get()?:return
@@ -141,12 +143,15 @@ public class LumenSurfaceInteraction @JvmOverloads constructor(
         if(closed||paused||scheduled||clock is LumenFixedFrameClock||!needsFrame())return
         host.get()?.let {scheduled=true;it.postOnAnimation(frame)}
     }
+    /** 取消进行中的按压/涟漪并复位光源方向；关闭后为空操作。 */
     public fun cancel(){
         if(closed)return
         pointer=-1;target=0f;spring.reset();lastRipple=Long.MIN_VALUE;lightSettling=false
         host.get()?.removeCallbacks(frame);scheduled=false;binding.clearTransientEffects();resetLight()
     }
+    /** 暂停交互观测并清理瞬态效果；关闭后为空操作。 */
     public fun pause(){if(closed)return;cancel();paused=true}
+    /** 恢复交互观测并重置帧时间戳；关闭后为空操作。 */
     public fun resume(){if(closed)return;paused=false;last=clock.nowNanos()}
     private fun resetLight(){
         lightSettling=false

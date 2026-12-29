@@ -132,6 +132,10 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
         if (live !== current && live.isAlive) live.removeOnPreDrawListener(preDraw)
     }
 
+    /**
+     * 登记需要可读性加厚补偿的深色表面 [view] 及其 [binding] 与基准 [options]。
+     * 若控制器已关闭、未启用采样/着色或表面为浅色，则移除已有登记并返回。
+     */
     public fun bind(view: View, binding: LumenSurfaceBinding, options: LumenSurfaceOptions) {
         val color = options.color ?: surfaceColor
         if (closed || !options.sampling.enabled || !options.tintEnabled || GlowLegibilityPolicy.encodedLuma(color) >= .5f) {
