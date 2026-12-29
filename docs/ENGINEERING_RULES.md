@@ -57,7 +57,7 @@ ART 执行 `check-cast` 和 `instance-of` 时，**先解析类型、再判断 nu
 | 28 | `LiquidImageDecoderApi28` |
 | 29 | `LiquidThermalMonitorApi29`、`AcrylicBlendApi29`（Fluent 亚克力的 `BlendMode.LUMINOSITY` / `COLOR`）、`DrawableSceneApi29`（共享 Drawable 的 RenderNode 录制与回放）；lumen-motion：`SystemGestureInsetsApi29`（系统手势边缘 inset 读取）、`AnimationMatrixApi29`（`PageTextChain` 内的视图动画矩阵隔离桥） |
 | 31 | `GlowContentCaptureApi31`、`GlowChromeGlassApi31`、`GlowChromeBlurApi31`、`BlurCapabilityProbeApi31`（API 31–32 模糊真实能力探测）、`LiquidBlurBackendApi31`、`LiquidChromeBackdropApi31`、`LiquidPerformanceHintApi31`、`FrostedChromeGlassApi31`、`SurfaceCaptureApi31`（局部视效会话的节点采样）；lumen-motion：`ScreenCornersApi31`（当前窗口的系统圆角） |
-| 33 | `LiquidRefractionBackendApi33`、`LiquidOpticalUniformsApi33`（`@file:JvmName` 门面，承载 `RuntimeShader.applyLiquidOpticalUniforms`）、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）、`SurfaceShaderPrewarmApi33`（进程级共享 AGSL 着色器空闲预热）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33` |
+| 33 | `LiquidRefractionBackendApi33`、`LiquidOpticalUniformsApi33`（`@file:JvmName` 门面，承载 `RuntimeShader.applyLiquidOpticalUniforms`）、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）、`SurfaceShaderPrewarmApi33`（进程级共享 AGSL 着色器空闲预热）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33`；lumen-compose：`ComposeAnimatorScaleApi33`（Compose 弹性动画时长倍率隔离读取） |
 | 34 | lumen-motion：`SliderHdrHighlightApi34`（滑块 HDR 高光：显示器 HDR/SDR 余量与扩展范围径向渐变） |
 | 37 | `RenderTargetBackdropApi37`（37.2 当前渲染目标的原生 backdrop；另有完整 SDK 版本门控，详见 [NATIVE_BACKDROP.md](NATIVE_BACKDROP.md)） |
 
@@ -69,10 +69,10 @@ grep -rhoE "(class|object) [A-Za-z0-9]+Api[0-9]+\b" lumen-*/src/main | sort -u
 
 ### 2.4 审计
 
-凡是改动涉及平台类型，都**必须**对一个包含引擎的 APK（例如 `sample` 的 debug 包）跑一次 DEX 审计：
+凡是改动涉及平台类型，都**必须**对一个包含引擎的 APK（例如 `sample` 的 debug 包）跑一次 DEX 审计（CI `.github/workflows/ci.yml` 的 `gate` 与 `meguviz-bridge` 任务已自动对两份 APK 执行此审计，优先对照 `android-37.2/data/api-versions.xml` 与 `build-tools/37.0.0/dexdump`）：
 
 ```bash
-python tools/audit_checkcast.py sample/build/outputs/apk/debug/sample-debug.apk "$ANDROID_HOME/platforms/android-37/data/api-versions.xml" "$ANDROID_HOME/build-tools/<版本>/dexdump" 27
+python3 tools/audit_checkcast.py sample/build/outputs/apk/debug/sample-debug.apk "$ANDROID_HOME/platforms/android-37.2/data/api-versions.xml" "$ANDROID_HOME/build-tools/37.0.0/dexdump" 27
 ```
 
 审计报告需要人工分类：
@@ -162,16 +162,17 @@ python tools/audit_checkcast.py sample/build/outputs/apk/debug/sample-debug.apk 
 
 ## 11. 构建门禁
 
-修改后在工程根目录运行：
+修改后在工程根目录运行基础门禁：
 
 ```bash
 ./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug --console=plain --no-daemon
 ```
 
-- 四个任务都必须通过，Lint 必须 0 错误。Demo 使用 release 测试变体，宿主接入契约通过 `:sample:testReleaseUnitTest` 验证。
+- 基础门禁任务全部通过，Lint 必须 0 错误。Demo 使用 release 测试变体，宿主接入契约通过 `:sample:testReleaseUnitTest` 验证。
+- 完整 CI 门禁（`.github/workflows/ci.yml`）在此基础上还校验：Python 工具回归测试（`tools/test_*.py`）、AAR／源码包与 `:sample:minifyReleaseWithR8 -Plumen.verifySampleR8=true`、七模块第三方声明（`tools/check_third_party_notices.py`）、§2.4 DEX 字节码审计（`tools/audit_checkcast.py`，`minSdk=27` 对照 API 37.2），以及 `-Plumen.meguviz=true` 的独立 `meguviz-bridge` 作业。
 - 配置缓存默认启用并严格检查兼容性；缓存输入、CI 任务图、APK 分发和设备协议验收见 [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md)。
 - 在 Windows 上一律加 `--no-daemon`：常驻的 daemon 可能产出陈旧的 APK，而安装命令照样返回成功。
-- 涉及平台类型的改动，再加跑 §2.4 的审计。
+- 涉及平台类型的改动，必须同步 §2.3 隔离类表并加跑 §2.4 的审计。
 
 ## 12. 录制 View 内容
 

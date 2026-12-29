@@ -1,12 +1,12 @@
 # 发布到 Maven Central
 
-本引擎通过 Maven Central（`io.github.jichuo1:<模块>:<版本>`）、JitPack（`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`）以及 Release 附件中的本地仓库包（`com.lumen.coacervation.engine:<模块>:<版本>`）分发。自 `1.6.2` 起，全套核心/扩展模块及可选 `lumen-bridge-meguviz-android` 均已发布到 Maven Central（使用已验证的命名空间 `io.github.jichuo1`）：
+本引擎以 **Maven Central（`io.github.jichuo1:<模块>:<版本>`）** 为主分发渠道，并随 GitHub Release 附带离线本地仓库包（`com.lumen.coacervation.engine:<模块>:<版本>`）；历史 JitPack 渠道不再作为推荐接入方式。自 `1.6.2` 起，全套核心/扩展模块及可选 `lumen-bridge-meguviz-android` 均已发布到 Maven Central（使用已验证的命名空间 `io.github.jichuo1`；当前 Central 已发布核心/扩展 9 模块为 `1.6.6`，可选 `lumen-bridge-meguviz-android` 为 `1.6.2`）：
 
 ```kotlin
 implementation("io.github.jichuo1:lumen-engine:1.6.6")
 ```
 
-仓库里的源码、默认 `lumen.group` 和 JitPack 坐标都不变；Central 的坐标只在构建时用 `-Plumen.group=io.github.jichuo1` 覆盖。
+仓库里的源码与默认本地 `lumen.group` 保持不变；Central 坐标只在构建时用 `-Plumen.group=io.github.jichuo1` 覆盖。
 
 > **工具边界**：`tools/central_bundle.py` 的 `MODULES` 当前默认打包 9 个不依赖 Meguviz 的模块（`lumen-engine`、`lumen-motion`、`lumen-controls`、`lumen-compose`、`lumen-effects`、`lumen-assets`、`lumen-assets-lottie`、`lumen-assets-pag`、`lumen-assets-rive`）；可选桥 `lumen-bridge-meguviz-android` 须额外打开 `-Plumen.meguviz=true` 构建并单独发布。
 

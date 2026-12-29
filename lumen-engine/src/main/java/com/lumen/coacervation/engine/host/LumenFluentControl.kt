@@ -39,6 +39,9 @@ import kotlin.math.max
  * The blurred backdrop comes from a host-owned [LumenSurfaceSession] sampling [source], which must not contain
  * [view] (the same rule as [LumenSurfaceSession.bind]). Without a session, the control shows Fluent's solid
  * fallback colour, exactly as WinUI does wherever acrylic is unavailable.
+ *
+ * 只需要无采样静态立体描边或静态背景时，请直接使用伴生工厂 [staticStrokeDrawable] / [staticBackgroundDrawable]，
+ * 无需构造临时 [View] 或托管 [close] 生命周期。
  */
 @MainThread
 public class LumenFluentControl @JvmOverloads constructor(
@@ -94,6 +97,7 @@ public class LumenFluentControl @JvmOverloads constructor(
         refreshPolicy()
     }
 
+    /** 更新亚克力与层级配置（模糊半径、圆角、阴影、回退策略等）；关闭后为空操作。 */
     public fun update(value: LumenFluentControlOptions) {
         if (closed) return
         checkMain()
@@ -134,6 +138,7 @@ public class LumenFluentControl @JvmOverloads constructor(
     private fun resolveMaterial(): Int =
         drawable.setMaterialOpacity(materialOpacity, legibility.carriesText(null), options.reduceTransparency)
 
+    /** 实时切换配色；深浅色由 `value.background` 亮度推断，关闭后为空操作。 */
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
@@ -150,6 +155,7 @@ public class LumenFluentControl @JvmOverloads constructor(
         lease.notifyPositionChanged()
     }
 
+    /** 返回只读诊断快照（亚克力可见态、回退原因、后端与混合模式、绘制计数与噪声纹理字节数）；不含 View 或内容引用。 */
     public fun diagnostics(): LumenFluentDiagnostics {
         if (!closed) checkMain()
         return LumenFluentDiagnostics(closed, !closed && drawable.acrylicVisible,
@@ -375,7 +381,8 @@ private class StaticFluentStrokeDrawable(
             outline.setEmpty()
             return
         }
-        outline.setRoundRect(bounds, radiusPx)
+        val r = radiusPx.coerceIn(0f, minOf(bounds.width(), bounds.height()) * 0.5f)
+        outline.setRoundRect(bounds, r)
         outline.alpha = alphaValue / 255f
     }
 

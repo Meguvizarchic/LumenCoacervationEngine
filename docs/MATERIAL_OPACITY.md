@@ -350,7 +350,7 @@ MaterialOpacityPolicy（纯 Kotlin，model/ 或 runtime/）
 | — | 新增 `LumenMaterialOpacity.set(drawable, value)`：委托生成的柔光、液态表面背景与 `LumenControlShadow` 包裹层可逐个设置，与角色浓度相乘（`MaterialOpacityState` 只在乘积变化时重算） | 导航栏、档位条与滑块的背景来自宿主传入的工厂，按角色统一调节不够细 |
 | §6：有内容探针时按 `GlowLegibilityPolicy` 反推下限 | 只实现逐材质静态下限（柔光 0.22、液态 0.12、亚克力 0.30、棱镜 0.20、普通 0.20、云母 0） | 控件没有统一的内容探针来源；按探针反推留作后续（§11 第 6 条仍未决） |
 | §4.7：滑块整体随 p 变化 | 槽体与滑钮材质随 p 变化，数值填充、刻度、把手与 HDR 高光不变；普通槽体保留 0.35 的下限 | 填充就是数值本身；空槽是可拖动范围的提示 |
-| §9.3 / §9.4：设备像素测试与性能基准 | 尚未编写；本轮只在 API 34 模拟器（google_apis x86_64，SwiftShader）上用 Demo 截图核对 p = 1 / 0.66 / 0.33 / 0 与装饰性 0 | 需要单独排期，在 CI 设备矩阵上跑 |
+| §9.3 / §9.4：设备像素测试与性能基准 | 首轮仅在 API 34 模拟器（google_apis x86_64，SwiftShader）用 Demo 截图核对；后续已在 `sample/src/androidTest/.../MaterialOpacityRegressionTest.kt` 落地逐像素与回归断言 | 已纳入 CI 四档模拟器冒烟；真机 GPU 耗时仍另行复核 |
 | — | Fluent 的轮廓 alpha 乘以背景权重，`setMaterialOpacity` 时 `invalidateOutline()` | 实拍发现：亚克力变透明后，平台 elevation 阴影从控件下方整块透出，形成深色方框 |
 
 **与效果图仍有的差距**：

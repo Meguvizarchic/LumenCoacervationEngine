@@ -4,24 +4,27 @@
 
 凝光视效引擎为 Android View 应用提供玻璃材质、弹性手势与界面过渡。可以给已有页面的卡片、悬浮栏和弹窗添加材质，也可以统一管理整个页面的材质和动效。
 
-## 效果与动效
+## 效果与材质
 
-| 功能 | 用途 |
-| --- | --- |
-| 柔光材质 `MATERIAL_YOU` | 静态环境磨砂与软件透镜，适用于 Android 8.1 及以上。 |
-| 高级材质 `LIQUID` | 折射与可选实时取样。Android 12 及以上提供模糊，Android 13 及以上可用折射，按设备能力选择显示效果。 |
-| 界面动效 | 长按形变、竖向滚动回弹、可打断翻页、弹窗过渡与预测返回。 |
-| 控件与动画 | AppCompat 控件样式、列表拖拽排序、Lottie、PAG 与 Rive 动画接入。 |
-
-窗口背景还可采用 Mica 或 Mica Alt 云母材质。[材质与平台兼容](docs/VISUAL_EFFECTS.md) · [云母材质](docs/MICA_MATERIAL.md)
+| 能力 | 适用平台与特性 | 详细说明 |
+|---|---|---|
+| **柔光材质 `MATERIAL_YOU`** | 静态环境磨砂与软件透镜，API 27+ 全平台稳定可用 | [适配标准](docs/INTEGRATION_STANDARD.md) |
+| **高级材质 `LIQUID`** | AGSL 折射（API 33+）、模糊（API 31+）与可选 `PixelCopy` 三缓冲实时取样，按设备能力单向降级 | [视效与平台分级](docs/VISUAL_EFFECTS.md) |
+| **控件材质（Fluent / Prism / Mica）** | Fluent 应用内亚克力与层级描边、Prism 棱镜玻璃与液态选中框、Mica / Mica Alt 云母窗口底 | [Fluent](docs/FLUENT_MATERIAL.md) · [Prism](docs/PRISM_MATERIAL.md) · [Mica](docs/MICA_MATERIAL.md) |
+| **无极材质浓度** | 逐帧 0..1 调节材质厚薄（不改变文字与 `View.alpha`），不重建 Shader / `RenderEffect` | [材质浓度](docs/MATERIAL_OPACITY.md) |
+| **界面动效与控件** | 长按弹性形变、竖向回弹、可打断翻页、锚点/气泡弹窗、预测式返回、通用滑块、单选滑行与拖拽排序 | [适配标准 §12–13](docs/INTEGRATION_STANDARD.md) |
+| **独立效果与动画资产** | 传感器光源、薄膜/纸张/能量/粒子装饰，以及 Lottie / PAG / Rive 统一播放会话 | [效果与资产](docs/P2_EFFECTS_AND_ASSETS.md) |
 
 ## 下载示例
 
-在最新 GitHub Release 的 Assets 中选择 `lumen-demo-<版本>.apk`。示例展示两套材质、列表与网格拖拽、窗口自适应及常用交互动效。[最新发布](https://github.com/Meguvizarchic/LumenCoacervationEngine/releases/latest) · [示例源码](sample/)
+在最新 GitHub Release 的 Assets 中选择 `lumen-demo-<版本>.apk`。示例展示全套材质、材质浓度沙盒、Fluent/Mica/Prism 实验室、列表与网格拖拽、窗口自适应及常用交互动效。[最新发布](https://github.com/Meguvizarchic/LumenCoacervationEngine/releases/latest) · [示例源码](sample/)
 
-## 快速接入
+## 快速接入与发布边界
 
-Maven Central 上的 `1.6.6` 支持 Android 8.1 及以上（API 27），应用编译使用 Android SDK 37 或更高版本。所选的 Lumen 模块使用同一版本（`lumen-*` 不在 `meguviz-bom:1.2.0` 管理列表内；使用 `lumen-bridge-meguviz-android:1.6.2` 时再配合引入 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。
+全系列统一通过 **Maven Central** 分发，要求 `minSdk >= 27`、`compileSdk >= 37`、Java/Kotlin 编译目标 `17`。所选的 `lumen-*` 模块使用同一版本（`lumen-*` 不在 `meguviz-bom:1.2.0` 管理列表内）：
+
+- **已发布 Maven Central 基线**：9 个核心/扩展模块为 `io.github.jichuo1:<模块>:1.6.6`；可选桥接 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。
+- **当前 `main`（下一发布版预备）**：工具链对齐 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，源码构建消费方需 Kotlin `2.4+`，推荐 `2.5.0`）/ Java `17` 不变；下文标注 **（`main` / 下一版本新增）** 的快路径与增强 API 尚未包含在已冻结的 Central `1.6.6` / 桥接 `1.6.2` 制品中。
 
 ```kotlin
 dependencies {
@@ -32,31 +35,53 @@ dependencies {
 > AI 编程助手接入与迁移指引见 [LumenCoacervationEngine 接入 Skill](.agents/skills/lumen-coacervation-engine/SKILL.md)。
 
 | 按需添加的模块 | 用途 |
-| --- | --- |
-| `lumen-motion` | 弹性手势、翻页和弹窗过渡 |
-| `lumen-controls` | AppCompat 控件样式与 RecyclerView 适配 |
-| `lumen-effects` | 表面装饰、粒子和光源效果 |
-| `lumen-assets` | 动画资产的读取、播放与生命周期管理 |
-| `lumen-assets-lottie`、`lumen-assets-pag`、`lumen-assets-rive` | 对应动画格式的播放 |
-| `lumen-compose` | Compose 局部材质和长按弹性（局部原型） |
-| `lumen-bridge-meguviz-android` | 接入 MeguvizAndroid 的窗口与生命周期组件 |
+|---|---|
+| `lumen-engine` | 必需核心：柔光/液态/局部会话、Fluent/Mica/Prism、控件阴影、材质浓度（仅依赖 AndroidX core） |
+| `lumen-motion` | 长按弹性、翻页、手风琴、弹窗/全屏形变、单选滑行、通用滑块与传感器光源 |
+| `lumen-controls` | AppCompat 控件样式（`SwitchCompat`/`CheckBox`/`EditText`）与 `RecyclerView` 拖拽排序 |
+| `lumen-effects` | 挂在 `ViewOverlay` 的薄膜、纸张、有限能量与粒子独立装饰 |
+| `lumen-assets` + `-lottie`/`-pag`/`-rive` | 统一动画资产播放与格式后端（按需单选） |
+| `lumen-compose` | Compose 局部材质和长按弹性（局部原型，不含全页托管与 Modal/预测返回） |
+| `lumen-bridge-meguviz-android` | 将局部会话与内存预算观察绑定到 `MeguvizAndroid` `WindowSession` |
 
-只给顶栏、浮层或卡片添加材质时，可在 Activity 中创建局部会话，并在刷新时调用 `ensure`。
+## 按场景选型与快路径
+
+| 场景 | 首选入口（最短路径） | 关键优势 |
+|---|---|---|
+| **静态卡片 / 选框 / 描边（无采样）** | `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds`、`LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`main` 新增）；`LumenControlOutline.create` | **零会话、零临时 `View`、零 `close()`**，可直接用于列表项或无 Activity 场景 |
+| **局部顶底栏 / 卡片 / Dialog 玻璃** | `LumenSurfaceSession.forActivity(this)` + `ensure()` / `ensureSource()` + `LumenSurfacePresets` | 自动随 Activity 销毁关闭，幂等刷新自动保 `padding` 与背景归属 |
+| **首帧消除 AGSL 编译尖峰** | 启动空闲期调用 `LumenEngine.prewarmShaders()`（`main` 新增） | 提前编译 API 33+ 进程共享着色器，避开首帧 `1.5–4.5 ms` 尖峰 |
+| **与 MeguvizAndroid 联合托管** | `Activity.openLumenSurfaces()` + `WindowSession.bindLumenMemoryBudget()`（`main` 新增） | 自动销毁与 `ON_STOP`/`ON_START` pause/resume + API 37.2 分级内存释放 |
+| **全页双材质 + 悬浮栏 + 动效弹窗** | `LumenActivityDelegate` + `GlowFloatingChrome` + `LumenElasticInteraction` + `LumenModalPresenter` | 统一材质状态机、健康回退、可读性补偿与可打断动效 |
+| **自定义内容源棱镜玻璃** | `LumenPrismGlass(..., contentSource)` + `setBackendListener`（`main` 新增） | 直连 `LumenViewportContentSource`，告别代理 View 与逐帧轮询 `diagnostics()` |
+| **局部 Compose 原型** | `rememberLumenComposeState` + `LumenComposeHost` + `.lumenElastic().lumenSurface(...)` | 同 Composition 共享录制，无额外 `AndroidView` |
 
 ```kotlin
+// 1. 局部实时玻璃（推荐起点）：自动关闭 + 幂等刷新，无需手写 bindings Map 与 padding 保存
 val lumen = LumenSurfaceSession.forActivity(this)
 lumen.ensure(topBar, LumenSurfacePresets.floating(), source = content)
+
+// 2. 滚动同步（传实际滚动容器）与纯表面变换通知（避免全窗玻璃回退闪烁）
+scrollView.setOnScrollChangeListener { v, _, _, _, _ -> lumen.notifyScrollPositionChanged(v) }
+// 排序拖动 / 滑行选中框：lumenDelegate.notifySurfaceTransformChanged(movedView)
 ```
 
-`topBar` 是要装饰的 View，`content` 是供取样的背景 View。需要统一接入 Activity 时，可使用 `LumenActivityDelegate` 并按指南转发生命周期和触摸回调。[局部表面用法](docs/SURFACE_SESSIONS.md) · [Activity 接入](docs/INTEGRATION_STANDARD.md)
+### 常见笨拙写法 vs 推荐快路径
+
+| 笨拙写法（反模式） | 推荐快路径 |
+|---|---|
+| 临时 `View(context)` + `styleSelectionControl` 或新建 `LumenFluentControl` 只为取静态背景/描边 | 使用 `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` / `selectionDrawables` 或 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`main` 新增） |
+| 维护 `WeakHashMap<View, LumenSurfaceBinding>` 或手工 `bindings` Map 对账（**高危：`Binding` 经会话间接持有 `View`，`WeakHashMap` 会形成永久泄漏环！**） | 直接在刷新点调用幂等 `session.ensure(view, options, source)`；绝不把 `Binding` / 引擎 `Drawable` 存作 `WeakHashMap<View, *>` 的值 |
+| 逐帧调 `binding.update(options.copy(tintOpacity = ...))` 做透明度动画 | 使用 `setMaterialOpacity(p)` / `LumenMaterialOpacityScope`（逐帧仅改浮点与 uniform，零分配、不重建 Shader） |
+| `Application.onTrimMemory` 在 `UI_HIDDEN`（20）调 `releaseGraphics()` | 交给引擎内置 API 34–37.2 分级 trim（`10/40/60` 修剪可重建缓存，`15/≥80` 全量释放，`20` 忽略）；Meguviz 宿主在 API 37.2 可配 `WindowSession.bindLumenMemoryBudget()`（`main` 新增） |
 
 ## 文档
 
-- [LumenCoacervationEngine 接入 Skill](.agents/skills/lumen-coacervation-engine/SKILL.md)
-- [API](docs/API.md) 与 [局部视效参数](docs/VISUAL_EFFECTS.md)
-- [动画资产](docs/P2_EFFECTS_AND_ASSETS.md) 与 [Compose 适用范围](docs/NATIVE_COMPOSE.md)
-- [Meguviz 桥接入](docs/MEGUVIZ_BRIDGE.md) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.md)
-- [提交问题](https://github.com/Meguvizarchic/LumenCoacervationEngine/issues)
+- [LumenCoacervationEngine 接入 Skill](.agents/skills/lumen-coacervation-engine/SKILL.md)（含完整场景选型、8 组迁移对照与排障表）
+- [文档索引](docs/README.md) · [公开 API 清单](docs/API.md) · [适配标准](docs/INTEGRATION_STANDARD.md) · [局部表面会话](docs/SURFACE_SESSIONS.md)
+- [Fluent 亚克力](docs/FLUENT_MATERIAL.md) · [Mica 云母](docs/MICA_MATERIAL.md) · [Prism 棱镜](docs/PRISM_MATERIAL.md) · [材质浓度](docs/MATERIAL_OPACITY.md)
+- [Meguviz 桥接入](docs/MEGUVIZ_BRIDGE.md) · [Compose 原型](docs/NATIVE_COMPOSE.md) · [动画资产](docs/P2_EFFECTS_AND_ASSETS.md)
+- [更新记录](CHANGELOG.md) · [历史快照归档](docs/ARCHIVE.md) · [提交问题](https://github.com/Meguvizarchic/LumenCoacervationEngine/issues)
 
 ## 出处与许可
 

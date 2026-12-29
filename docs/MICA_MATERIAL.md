@@ -106,7 +106,7 @@ preparer.close()
 
 按优先级依次为：禁用 → 高对比度 → 降低透明度 → 低内存设备 → 省电 → 内存释放 → 窗口失焦 → 无图像 → 渲染不可用。`NONE` 表示可显示云母。所有失败只影响本背景，不更改皮肤健康状态、不通知宿主重建。
 
-窗口焦点监听和省电广播只在 View 挂载期间注册，detach／close 时移除，reattach 后重新注册并立即读取状态。低内存设备使用 `ActivityManager.isLowRamDevice`。静态快照无需因为一次失焦反复释放／重建。背景着色或 Shader 分配失败时局部回退为 `RENDER_UNAVAILABLE`，普通重绘不会重试分配。
+窗口焦点监听只在 View 挂载期间注册，省电模式变化则通过全进程共享单接收器的 `LumenPowerSaveHub` 订阅（避免多窗口/多控件重复注册广播触发 AMS Binder IPC），detach／close 时移除监听，reattach 后重新订阅并立即读取状态。低内存设备使用 `ActivityManager.isLowRamDevice`。静态快照无需因为一次失焦反复释放／重建。背景着色或 Shader 分配失败时局部回退为 `RENDER_UNAVAILABLE`，普通重绘不会重试分配。
 
 ## 5. 验证、演示与适用范围
 

@@ -72,7 +72,7 @@ public object GlowLegibilityPolicy {
     const val HYSTERESIS = 0.1f
 
     // 漏字估计的线性区间：低于 LOW 视为干净，高于 HIGH 按 DETAIL_BOOST_CAP 封顶。
-    // 数值按真机采样标定（见 development_experience.md 2026-09-23 可读性条目）。
+    // 数值按真机文本可读性采样标定。
     const val LEAK_LOW = 0.004f
     const val LEAK_HIGH = 0.02f
     const val DETAIL_BOOST_CAP = 0.6f

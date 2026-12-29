@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import androidx.annotation.MainThread
 import com.lumen.coacervation.engine.geometry.LocalViewDrawing
 import com.lumen.coacervation.engine.geometry.SamplingMatrixMath
@@ -218,7 +219,8 @@ public class LumenViewportContentSource(
                 val background = view.background
                 val hasMutableBg = background != null && background !is ColorDrawable
                 val hasForeground = view.foreground != null
-                val selfDraws = hasMutableBg || hasForeground || (!view.willNotDraw() && background == null)
+                val selfDraws = hasMutableBg || hasForeground ||
+                    (!view.willNotDraw() && (background == null || drawsOwnContent(view)))
                 if (selfDraws && view.isDirty) {
                     anyDirtyNode = true
                     dirtyNodeSignature = dirtyNodeSignature * 31L + System.identityHashCode(view).toLong()
@@ -328,6 +330,20 @@ public class LumenViewportContentSource(
         viewport?.let { (content as ViewGroup).overlay.remove(it) }
     }
 
+    private val onDrawOverrideCache = HashMap<Class<*>, Boolean>()
+
+    private fun drawsOwnContent(view: ViewGroup): Boolean {
+        if (view is LinearLayout && view.dividerDrawable != null &&
+            view.showDividers != LinearLayout.SHOW_DIVIDER_NONE
+        ) {
+            return true
+        }
+        val clazz = view.javaClass
+        return onDrawOverrideCache[clazz] ?: ViewportSelfDrawDetector.overridesOnDraw(clazz).also {
+            onDrawOverrideCache[clazz] = it
+        }
+    }
+
     private fun isWithin(view: View, ancestor: View): Boolean {
         var current: View? = view
         var depth = 0
@@ -336,5 +352,30 @@ public class LumenViewportContentSource(
             current = current.parent as? View
         }
         return current != null
+    }
+}
+
+internal object ViewportSelfDrawDetector {
+    /**
+     * 判断 ViewGroup 子类是否覆写了 `View.onDraw(Canvas)`（例如 `RecyclerView` 的 `ItemDecoration`、
+     * 自定义装饰容器等），按类结果缓存以零反射热路径开销区分"会自绘的容器"与"仅设静态 `ColorDrawable` 的普通布局"。
+     * `LinearLayout` 仅在开启分割线时由调用方单独放行，避免普通 `LinearLayout` 遭受屏外子孙脏位污染。
+     */
+    fun overridesOnDraw(clazz: Class<*>): Boolean {
+        var current: Class<*>? = clazz
+        while (current != null && current !== ViewGroup::class.java &&
+            current !== View::class.java && current !== Any::class.java
+        ) {
+            if (current === LinearLayout::class.java) return false
+            try {
+                current.getDeclaredMethod("onDraw", Canvas::class.java)
+                return true
+            } catch (_: NoSuchMethodException) {
+                current = current.superclass
+            } catch (_: SecurityException) {
+                return true
+            }
+        }
+        return false
     }
 }

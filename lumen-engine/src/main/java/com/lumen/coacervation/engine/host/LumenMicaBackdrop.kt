@@ -101,6 +101,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
 
     override fun effectiveMaterialOpacity(): Float = drawable.effectiveMaterialOpacity()
 
+    /** 更新云母配置（材质种类、无障碍开关、回退策略等）；关闭后为空操作。 */
     public fun update(value: LumenMicaOptions) {
         if (closed) return
         checkMain()
@@ -110,6 +111,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
         refreshPolicy()
     }
 
+    /** 实时切换配色；深浅色由 `value.background` 亮度推断，关闭后为空操作。 */
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
@@ -161,6 +163,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
         }
     }
 
+    /** 返回只读诊断快照（云母可见态、回退原因、快照字节数与绘制计数）；不含像素与 View 引用。 */
     public fun diagnostics(): LumenMicaDiagnostics {
         if (!closed) checkMain()
         return LumenMicaDiagnostics(closed, options.kind, if (closed) LumenMicaFallbackReason.CLOSED else reason,

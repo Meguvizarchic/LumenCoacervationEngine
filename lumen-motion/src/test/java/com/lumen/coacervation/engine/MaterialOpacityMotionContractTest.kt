@@ -29,7 +29,8 @@ class MaterialOpacityMotionContractTest {
         assertCheap("onFrame", scope.after("private fun onFrame(now: Long)").before("private fun apply()"))
         val apply = scope.after("private fun apply()").before("private fun stop()")
         assertCheap("apply", apply)
-        assertTrue(apply.contains("for (i in 0 until targets.size) targets[i].setMaterialOpacity(scale * bases[i])"))
+        assertTrue(apply.contains("val snapshotCount = targets.size"))
+        assertTrue(apply.contains("item.setMaterialOpacity(scale * bases[i])"))
         // A reversal continues from the current position and velocity (ARCHITECTURE.md §11.2).
         val animate = scope.after("public fun animateTo(value: Float)").before("override fun setMaterialOpacity(value: Float)")
         assertTrue(animate.contains("LumenSpring(current, next, velocity, stiffness, dampingRatio)"))

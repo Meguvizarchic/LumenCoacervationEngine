@@ -151,7 +151,7 @@ class EnginePipelineOptimizationContractTest {
         val suppressor = SourceContract.read("liquid/LiquidFeedbackSuppressor.kt")
         assertFalse(suppressor.contains("suppressionUnderlayShader"))
         assertFalse(suppressor.contains("regionBitmap("))
-        assertTrue(suppressor.after("fun regionsEqual(").contains("capture.getPixels(rowA, 0, width, left, y, width, 1)"))
+        assertTrue(suppressor.after("fun regionsEqual(").contains("capture.getPixels(bufA, 0, width, left, y, width, rows)"))
 
         val sampler = SourceContract.read("material/LiveBackdropSampler.kt")
         assertTrue(sampler.after("private val reblur = Runnable {").before("private fun canReblur(")

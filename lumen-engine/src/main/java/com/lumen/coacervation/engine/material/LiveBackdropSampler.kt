@@ -433,22 +433,22 @@ internal class LiveBackdropSampler(
     private fun registerSample(view: LumenSurfaceTarget,profile: LumenSurfaceSampling?,raw: LumenRawSampleProfile?,
         preserveBackdropColors: Boolean = false) {
         if (!isActive || !view.isAttachedToWindow) return
-        var changed=false
-        if (!entries.containsKey(view)) {
-            entries[view] = Entry(sharedBudget).apply {
-                this.profile = profile;this.raw=raw;this.preserveBackdropColors=preserveBackdropColors
+        var changed = false
+        var entry = entries[view]
+        if (entry == null) {
+            entry = Entry(sharedBudget).apply {
+                this.profile = profile; this.raw = raw; this.preserveBackdropColors = preserveBackdropColors
             }
+            entries[view] = entry
             dirty = true
-            changed=true
-        }
-        val entry = entries[view]
-        if (entry != null && (entry.profile != profile || entry.raw != raw || entry.preserveBackdropColors != preserveBackdropColors)) {
+            changed = true
+        } else if (entry.profile != profile || entry.raw != raw || entry.preserveBackdropColors != preserveBackdropColors) {
             entry.release()
             entry.profile = profile
             entry.preserveBackdropColors = preserveBackdropColors
-            entry.raw=raw
+            entry.raw = raw
             dirty = true
-            changed=true
+            changed = true
         }
         val root = view.coordinateView.rootView ?: return
         val observer = root.viewTreeObserver
@@ -819,9 +819,17 @@ internal class LiveBackdropSampler(
             var memoInUse = 0L
             for (index in 0 until entries.orderSize) memoInUse += entries.orderEntry(index).memoBytes
             if (memoInUse + memoBytes <= ModernMaterialPolicy.LIVE_SAMPLE_MEMO_BYTES) {
-                entry.reference = createBitmap(sampleWidth, sampleHeight, Bitmap.Config.ARGB_8888)
-                entry.referenceCanvas = Canvas(entry.reference!!)
-                entry.memoBytes = memoBytes
+                try {
+                    val created = createBitmap(sampleWidth, sampleHeight, Bitmap.Config.ARGB_8888)
+                    entry.reference = created
+                    entry.referenceCanvas = Canvas(created)
+                    entry.memoBytes = memoBytes
+                } catch (error: Throwable) {
+                    rethrowIfFatal(error, allowOom = true)
+                    entry.reference = null
+                    entry.referenceCanvas = null
+                    entry.memoBytes = 0L
+                }
             }
             entry.sampleWidth = sampleWidth; entry.sampleHeight = sampleHeight
             entry.outWidth = outWidth; entry.outHeight = outHeight
@@ -832,7 +840,14 @@ internal class LiveBackdropSampler(
         val reach = (margin * scale).toFloat()
         entry.contentBounds.set(-reach, -reach, outWidth * scale + reach, outHeight * scale + reach)
         entry.contentBoundsValid = entry.sourceToTarget.invert(inverseScratch)
-        if (entry.contentBoundsValid) inverseScratch.mapRect(entry.contentBounds)
+        if (entry.contentBoundsValid) {
+            inverseScratch.mapRect(entry.contentBounds)
+            if (!entry.contentBounds.left.isFinite() || !entry.contentBounds.top.isFinite() ||
+                !entry.contentBounds.right.isFinite() || !entry.contentBounds.bottom.isFinite()
+            ) {
+                entry.contentBoundsValid = false
+            }
+        }
         return entry.sample != null && entry.sampleCanvas != null && entry.pixels != null &&
             entry.scratch != null && entry.out != null
     }
@@ -891,10 +906,19 @@ internal class LiveBackdropSampler(
                 left = minOf(left, bounds.left); top = minOf(top, bounds.top)
                 right = maxOf(right, bounds.right); bottom = maxOf(bottom, bounds.bottom)
             }
-            val originX = floor(left).toInt() - CLUSTER_PAD_PX
-            val originY = floor(top).toInt() - CLUSTER_PAD_PX
-            val recordWidth = (ceil(right).toInt() + CLUSTER_PAD_PX - originX).coerceAtLeast(1)
-            val recordHeight = (ceil(bottom).toInt() + CLUSTER_PAD_PX - originY).coerceAtLeast(1)
+            if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) continue
+            val minBound = Int.MIN_VALUE.toDouble()
+            val maxBound = Int.MAX_VALUE.toDouble()
+            val originXLong = floor(left.toDouble()).coerceIn(minBound, maxBound).toLong() - CLUSTER_PAD_PX
+            val originYLong = floor(top.toDouble()).coerceIn(minBound, maxBound).toLong() - CLUSTER_PAD_PX
+            val rightLong = ceil(right.toDouble()).coerceIn(minBound, maxBound).toLong() + CLUSTER_PAD_PX
+            val bottomLong = ceil(bottom.toDouble()).coerceIn(minBound, maxBound).toLong() + CLUSTER_PAD_PX
+            val widthLong = (rightLong - originXLong).coerceIn(1L, Int.MAX_VALUE.toLong())
+            val heightLong = (bottomLong - originYLong).coerceIn(1L, Int.MAX_VALUE.toLong())
+            val originX = originXLong.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+            val originY = originYLong.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+            val recordWidth = widthLong.toInt()
+            val recordHeight = heightLong.toInt()
             val recording = picture.beginRecording(recordWidth, recordHeight)
             try {
                 recording.translate(-originX.toFloat(), -originY.toFloat())

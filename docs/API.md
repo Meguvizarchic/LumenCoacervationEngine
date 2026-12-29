@@ -1,18 +1,9 @@
 # 公开 API 清单
 
-## 1.5.4 工作量诊断
-
-`LumenActivityDelegate.liquidWorkDiagnostics(): LiquidWorkDiagnostics?` 返回主线程按需创建的累计快照；未准备、会话关闭或实际回落到非 Liquid 时为 null。字段记录位移通知、已附着窗口的入队访问（包含合并）、实际刷新批次、批次遍历的表面项（包含其他窗口）、批次 invalidate 次数（不含初始触帧）、原生截图请求/像素、相同截图、每秒兜底探测唤醒、刷新率配置/恢复调用与窗口属性写入，以及查询时的 idle 状态。计数不代表实际屏幕 Hz、CPU/GPU 时间或功耗，不含 View、用户内容或来源路径。
-
-`LumenEffectLayer.workDiagnostics(): LumenEffectWorkDiagnostics` 返回累计 configure、grain 重算和 gradient 构建次数；查询不重置计数。它与既有 `LumenEffectDiagnostics` 分开，保留旧构造及 `copy` 的二进制签名。
-
-`LumenActivityDelegate.notifyPositionChanged(changedView: View)` 提供可选窗口提示；原有无参全窗口入口保持。未知范围使用全窗口兼容路径。
-`LumenActivityDelegate.notifySurfaceTransformChanged(changedView: View)` 用于「只是这个表面自己被变换、下面的内容没有滑动」（长按拖动排序的行、抬起缩放）：照常按新原点重录，但不因此把整窗切到稳定底图并降级着色；`GlowEngine` 的默认实现转发到 `notifyPositionChanged(changedView)`。
-
-`GlowEngine.notifyPositionChanged(changedView: View)` 的默认实现转发原有无参方法；旧实现无需补方法。仅 Liquid 在已知窗口上缩小入队范围，仍按完整矩阵及可见性判断刷新，不截取脏矩形。
-
-> 覆盖当前版本全部受兼容承诺保护的公开声明；各节标题注明引入版本。新增或改变公开声明时同步本文。
-
+> 覆盖当前版本全部受兼容承诺保护的公开声明；各节注明引入版本。新增或改变公开声明时同步本文。
+>
+> **双轨发布边界**：Maven Central 当前已发布稳定制品为核心/扩展 9 模块 `1.6.6` 与可选桥 `lumen-bridge-meguviz-android:1.6.2`。下文标注 **（当前 `main` / 下一版本新增）** 的声明尚未包含在已冻结的 Central `1.6.6` / 桥接 `1.6.2` 制品中，需源码复合构建或待下一版本发布后使用。
+>
 > **只有本文列出的声明受兼容承诺保护**（`VERSIONING.md`）。
 >
 > 有些公开对象里还有未列出的辅助函数或常量，例如 `GlowLegibilityPolicy` 与 `GlowScrollEdgePolicy` 的内部计算函数。它们目前是 `public`，只是因为 Kotlin 对象的成员默认公开，不属于契约，可能在次版本中收回或改变。
@@ -33,7 +24,8 @@
 | `fun selectMaterial(context, material, realtimeCapture: Boolean? = null): Boolean` | 切换材质；true 时宿主 `recreate()` | §3.2 |
 | `fun isRealtimeCaptureEnabled(context): Boolean` | 全屏实时取样开关 | §3.2 |
 | `fun setRealtimeCaptureEnabled(context, enabled): Boolean` | 写入开关；需重建 Activity 生效 | §3.2 |
-| `fun releaseGraphics()` | 进程级内存告急（trim 15 / ≥80）时释放图形资源。自 1.6.2 起，引擎首次创建会话时已在 Application 上自动登记同门槛的系统回调，宿主无需转发，仍可由自己的内存协调器调用 | §3.3 |
+| `fun prewarmShaders()`（`@JvmStatic`，当前 `main` / 下一版本新增） | 可选空闲预热：在 API 33+ 提前编译进程共享的内置 AGSL 着色器程序，避免首帧 `draw()` 触发 1.5–4.5 ms 编译尖峰；API 32 及以下为空操作，单个程序失败被隔离不抛出 | §3.3 |
+| `fun releaseGraphics()` | 进程级内存告急（trim 15 / ≥80）时释放图形资源。自 1.6.2 起，引擎首次创建会话时已在 Application 上自动登记系统回调；当前 `main` 升级为 API 34–37.2 分级处理（`RUNNING_LOW` 10 / `BACKGROUND` 40 / `MODERATE` 60 仅修剪可重建缓存，`RUNNING_CRITICAL` 15 / `>= COMPLETE` 80 与 `onLowMemory` 全量释放，`UI_HIDDEN` 20 与 `RUNNING_MODERATE` 5 忽略），宿主无需转发，仍可由自己的内存协调器调用 | §3.3 |
 
 ### `LumenEngineConfig`（data class）
 
@@ -62,14 +54,16 @@
 | | `val effectTuning: LumenEffectTuning`（自 1.1.0；首次读取后缓存） | §2.5 |
 | | `val controlShadow: LumenControlShadowOptions`（自 1.5.0；首次读取后缓存，改动重建 Activity 生效） | §5.6 |
 | 会话 | `fun prepare()`、`fun bindRoot(root: View, onFailure: (() -> Unit)? = null): Boolean` | §2.3、§2.4 |
-| 通知 | `fun onDispatchTouchEvent(event: MotionEvent)`、`fun notifyPositionChanged()`、`fun notifyPositionChanged(changedView: View)`、`fun notifySurfaceTransformChanged(changedView: View)`、`fun notifyScrollPositionChanged(scrollHost: View)`、`fun bindContentSource(view: View)` | §4、§6.1 |
+| 通知 | `fun onDispatchTouchEvent(event: MotionEvent)`、`fun notifyPositionChanged()`、`fun notifyPositionChanged(changedView: View)`（自 1.5.4，可选窗口提示；未知范围退回全窗口）、`fun notifySurfaceTransformChanged(changedView: View)`（自 1.6.5，仅表面自身变换、下方内容未滑动时不切整窗稳定底图）、`fun notifyScrollPositionChanged(scrollHost: View)`、`fun bindContentSource(view: View)` | §4、§6.1 |
 | 表面 | `fun surface(color, radiusDp, role: SurfaceRole): Drawable`（控件阴影开启时外包软阴影层） | §5、§5.6 |
 | | `cardBackground` / `floatingBackground` / `topBarBackground` / `selectionBackground` / `modalBackground`（`color = palette.surface`，`radiusDp` 有默认值） | §5 |
 | | `motionSurfaceBackground(color, radiusDp)`、`liquidMotionSurfaceBackgroundOrNull(color, radiusDp): Drawable?` | §5.2 |
 | | `chromeOverlayBackground(color, radiusDp, selected = false)`、`neutralWindowBackground()` | §5、§5.5 |
 | 控件 | `styleActionButton(view: TextView, filled: Boolean, radiusDp = 20f)`、`styleSelectionControl(view, radiusDp, selected)`、`styleStatusChip(view: TextView, accent, radiusDp = 9f)`、`controlOutline(radiusDp, emphasized = false): Drawable`；描边作为前景使用时固定于控件视口，文本自身滚动不移动边框 | §5.3 |
+| | `selectionDrawables(radiusDp: Float, selected: Boolean): SelectionDrawables?`、`data class SelectionDrawables(background, foreground)`（当前 `main` / 下一版本新增）：无需构造临时 `View` 返回与 `styleSelectionControl` 同源的背景与前景描边，未 `prepare()` 返回 `null` | §5.3 |
+| 静态工厂 | `companion object.staticSurfaceBackground(palette, density, color = palette.surface, radiusDp = 15f, role = CARD, controlShadow = DISABLED, effectTuning = DEFAULT): Drawable`、`companion object.staticSelectionBackgrounds(palette, density, radiusDp, selected, controlShadow = DISABLED, effectTuning = DEFAULT): SelectionDrawables`（`@JvmStatic @JvmOverloads`，当前 `main` / 下一版本新增）：脱离 `Activity`、会话与临时 `View` 的无状态静态背景/选框工厂，输出与未准备会话时逐像素一致 | §5、§5.3 |
 | 回弹 | `installStretch(scrollTarget: View, isStretchAllowed: () -> Boolean = { true }): View?`、`finishStretch(view: View?)` | §5.4 |
-| 诊断 | `val isLiquidRequested`、`val isLiquidEffective`、`val backendName: String?`、`fun diagnostics(): SkinSessionDiagnostics?` | §3.2 |
+| 诊断 | `val isLiquidRequested`、`val isLiquidEffective`、`val backendName: String?`、`fun diagnostics(): SkinSessionDiagnostics?`、`fun liquidWorkDiagnostics(): LiquidWorkDiagnostics?`（自 1.5.4：主线程按需累计快照，记录位移/入队/批次/截图/刷新率写入与 idle 状态，未准备/关闭/非 Liquid 返回 `null`） | §3.2 |
 | 生命周期 | `onStart()`、`onStop()`、`onTrimMemory(level)`、`onLowMemory()`、`onDestroy()` | §2.1 |
 
 ### 独立控件描边与视口前景（自 1.6.2）
@@ -153,6 +147,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 
 - **宿主调用方**只通过 `LumenActivityDelegate.engine` 取得实例，并传给 `GlowFloatingChrome`，**不应**直接调用其成员。
 - **实现方**必须遵守 `ENGINEERING_RULES.md`。1.0 还没有注册入口（`ARCHITECTURE.md` §10）。
+- 兼容默认方法：`notifyPositionChanged(changedView: View)`（自 1.5.4，默认转发无参方法；仅 Liquid 在已知窗口缩小入队范围，仍按完整矩阵与可见性刷新，不截脏矩形）、`notifySurfaceTransformChanged(changedView: View)`（自 1.6.5，默认转发 `notifyPositionChanged(changedView)`）、`setMaterialOpacity(role: SurfaceRole, value: Float)`（自 1.5.6，默认空实现）。旧实现无需补写方法。
 
 ## 6. 宿主可实现的接口
 
@@ -293,7 +288,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | `LumenInlinePager(context, attrs = null)` | 页面内联横向分页；继承 `LumenPagePager` 的切页、手势、连续进度及全部回调；`headings: List<View>` 指定分层标题，自动托管文字链与 attach/detach 生命周期，导航文字波从顶部展开 | §13.6.1 |
 | `PageTextChain(pager, headings)` | `onPositionChanged()`、`dispose()`；不遍历嵌套分页器，避免重复写入文字矩阵 | §13.6 |
 | `LumenPageScrollView(context, onUserScroll, onContentTouch)` | 页内滚动容器（`NestedScrollView`，实现 `LiquidStretchGestureObserver`）；可空属性 `onScrollPositionChanged: ((View) -> Unit)?` 在实际 scrollX/Y 改变后同步回调，构造签名保持不变；销毁时设为 null | §13.6 |
-| `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil`。`onVisualMovement: ((View) -> Unit)?` 在每一帧形变（缩放、透明度、落地回弹）之后回调，宿主接 `notifySurfaceTransformChanged`，否则带表面的行采样停在旧原点 | §12.5、§14.5 |
+| `ReorderDepthMotion`（`com.lumen.coacervation.engine.motion.reorder`） | `lift(view, targetScale, alpha = .9f)` / `drop(view)` / `cancel(view)`，以及无参 `cancel()` / `dispose()`（当前 `main` / 下一版本新增，无需保存被拖行引用即可停掉当前活动行并复原）：长按排序的"海拔"动效——拾起时整行升向观察者（带过冲），放下时落回原尺寸、触底压一下再弹回；弹簧与落地幅度都按行的面积换算质量（`ReturnRecoilPolicy.springFor` / `amplitudeGain`），落地走 `LumenRecoil`。`onVisualMovement: ((View) -> Unit)?` 在每一帧形变（缩放、透明度、落地回弹）之后回调，宿主接 `notifySurfaceTransformChanged`，否则带表面的行采样停在旧原点 | §12.5、§14.5 |
 | `SectionExpansionController(card, content, chevron, density, cornerRadiusDp = 12f, notifyPositionChanged, recoil = false)` | `setExpanded(target, animate = true)`、`expanded`、`cancel()`；整张子牌逐层抽出/叠回，近层靠上且更大、远层更小更透；遮挡、缩放、透明度与海拔阴影共用进度并恢复原属性；`recoil = true` 时展开/收起接入落地回弹（自 1.6.3，可选），景深与回弹姿态合成后统一写入；内容越长整段越慢（按 dp 计，最多慢一倍） | §13.7 |
 | `LumenReveal(accentColor, highlightDelayMs = 240, highlightDurationMs = 560)` | `reveal(scrollView, target, settling = [], topOffsetPx = 0, highlight = true, afterReveal = null)`（按两轴实际位置验收后交付回调）、`setHorizontalScrollMotionStopper(stopper: ((ViewGroup) -> Boolean)?)`（横向第三方容器停止适配；null 恢复默认）、`highlight(target)`、`cancel()`、`isActive` | §13.8、§14.6 |
 
@@ -303,7 +298,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 |---|---|---|
 | `LumenNavigationBar(context, titles, icons, colors, backgroundFactory, onSelect, onUserInteraction, onVisualMovement)` | 胶囊底栏（1～6 项，超出报错）：`setPageProgress(v, notifyPositionChanged = true)`、`setSelectedPage(i)`、`setLegibility(boost, haloColor)`、`dispose()` | §12.4 |
 | `NavigationBarColors(text, selectedText, highlight)`、`NavigationBarSurface { BAR, SELECTION }` | 底栏/档位条配色与表面 | §12.4 |
-| `LumenSlidingSelection(context, indicatorBackground, orientation = VERTICAL, notifyPositionChanged = {})` | 选中框连贯滑动的单选组（自 1.1.0）：`addOption(view, params)`、`select(index, animate = true)`、`selectedIndex`、`onSelect`、`setOnHighlightListener { index, weight -> }`（`fun interface OnHighlightListener`，原始类型参数、逐帧不装箱）、`indicator`、`options` | §13.11 |
+| `LumenSlidingSelection(context, indicatorBackground: Drawable? = null, orientation = VERTICAL, notifyPositionChanged = {})` | 选中框连贯滑动的单选组（自 1.1.0）：`addOption(view, params)`、`select(index, animate = true)`、`selectedIndex`、`onSelect`、`setOnHighlightListener { index, weight -> }`（`fun interface OnHighlightListener`，原始类型参数、逐帧不装箱）、`indicator`、`options`。当前 `main` / 下一版本扩展：`indicatorBackground` 可为 `null`（纯高亮驱动模式）且默认 `null`；新增 `onSelectSettled: ((Int) -> Unit)?`（用户点选滑行落定后回调）与 `refreshHighlights()`（切配色/主题后按当前覆盖权重重推高亮，无需重设监听器） | §13.11 |
 | `LumenSegmentScrubBar(context, attrs)` | 分段档位条（1～8 段，超出报错）：`configure(labels, colors, thumbBackground, trackBackground, selectedIndex, onSelect)`、`setSelectedIndex(index, animate = true)`；连续拖动回调 `onScrubStart` / `onScrub`（`OnScrubListener`，原始类型）/ `onScrubEnd(index, velocity)`（先于 `onSelect`）；`onVisualMovement: ((View) -> Unit)?` 在本控件与滑块的位移/缩放真的变了的那一帧回调，宿主接 `notifySurfaceTransformChanged`（§4），不接则不产生任何回调；换档落位按行进方向弹动；打 `COOPERATIVE_TAG` 可让外层卡片一起形变 | §12.4、§13.6.1、§15.1 |
 | `LumenSlider(context, attrs = null)`（自 1.5.5） | 通用滑块：`configure(range, palette, appearance, options = LumenSliderOptions(), value = range.from)`、`setValue(value, animate = true)`（不回调）、`value` / `valueFrom` / `valueTo` / `stepSize` / `isDragging`、`setOnValueChangeListener`、`setOnSlideListener`、`valueFormatter`、`setIcon(drawable)`、`updatePalette(palette)`、`notifyPositionChanged()`、`dispose()`；引擎长按弹性与翻页器自动排除 | §12.4、§15.5 |
 | `LumenSliderRange(from, to, step = 0f)`、`LumenSliderOptions(shape, valueLabel, hdrHighlight, capsuleHeightDp, hdrHeadroom, magnetStrength, showTicks, haptics, reduceMotion)` | 构造时校验；`step = 0` 为连续值，至多 1000 档；`capsuleHeightDp` 28–64、`hdrHeadroom` 1–4、`magnetStrength` 0–1 | §12.4 |
@@ -319,7 +314,8 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 | 声明 | 说明 | 标准 |
 |---|---|---|
 | `LumenControls.switchParts(view): Pair<Drawable?, Drawable?>?` | `SwitchCompat` 的（轨道, 滑块），接到 `LumenPagePager.switchParts` | §13.6 |
-| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null, onVisualMovement = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?` 接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`），为空时用内置的放大、降透明与回位动画。`onVisualMovement: ((View) -> Unit)?` 在被拖行拖动、回位与还原的每一帧回调，宿主接 `notifySurfaceTransformChanged`（§4）；不传则不产生逐帧回调 | §12.5、§14.5 |
+| `LumenControls.stopScroll(host: ViewGroup): Boolean` | 停止横向 `RecyclerView` 的原生惯性/平滑滚动，供 `LumenReveal.setHorizontalScrollMotionStopper` 用（自 1.4.2） | §14.6 |
+| `LumenReorderCallback(canDrag, onMove, onDrop, directions = null, motion = null, onVisualMovement = null)` | 长按拖拽排序（`ItemTouchHelper.Callback`）；`isDragging`；方向默认按布局自动判断；`onDrop` 在全部交叠拖拽回位清理后异步交付，每次完成通知一次，参数是清理时的位置或 `-1`。`motion: ReorderMotion?` 接管拾起/放下的外观（`onLift(view, targetScale)` / `onDrop(view)`，当前 `main` 新增默认方法 `onCancel(view)` 供中断/销毁时立即复原），为空时用内置的放大、降透明与回位动画。`onVisualMovement: ((View) -> Unit)?` 在被拖行拖动、回位与还原的每一帧回调，宿主接 `notifySurfaceTransformChanged`（§4）；不传则不产生逐帧回调。当前 `main` 新增 `dispose()` 幂等清理帧回调与待投递 `onDrop` | §12.5、§14.5 |
 | `LumenReorderCallback.directionsFor(layoutManager)`、`liftScale(longSidePx, density)`、`dropSettleDurationMs(px)` | 自动方向、按尺寸封顶的拾起放大、按距离的落位时长 | §14.5 |
 
 
@@ -333,6 +329,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 - `LumenSurfaceOptions.withTint(opacity)`（自 1.6.2）：`copy(tintOpacity = opacity, fallbackTintOpacity = opacity)` 的简写，结果逐字段相等。
 - `bind(view, surface, source: View?)` / `bindSource(view, surface, source: LumenContentSource?)`：可逆背景绑定。
 - `ensure(view, surface = LumenSurfaceOptions(), source: View? = null)` / `ensureSource(view, surface, source: LumenContentSource?, enhancements = DEFAULT)`（`@JvmOverloads`，自 1.6.2）：幂等绑定。已绑定、来源相同（分组规则同 `bindSource`）且背景仍归引擎时就地 `update` 并返回同一绑定；否则重新绑定。每个绑定条目只有一个 `LumenSurfaceBinding` 实例。
+- `bindTarget(target: LumenSurfaceTarget, surface = DEFAULT, source: LumenContentSource? = null, enhancements = DEFAULT)` 与非抛异常版 `tryBindTarget(...) : LumenSurfaceBinding?`（自 1.6.5，会话已关闭或表面数满载时返回 `null`）：面向独立自绘目标（如 Compose Modifier.Node）的绑定入口。
 - `setListener` / `updatePalette` / `updateOptions` / `notifyContentChanged` / `notifyPositionChanged` / `notifyScrollPositionChanged(scrollHost: View)`。
 - `pause` / `resume` / `releaseGraphics` / `diagnostics` / `close`；关闭后入口无副作用。
 - `LumenSurfaceBinding`：`id` / `update` / `diagnostics` / `close`；旧绑定不能关闭新绑定。
@@ -401,7 +398,7 @@ view.foreground = LumenViewportForeground.wrap(myFocusRing)
 包 `com.lumen.coacervation.engine.effects`。`LumenEffectOptions`、`LumenProceduralOptions`、`LumenFilmOptions`、`LumenPaperOptions`、`LumenEnergyOptions`、`LumenParticleOptions` 全部构造字段受兼容承诺；参数清单与范围见 [P2 配置](P2_EFFECTS_AND_ASSETS.md)。
 
 - `LumenProceduralKind { FILM, PAPER, ENERGY }`、`LumenParticleShape { ORB, STREAK }`、`LumenEffectState` 和 `LumenEffectDiagnostics` 全部字段。
-- `LumenEffectLayer(view, options = LumenEffectOptions(), clock = system)`：`update(value)`、`emitBurst(x, y): Int`、`triggerEnergy()`、`pause/resume/clear/advanceFrame/diagnostics/close`。x/y 为宿主 View 内像素，关闭后调用为空操作。
+- `LumenEffectLayer(view, options = LumenEffectOptions(), clock = system)`：`update(value)`、`emitBurst(x, y): Int`、`triggerEnergy()`、`pause/resume/clear/advanceFrame/diagnostics/workDiagnostics/close`。x/y 为宿主 View 内像素，关闭后调用为空操作。`workDiagnostics(): LumenEffectWorkDiagnostics`（自 1.5.4）返回累计 configure、grain 重算与 gradient 构建次数，查询不重置计数，与既有 `LumenEffectDiagnostics` 分开以保留旧构造签名。
 - `LumenEffectPreset(options = LumenEffectOptions())`：`toJson(): String`、`fromJson(text): LumenEffectPreset`，schema 固定为 1。导出只含参数，不含任意执行代码。
 
 ## 17. 统一动画资产（自 1.2.1，lumen-assets）
@@ -470,6 +467,7 @@ Rive 原生时钟能力边界、PAGFile 最终释放方式、供应商解析内�
 | 声明 | 公开成员 |
 |---|---|
 | `LumenFluentControl(view, palette, options = LumenFluentControlOptions(), session: LumenSurfaceSession? = null, source: View? = null)` | `update(options)` / `updatePalette(palette)` / `notifyPositionChanged()` / `diagnostics(): LumenFluentDiagnostics` / `isClosed` / `close()`；安装可逆背景与平台阴影，只恢复仍由自己持有的背景、`elevation` 和 API 28+ 阴影颜色；来源不得包含 `view` |
+| `LumenFluentControl.staticStrokeDrawable(palette, density, cornerRadiusDp = 4f, strokeWidthDp = 1f, accentStroke = false, enabled = true): Drawable`、`LumenFluentControl.staticBackgroundDrawable(palette, density, options = DEFAULT): Drawable`（`@JvmStatic @JvmOverloads`，当前 `main` / 下一版本新增） | 无 `View` 静态工厂：分别生成纯 WinUI 3dp 方向性立体高光描边与等价静态 Fluent 背景 Drawable；不持任何窗口监听、广播或噪声纹理引用，无需 `close()` |
 | `LumenFluentControlOptions` | acrylic / elevation / cornerRadiusDp（null = 层级默认 4dp 或 8dp，0–128）/ stateLayerEnabled / focusVisualEnabled / reduceTransparency / reduceMotion |
 | `LumenAcrylicOptions` | enabled / kind / tintColor / tintOpacity（0–1）/ luminosityOpacity（0–1）/ fallbackColor / blurRadiusDp（0–48，默认 48）/ noiseOpacity（0–0.1，默认 0.02）/ fallbackWhenWindowInactive / fallbackOnPowerSave / fallbackOnLowRamDevice / exactBlend；颜色和透明度为 null 时取 kind 的主题默认值 |
 | `LumenFluentElevationOptions` | level / shadowEnabled / strokeEnabled / strokeWidthDp（0.5–2）/ accentStroke / pressedLowersElevation |
@@ -521,6 +519,8 @@ Rive 原生时钟能力边界、PAGFile 最终释放方式、供应商解析内�
 | 声明 | 公开成员 |
 |---|---|
 | `LumenPrismGlass(view, palette, options = LumenPrismOptions(), session: LumenSurfaceSession? = null, source: View? = null)` | `update(options)` / `updatePalette(palette)` / `notifyPositionChanged()` / `diagnostics(): LumenPrismDiagnostics` / `isClosed` / `close()`；直接作为 View 背景安装，只恢复仍由自己持有的背景；来源不得包含 `view` |
+| `LumenPrismGlass(view, palette, options = LumenPrismOptions(), session: LumenSurfaceSession?, contentSource: LumenContentSource)`（`@JvmOverloads`，当前 `main` / 下一版本新增） | 使用自定义 `LumenContentSource`（含 `LumenVersionedContentSource` / `LumenViewportContentSource`）的棱镜玻璃，无需宿主再维护 overlay 代理视图；`contentSource.coordinateView` 不得为 `view` 自身 |
+| `LumenPrismGlass.setBackendListener(listener: ((LumenSurfaceBackend) -> Unit)?)`（当前 `main` / 下一版本新增） | 监听采样后端切换（仅在后端实际变化时异步派发至主线程，替代逐帧轮询 `diagnostics()`） |
 | `LumenPrismOptions` | enabled / cornerRadiusDp（null = 胶囊，0–128）/ blur / lens / surface / highlight / innerShadow / press / shadow / reduceTransparency / reduceMotion / fallbackOnLowRamDevice / fallbackOnPowerSave |
 | `LumenPrismBlurOptions` | enabled（只控制模糊）/ radiusDp（0–48，默认 8）/ saturation（0–2，默认 1.5） |
 | `LumenPrismLensOptions` | enabled / refractionHeightDp（0–64，默认 24）/ refractionAmountDp（0–64，默认 24）/ depthEffect（0–1）/ dispersion（0–1） |
@@ -554,6 +554,19 @@ Rive 原生时钟能力边界、PAGFile 最终释放方式、供应商解析内�
 
 | 声明 | 说明 |
 |---|---|
-| `Activity.openLumenSurfaces(palette: LumenPalette? = null, options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()): LumenSurfaceSession`（`@file:JvmName("LumenMeguvizActivity")`，`@JvmOverloads`） | 打开只读 `WindowSession`（`Permission.OBSERVE`）并交给 `LifecycleAdapters.bindWindow`，返回随窗口会话自动关闭的 `LumenSurfaceSession`；同 Activity 重复调用返回同一会话，参数冲突或非主线程/已销毁/非 `LifecycleOwner` 抛异常；`palette` 为 null 时跟随 `uiMode` 变化 |
+| `Activity.openLumenSurfaces(palette: LumenPalette? = null, options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()): LumenSurfaceSession`（`@file:JvmName("LumenMeguvizActivity")`，`@JvmOverloads`） | 打开只读 `WindowSession`（`Permission.OBSERVE`）并交给 `LifecycleAdapters.bindWindow`，返回随窗口会话自动关闭的 `LumenSurfaceSession`；同 Activity 重复调用返回同一会话，参数冲突或非主线程/已销毁/非 `LifecycleOwner` 抛异常；`palette` 为 null 时跟随 `uiMode` 变化。当前 `main` / 下一版本增强：自动通过 `Lifecycle` 跟随 `ON_STOP` / `ON_START` 驱动 `session.pause()` / `session.resume()`（不覆写宿主手工 `pause()`），宿主提前 `close()` 时后续回调自动收尾关联只读 `WindowSession` |
 | `WindowSession.openLumenSurfaces(context: Context? = null, palette: LumenPalette? = null, options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()): LumenSurfaceSession`（`@file:JvmName("LumenMeguvizWindow")`，`@JvmOverloads`） | 在宿主已管理的 `WindowSession` 上打开 Lumen 局部会话，随窗口会话一同关闭，不重复注册 Activity 回调 |
+| `WindowSession.bindLumenMemoryBudget(context: Context? = null, looper: Looper = Looper.getMainLooper(), session: LumenSurfaceSession? = null, onOverBudget: ((Long) -> Unit)? = null): Registration?`（`@file:JvmName("LumenMeguvizWindow")`，`@JvmOverloads`，当前 `main` / 下一版本新增） | 将 API 37.2 `MemoryBudgetObserver.observeProcess` 挂到当前 `WindowSession`（API `< 37.2` 返回 `null`）。支持传入后台 `HandlerThread.looper` 防主线程 ANR（在 `looper` 线程读 `snapshot()`、切回主线程按 `processUsageBytes` 分级释放并回调 `onOverBudget(budgetBytes)`，关闭时投递回 `looper` 反注册）：传局部 `session` 且首次轻度超限（`< 115%`）先仅 `session.releaseGraphics()`，重度（`≥ 115%`）/连续/缺分母或未传 `session` 升级全进程 `LumenEngine.releaseGraphics()` |
+
+## 25. 原生 Compose 局部原型（自 1.4.1，lumen-compose）
+
+包 `com.lumen.coacervation.engine.compose`，完整接入边界与待验收项见 [NATIVE_COMPOSE.md](NATIVE_COMPOSE.md)。全部主线程 / Composition 内调用。
+
+| 声明 | 说明 |
+|---|---|
+| `LumenComposeState`（实现 `AutoCloseable`，当前 `main` 同步实现 `RememberObserver`） | 单个 `LumenComposeHost` 的状态持有者：暴露 `val session: LumenSurfaceSession` 与诊断查询 `bindingFor(key: Any): LumenSurfaceBinding?`；`onForgotten`/`onAbandoned` 自动兜底 `close()`，`maxSurfaces` 缩容时按序驱逐超出预算的表面 |
+| `@Composable rememberLumenComposeState(palette: LumenPalette, options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()): LumenComposeState` | 为当前窗口 `LocalView` 记住并同步一份 `LumenComposeState`，离开 Composition 自动关闭；每个 `LumenComposeHost`（含 Dialog 内）须独立创建 |
+| `@Composable LumenComposeHost(state: LumenComposeState, modifier: Modifier = Modifier, backdrop: @Composable BoxScope.() -> Unit, content: @Composable BoxScope.() -> Unit)` | 在同一 Composition 内以兄弟层级托管背景（可复用 Picture 录制，自动排除前景材质）与前景内容，不创建额外 `AndroidView` |
+| `Modifier.lumenSurface(state: LumenComposeState, options: LumenSurfaceOptions = LumenSurfaceOptions(), enhancements: LumenSurfaceEnhancements = LumenSurfaceEnhancements.DEFAULT, key: Any? = null): Modifier` | 为节点挂载局部材质表面（须放在 `lumenElastic()` 之后以共享变换）；布局并实际绘制后才经 `tryBindTarget` 占用预算，离开布局/Lazy 复用/key 变化自动解绑 |
+| `Modifier.lumenElastic(enabled: Boolean = true): Modifier` | Compose 节点长按弹性形变（复用 `ElasticGestureGate` 与阻尼弹簧；系统关闭动画时不运行）；输入/滑块/业务长按控件应设 `enabled = false` |
 

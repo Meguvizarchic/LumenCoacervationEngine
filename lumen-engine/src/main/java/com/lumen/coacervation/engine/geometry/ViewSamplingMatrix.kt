@@ -38,6 +38,7 @@ internal class ViewSamplingMatrix {
     private var memoActive = false
     private val memo = IdentityHashMap<View, FloatArray>()
     private val memoPool = ArrayList<FloatArray>()
+    private var poolCursor = 0
     private val chain = ArrayList<View>()
 
     /**
@@ -47,17 +48,28 @@ internal class ViewSamplingMatrix {
      * 与逐次计算的差别只在矩阵乘法的结合顺序（先乘好祖先前缀再乘后代）：静止时各层都是整数平移，
      * 结果逐位相同；动画中的小数平移至多差最后一位（约 1e-5 像素）。
      */
-    fun <T> withAncestorMemo(block: () -> T): T {
-        if (memoActive) return block()
-        memoActive = true
-        try {
-            return block()
+    inline fun <T> withAncestorMemo(block: () -> T): T {
+        val started = beginAncestorMemo()
+        return try {
+            block()
         } finally {
-            memoActive = false
-            memoPool.addAll(memo.values)
-            memo.clear()
-            chain.clear()
+            if (started) endAncestorMemo()
         }
+    }
+
+    @PublishedApi
+    internal fun beginAncestorMemo(): Boolean {
+        if (memoActive) return false
+        memoActive = true
+        return true
+    }
+
+    @PublishedApi
+    internal fun endAncestorMemo() {
+        memoActive = false
+        poolCursor = 0
+        memo.clear()
+        chain.clear()
     }
 
     fun localToScreen(view: View, out: Matrix): Boolean {
@@ -122,19 +134,25 @@ internal class ViewSamplingMatrix {
             SamplingMatrixMath.translateAfter(step,
                 (node.left.toLong() - (parent?.scrollX ?: 0)).toFloat(),
                 (node.top.toLong() - (parent?.scrollY ?: 0)).toFloat())
-            val global = if (memoPool.isEmpty()) FloatArray(9) else memoPool.removeAt(memoPool.lastIndex)
+            val global = if (poolCursor < memoPool.size) memoPool[poolCursor++] else FloatArray(9).also {
+                memoPool.add(it)
+                poolCursor++
+            }
             if (parent == null) {
-                if (!node.isAttachedToWindow) return false
+                if (!node.isAttachedToWindow) {
+                    poolCursor--
+                    return false
+                }
                 node.getLocationOnScreen(screenOrigin)
                 step.copyInto(global)
                 if (!SamplingMatrixMath.alignRootToScreen(global, step, screenOrigin[0], screenOrigin[1])) {
-                    memoPool += global
+                    poolCursor--
                     return false
                 }
             } else {
                 val parentGlobal = if (index == chain.lastIndex) anchor else memo[parent]
                 if (parentGlobal == null) {
-                    memoPool += global
+                    poolCursor--
                     return false
                 }
                 SamplingMatrixMath.multiply(parentGlobal, step, global)

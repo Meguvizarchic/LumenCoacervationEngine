@@ -430,7 +430,6 @@ public class LumenModalPresenter @JvmOverloads constructor(
      * @param titleView 标题迁移的目标端。null 时取容器的第一个子 View（它是 TextView 时）；标题放在"图标 + 标题"
      *   的横排里、或前面还有别的控件时，显式传入（§15.4）。
      */
-    // 气泡 margin 与锚点均为物理窗口坐标，LEFT 不可替换成会再镜像一次的 START。
     @Suppress("GestureBackNavigation", "RtlHardcoded")
     @JvmOverloads
     public fun present(
@@ -446,6 +445,7 @@ public class LumenModalPresenter @JvmOverloads constructor(
         anchorCornerRadiusPx: Float = Float.NaN,
         titleView: TextView? = null
     ) {
+        // 气泡 margin 与锚点均为物理窗口坐标，LEFT 不可替换成会再镜像一次的 START。
         if (activity.isFinishing || activity.isDestroyed) return
         val recoilGeneration = ++presentationGeneration
         val capturedRecoilAnchor = subPanelRecoilAnchors.remove(dialog)

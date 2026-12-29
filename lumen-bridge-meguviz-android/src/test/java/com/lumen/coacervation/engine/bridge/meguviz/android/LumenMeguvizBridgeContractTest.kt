@@ -10,12 +10,18 @@ package com.lumen.coacervation.engine.bridge.meguviz.android
 
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope
+import io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class LumenMeguvizBridgeContractTest {
     private fun source(name: String): String {
@@ -64,16 +70,121 @@ class LumenMeguvizBridgeContractTest {
         assertTrue("Window bridge keeps non-OBSERVE admission check before opening Lumen session",
             window.contains("check(!lifecycle.isClosed && !lifecycle.admissionClosed())"))
         assertTrue("Memory budget bridge gracefully returns null below API 37.2",
-            window.contains("MemoryBudgetObserver.observeProcess(host, looper, LongConsumer {") &&
+            window.contains("MemoryBudgetObserver.observeProcess(host, looper, LongConsumer { budgetBytes ->") &&
                 window.contains("}) ?: return null"))
-        assertTrue("Memory budget bridge enforces main Looper matching WindowSession owner thread",
-            window.contains("require(looper === Looper.getMainLooper())"))
+        assertTrue("Memory budget bridge classifies using snapshot.processUsageBytes instead of platform budgetBytes",
+            window.contains("val processUsageBytes = snapshot?.processUsageBytes ?: 0L") &&
+                window.contains("usageBytes = processUsageBytes"))
+        assertTrue("Memory budget bridge dispatches non-owner looper events back to WindowSession owner thread",
+            window.contains("if (ownerDispatcher.isOwnerThread()) deliver.run() else ownerDispatcher.post(deliver)"))
+        assertTrue("Memory budget bridge closes observer on its owning looper thread with atomic release flag",
+            window.contains("val released = AtomicBoolean(false)") &&
+                window.contains("if (Looper.myLooper() === looper) {\n            active.close()\n        } else {\n            Handler(looper).post {"))
         assertTrue("Memory budget bridge owns Registration and closes observer on rollback",
             window.contains("own(registration)") && window.contains("closeObserver.run()"))
-        assertTrue("Memory budget bridge ignores callbacks once lifecycle admission is closed",
-            window.contains("if (released || lifecycle.isClosed || lifecycle.admissionClosed()) return@LongConsumer"))
+        assertTrue("Background callback must check thread-safe admissionClosed() and never call owner-only isClosed before dispatch",
+            window.contains("if (released.get() || lifecycle.admissionClosed()) return") &&
+                window.contains("if (released.get() || lifecycle.isClosed || lifecycle.admissionClosed()) return@Runnable") &&
+                !window.contains("if (released.get() || lifecycle.isClosed || lifecycle.admissionClosed()) return@LongConsumer"))
         assertTrue("Memory budget bridge escalates to LumenEngine.releaseGraphics()",
             window.contains("LumenEngine.releaseGraphics()"))
+    }
+
+    @Test fun backgroundOverBudgetCallbackNeverTouchesOwnerOnlyIsClosedAndDispatchesToOwner() {
+        val ownerThread = Thread.currentThread()
+        val posted = CopyOnWriteArrayList<Runnable>()
+        val dispatcher = object : OwnerDispatcher {
+            override fun isOwnerThread(): Boolean = Thread.currentThread() === ownerThread
+            override fun post(callback: Runnable): Boolean {
+                posted.add(callback)
+                return true
+            }
+            override fun remove(callback: Runnable) {
+                posted.remove(callback)
+            }
+        }
+        val scope = LifecycleScope(dispatcher) { throw it }
+        val escalator = MemoryBudgetEscalator(hasScopedSession = true)
+        val released = AtomicBoolean(false)
+        var snapshotThread: Thread? = null
+        var releaseThread: Thread? = null
+        var scopedReleases = 0
+        var processReleases = 0
+        val receivedBudgets = mutableListOf<Long>()
+        val bgError = AtomicReference<Throwable?>(null)
+
+        // 1. Severe over-budget on a background thread (real processUsageBytes = 130 MB vs budget = 100 MB):
+        //    must NOT throw IllegalStateException from LifecycleScope.isClosed(), must read snapshot on bg thread,
+        //    must post delivery to ownerDispatcher, and must escalate to process release instead of mild scoped release.
+        val worker = Thread({
+            try {
+                handleOverBudgetEvent(
+                    budgetBytes = 100_000_000L,
+                    released = released,
+                    lifecycle = scope,
+                    ownerDispatcher = dispatcher,
+                    escalator = escalator,
+                    readSnapshot = {
+                        snapshotThread = Thread.currentThread()
+                        MemoryBudgetReading(100_000_000L, 130_000_000L, 100_000_000L, 90_000_000L)
+                    },
+                    releaseScoped = {
+                        releaseThread = Thread.currentThread()
+                        scopedReleases++
+                    },
+                    releaseProcess = {
+                        releaseThread = Thread.currentThread()
+                        processReleases++
+                    },
+                    onOverBudget = { receivedBudgets += it }
+                )
+            } catch (t: Throwable) {
+                bgError.set(t)
+            }
+        }, "test-budget-looper")
+        worker.start()
+        worker.join(5_000L)
+        assertNull("Background callback must not throw", bgError.get())
+        assertSame("snapshot() must run on the observer's background thread", worker, snapshotThread)
+        assertEquals("Graphics release must wait for owner thread", 0, processReleases)
+        assertEquals("Delivery runnable must be posted to OwnerDispatcher", 1, posted.size)
+
+        // Execute posted callback on the owner thread.
+        posted.removeAt(0).run()
+        assertSame(ownerThread, releaseThread)
+        assertEquals(0, scopedReleases)
+        assertEquals(1, processReleases)
+        assertEquals(listOf(100_000_000L), receivedBudgets)
+
+        // 2. Once admissionClosed() becomes true (requestClose from any thread), background callback short-circuits cleanly.
+        scope.requestClose()
+        var snapshotCalledAfterClose = false
+        val workerAfterClose = Thread({
+            try {
+                handleOverBudgetEvent(
+                    budgetBytes = 100_000_000L,
+                    released = released,
+                    lifecycle = scope,
+                    ownerDispatcher = dispatcher,
+                    escalator = escalator,
+                    readSnapshot = {
+                        snapshotCalledAfterClose = true
+                        MemoryBudgetReading(100_000_000L, 105_000_000L, 100_000_000L, 105_000_000L)
+                    },
+                    releaseScoped = { scopedReleases++ },
+                    releaseProcess = { processReleases++ },
+                    onOverBudget = { receivedBudgets += it }
+                )
+            } catch (t: Throwable) {
+                bgError.set(t)
+            }
+        }, "test-budget-looper-closed")
+        workerAfterClose.start()
+        workerAfterClose.join(5_000L)
+        assertNull(bgError.get())
+        assertFalse(snapshotCalledAfterClose)
+        assertTrue(posted.isEmpty())
+        scope.close()
     }
 
     @Test fun visibilityCoordinatorDrivesPauseResumeWithoutClobberingManualState() {

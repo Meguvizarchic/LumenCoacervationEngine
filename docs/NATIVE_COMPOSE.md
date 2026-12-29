@@ -4,7 +4,7 @@
 
 ## 接入
 
-可选模块 `lumen-compose` 依赖 `lumen-engine`、`lumen-motion` 与 Compose runtime/ui/foundation。`lumen-engine` 和 `lumen-motion` 不引用 Compose。使用已核实的 BOM `2026.09.00`（三项运行库为 `1.12.1`），Compose 编译插件沿用 Kotlin `2.4.21`。实际 AAR metadata 要求 `compileSdk 37`、AGP 至少 `9.1.0`；运行库 `minSdk 23`，本工程仍保留 `minSdk 27`。
+可选模块 `lumen-compose` 依赖 `lumen-engine`、`lumen-motion` 与 Compose runtime/ui/foundation。`lumen-engine` 和 `lumen-motion` 不引用 Compose。使用已核实的 BOM `2026.09.00`（三项运行库为 `1.12.1`）；当前 `main` 源码工具链已对齐 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`（Compose 编译插件随 Kotlin `2.5.0`；Central 已发布 `1.6.6` 保持 Kotlin `2.4.21` 基线）。实际 AAR metadata 要求 `compileSdk 37`、Java/Kotlin 目标 `17`；运行库 `minSdk 23`，本工程仍保留 `minSdk 27`。
 
 ```kotlin
 val state = rememberLumenComposeState(palette)
@@ -28,11 +28,11 @@ LumenComposeHost(
 
 背景与前景必须是独立绘制层。背景在当前 Composition 的 draw 阶段录入一份可复用的 Picture，屏幕与采样使用同一份绘制指令。前景表面不进入该来源，因此不会递归采到自身。当前适用背景是可被软件 Canvas 记录的普通 Compose 图像、文字和形状；独立 Surface/Texture/WebView 及依赖硬件离屏效果的背景尚未验收。
 
-`state` 应在当前窗口的 Composition 内创建，每个 `LumenComposeHost` 单独持有一份；Dialog 内另行调用 `rememberLumenComposeState`。`DisposableEffect` 关闭状态，节点完成布局并实际绘制后才占用表面预算，离开布局、Lazy 复用或 key 变化时释放旧绑定。`key` 用于生命周期和诊断，实际采样身份始终是节点；它不会把不同节点合并成一个表面。背景录制会显式略过本会话的材质表面，避免错误嵌入造成反馈。
+`state` 应在当前窗口的 Composition 内创建，每个 `LumenComposeHost` 单独持有一份；Dialog 内另行调用 `rememberLumenComposeState`。除 `DisposableEffect` 外，当前 `main` 中的 `LumenComposeState` 还实现了 `RememberObserver`（`onForgotten`/`onAbandoned` 兜底自动关闭），并在 `options.maxSurfaces` 调小时按顺序驱逐超出预算的表面绑定。节点完成布局并实际绘制后才占用表面预算（通过非抛异常的 `tryBindTarget`），离开布局、Lazy 复用或 key 变化时释放旧绑定。`key` 用于生命周期和诊断，实际采样身份始终是节点；它不会把不同节点合并成一个表面。背景录制会显式略过本会话的材质表面，避免错误嵌入造成反馈。
 
 ## 交互和边界
 
-顺序为 `.lumenElastic().lumenSurface(...)`，使材质和内容共享变换。手势复用引擎的 `ElasticGestureGate`、径向位移预算和阻尼弹簧；早期滑动超过 slop 后不再夺回，多指、取消、卸载和复用都会清理。只有已捕获的移动被消费，普通点击保持原事件流。关闭系统动画时不运行装饰性动画。
+顺序为 `.lumenElastic().lumenSurface(...)`，使材质和内容共享变换。手势复用引擎的 `ElasticGestureGate`、径向位移预算和阻尼弹簧；早期滑动超过 slop 后不再夺回，多指、取消、卸载和复用都会清理。只有已捕获的移动被消费，普通点击保持原事件流。关闭系统动画时不运行装饰性动画（当前 `main` 通过 `ComposeAnimatorScaleApi33` 隔离类与 API 27–32 `applicationContext` `ContentObserver` 缓存读取动画时长倍率，消除 120Hz 逐帧 `Settings.Global` Binder IPC 且不泄漏 Activity）。
 
 TextField、Slider 和业务长按控件不启用该弹性 modifier，它们的父包装也不应启用。减少动效的宿主设置可通过 `enabled = !reduceMotion` 显式接入。祖先主动设置的 clip 仍然生效；本原型没有声称完整复刻 View 的横向溢出门户、原生 stretch 或所有面板裁剪规则。
 

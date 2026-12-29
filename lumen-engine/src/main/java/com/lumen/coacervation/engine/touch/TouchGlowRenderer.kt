@@ -44,7 +44,7 @@ public class TouchGlowRenderer(
     private val midStopFraction: Float = MID_STOP_FRACTION,
     private val midStopAlpha: Float = MID_STOP_ALPHA
 ) {
-    private val radius = radiusPx.coerceAtLeast(1f)
+    private val radius = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(1f) else 1f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val matrix = Matrix()
     private var shader = buildShader(color)

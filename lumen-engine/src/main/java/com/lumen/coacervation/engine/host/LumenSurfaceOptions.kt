@@ -88,7 +88,7 @@ public data class LumenSurfaceOptions(
     }
 
     /**
-     * 实时与回退着色取同一个不透明度（未发布）：等价于 `copy(tintOpacity = opacity, fallbackTintOpacity = opacity)`，
+     * 实时与回退着色取同一个不透明度（自 1.6.2）：等价于 `copy(tintOpacity = opacity, fallbackTintOpacity = opacity)`，
      * 返回的选项与之逐字段相等，渲染完全相同。
      */
     public fun withTint(opacity: Float): LumenSurfaceOptions = copy(tintOpacity = opacity, fallbackTintOpacity = opacity)

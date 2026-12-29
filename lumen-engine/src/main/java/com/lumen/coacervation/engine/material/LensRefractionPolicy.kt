@@ -100,6 +100,7 @@ internal object LensRefractionPolicy {
         val columnFrac = tables.columnFrac
         for (y in 0 until dh) {
             val fy = tables.rowFrac[y]
+            val invFy = 1f - fy
             val row = y * dw
             val rowTop = tables.rowTop[y] * sw
             val rowBottom = tables.rowBottom[y] * sw
@@ -116,7 +117,7 @@ internal object LensRefractionPolicy {
                     out[row + x] = c00
                     continue
                 }
-                out[row + x] = bilinear(c00, c10, c01, c11, columnFrac[x], fy)
+                out[row + x] = bilinear(c00, c10, c01, c11, columnFrac[x], fy, invFy)
             }
         }
     }
@@ -145,6 +146,11 @@ internal object LensRefractionPolicy {
         }
     }
 
+    /** 256 项全不透明（a == 255）提亮查表，与 `(v * LUMINANCE_GAIN + LUMINANCE_BIAS).toInt().coerceAtMost(255)` 逐位一致。 */
+    private val opaqueIlluminateLut = IntArray(256) { v ->
+        (v * LUMINANCE_GAIN + LUMINANCE_BIAS).toInt().coerceAtMost(255)
+    }
+
     /** 非预乘 ARGB → 预乘（模糊必须在预乘空间做，否则透明像素把黑色渗进邻域）。返回是否全不透明（a==255）。 */
     fun premultiply(pixels: IntArray): Boolean {
         var allOpaque = true
@@ -154,9 +160,10 @@ internal object LensRefractionPolicy {
             if (a == 255) continue
             allOpaque = false
             if (a == 0) { pixels[i] = 0; continue }
-            val r = ((c ushr 16) and 255) * a / 255
-            val g = ((c ushr 8) and 255) * a / 255
-            val b = (c and 255) * a / 255
+            // 对所有 u ∈ [0, 65025] = [0, 255×255]，(u * 0x8081) ushr 23 与 u / 255 逐位等价且无 32 位溢出。
+            val r = (((c ushr 16) and 255) * a * 0x8081) ushr 23
+            val g = (((c ushr 8) and 255) * a * 0x8081) ushr 23
+            val b = ((c and 255) * a * 0x8081) ushr 23
             pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
         return allOpaque
@@ -164,10 +171,18 @@ internal object LensRefractionPolicy {
 
     /** 预乘 RGB 提亮：增益拉开明暗差，底光让纯暗区也带一点磨砂灰，输入输出同为预乘。 */
     fun illuminate(pixels: IntArray) {
+        val lut = opaqueIlluminateLut
         for (i in pixels.indices) {
             val c = pixels[i]
             val a = c ushr 24
             if (a == 0) continue
+            if (a == 255) {
+                val r = lut[(c ushr 16) and 255]
+                val g = lut[(c ushr 8) and 255]
+                val b = lut[c and 255]
+                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                continue
+            }
             val bias = LUMINANCE_BIAS * a / 255f
             val r = ((c ushr 16 and 255) * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
             val g = ((c ushr 8 and 255) * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
@@ -212,8 +227,10 @@ internal object LensRefractionPolicy {
         val columnLeft = tables.columnLeft
         val columnRight = tables.columnRight
         val columnFrac = tables.columnFrac
+        val lut = opaqueIlluminateLut
         for (y in 0 until dh) {
             val fy = tables.rowFrac[y]
+            val invFy = 1f - fy
             val row = y * dw
             val rowTop = tables.rowTop[y] * sw
             val rowBottom = tables.rowBottom[y] * sw
@@ -226,16 +243,22 @@ internal object LensRefractionPolicy {
                 val c01 = source[rowBottom + x0]
                 val c11 = source[rowBottom + x1]
                 val mapped = if (c00 == c10 && c00 == c01 && c00 == c11) c00
-                    else bilinear(c00, c10, c01, c11, columnFrac[x], fy)
+                    else bilinear(c00, c10, c01, c11, columnFrac[x], fy, invFy)
                 var a = mapped ushr 24
                 var r = (mapped ushr 16) and 255
                 var g = (mapped ushr 8) and 255
                 var b = mapped and 255
                 if (illuminate && a != 0) {
-                    val bias = LUMINANCE_BIAS * a / 255f
-                    r = (r * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
-                    g = (g * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
-                    b = (b * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                    if (a == 255) {
+                        r = lut[r]
+                        g = lut[g]
+                        b = lut[b]
+                    } else {
+                        val bias = LUMINANCE_BIAS * a / 255f
+                        r = (r * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                        g = (g * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                        b = (b * LUMINANCE_GAIN + bias).toInt().coerceAtMost(255)
+                    }
                 }
                 if (!allOpaque && a != 255 && a != 0) {
                     r = (r * 255 / a).coerceAtMost(255)
@@ -260,10 +283,11 @@ internal object LensRefractionPolicy {
      * 重映射因此慢约 2–4 倍（2026-10-25 API 35 模拟器实测）。权重与逐通道的浮点运算顺序不变，
      * 输出逐位相同。
      */
-    private fun bilinear(c00: Int, c10: Int, c01: Int, c11: Int, fx: Float, fy: Float): Int {
-        val w00 = (1f - fx) * (1f - fy)
-        val w10 = fx * (1f - fy)
-        val w01 = (1f - fx) * fy
+    private fun bilinear(c00: Int, c10: Int, c01: Int, c11: Int, fx: Float, fy: Float, invFy: Float): Int {
+        val invFx = 1f - fx
+        val w00 = invFx * invFy
+        val w10 = fx * invFy
+        val w01 = invFx * fy
         val w11 = fx * fy
         val a = (c00 ushr 24) * w00 + (c10 ushr 24) * w10 + (c01 ushr 24) * w01 + (c11 ushr 24) * w11
         val r = ((c00 ushr 16) and 255) * w00 + ((c10 ushr 16) and 255) * w10 +

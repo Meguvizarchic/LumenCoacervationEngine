@@ -44,18 +44,31 @@ Prism 是一种可插拔的**控件级**液态玻璃材质，与 Fluent 亚克�
 ## 3. 接入
 
 ```kotlin
-val session = LumenSurfaceSession(activity, palette)
+val session = LumenSurfaceSession.forActivity(activity, palette)
 val glass = LumenPrismGlass(card, palette, LumenPrismOptions(cornerRadiusDp = 28f), session, content)
 scroll.setOnScrollChangeListener { v, _, _, _, _ -> session.notifyScrollPositionChanged(v) }
 // 主题切换：session.updatePalette(p); glass.updatePalette(p)
-// 销毁：glass.close(); session.close()
+// 销毁：先关 glass.close()（forActivity 在 super.onDestroy() 内自动关 session）
 
 navigationBar.setPrismSelection(LumenPrismSelectionOptions())   // null = 经典选中框
 ```
 
-- `source` 不得包含玻璃 View（与 `LumenSurfaceSession.bind` 相同规则）；没有会话时显示不透明回退色，诊断原因为 `NO_BACKDROP`，会话表面数已满为 `BUDGET_EXCEEDED`。
+### 自定义内容源与事件驱动后端监听（当前 `main` / 下一版本新增）
+
+宿主已有 `LumenContentSource`（例如 `LumenViewportContentSource` 或 `LumenVersionedContentSource`）时，可直接传入次构造，无需再维护多余的透明 overlay 代理 View；需要感知 GPU/软件/静态后端切换时，使用 `setBackendListener` 替代在 `OnPreDrawListener` 中逐帧轮询 `diagnostics()`：
+
+```kotlin
+val glass = LumenPrismGlass(card, palette, LumenPrismOptions(cornerRadiusDp = 28f), session, viewportSource)
+glass.setBackendListener { backend ->
+    // 仅在实际采样后端变化时异步派发到主线程
+    updateContrastForBackend(backend)
+}
+```
+
+- `source`（或 `contentSource.coordinateView`）不得包含玻璃 View（与 `LumenSurfaceSession.bind` 相同规则）；没有会话时显示不透明回退色，诊断原因为 `NO_BACKDROP`，会话表面数已满为 `BUDGET_EXCEEDED`。
 - 外阴影画在玻璃边界之外：祖先**必须** `clipChildren = false`；**不得**再用 `LumenControlShadow` 包一层（阴影叠两次），也不要给同一 View 同时装 `LumenFluentControl`（同一背景只能有一个所有者）。
 - 玻璃本身就是 View 背景（不包装层），`close()` 只在背景仍是自己时恢复原背景。按压反馈来自背景的 `state_pressed` 与热点，不安装触摸监听、不改 View 缩放；缩放交给引擎的长按弹性。
+- 折叠屏内外屏或运行时 DPI 变更（当前 `main`）：`LumenPrismGlass` 在更新配置/配色与绘制边界变化时动态读取当前 `density`，并复用进程级 `LumenPowerSaveHub` 监听省电状态。
 - 底栏用棱镜玻璃做栏体时，直接 `LumenPrismGlass(navigationBar, …)`：它替换栏的 BAR 背景，栏的手势与选中框不受影响。
 
 ## 4. 液态选中框（`LumenPrismSelectionOptions`）
@@ -74,12 +87,12 @@ navigationBar.setPrismSelection(LumenPrismSelectionOptions())   // null = 经典
 
 - **静止**：选中框只显示宿主 SELECTION 背景；框内的图标与标签用选中色绘制，框外用常规色——选中色严格以选中框边缘为界，随滑动逐像素过渡（参考库"强调色副本"的效果）。
 - **按下 / 拖动 / 轻点**：选中框膨胀并果冻回弹；框内内容放大、边缘折射与色散（API 33+）；出现边缘高光、外阴影、内阴影与 3% 暗色，静止背景随之淡出。只有用户拖动或回弹时的速度参与挤压拉伸，翻页器滑动不会挤压选中框。
-- 实现：每一项的图标与标签按当前位置画进一张 ALPHA_8 遮罩（≤ 512 KiB，几何变化时重建，用不透明、无阴影的画笔，可读性光晕不进入副本），框内用选中色画遮罩；框外的真实项被 `clipOutPath` 裁掉。外阴影是预先模糊的胶囊纹理（≤ 256 KiB），逐帧只拉伸，不做模糊。
+- 实现：每一项的图标与标签按当前位置画进一张 ALPHA_8 遮罩（≤ 512 KiB，几何变化时重建，用不透明、无阴影的画笔，可读性光晕不进入副本），框内用选中色画遮罩；框外的真实项被 `clipOutPath` 裁掉。外阴影是预先模糊的胶囊纹理（≤ 256 KiB），逐帧只拉伸，不做模糊。当前 `main` 已修复离窗重挂（reattach）时 `rebuildMask` 自动恢复 API 33 折射着色器，无需重调 `setPrismSelection`。
 - 代价：选中框运动时栏会逐帧重录显示列表（副本与裁剪在栏的显示列表里），栏背景随之重画一次；静止时零工作。帧源只推进选中框，不更新触点光晕、不回调 `onVisualMovement`。
 
 ## 5. 诊断
 
-`LumenPrismGlass.diagnostics()` 返回 `LumenPrismDiagnostics(closed, glassVisible, fallbackReason, backdropBackend, lensActive, dark, draws)`：`lensActive` 为 true 表示折射在 GPU 效果链里（API 33+、折射开启、采样走 GPU）。`LumenNavigationBar.isPrismSelectionEnabled` 报告选中框模式。
+`LumenPrismGlass.diagnostics()` 返回 `LumenPrismDiagnostics(closed, glassVisible, fallbackReason, backdropBackend, lensActive, dark, draws)`：`lensActive` 为 true 表示折射在 GPU 效果链里（API 33+、折射开启、采样走 GPU）。监听后端切换优先用 `setBackendListener(...)`（当前 `main` / 下一版本新增），避免逐帧轮询 `diagnostics()`。`LumenNavigationBar.isPrismSelectionEnabled` 报告选中框模式。
 
 ## 6. 验证与适用范围
 

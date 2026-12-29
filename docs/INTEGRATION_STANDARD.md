@@ -25,23 +25,22 @@
 宿主**应当**按下面的优先级选一种方式接入：
 
 1. **Maven 坐标**。模块名相同、group 随渠道不同；版本取最新的 Release 或 `CHANGELOG.md`，所选模块**必须**使用同一个版本：
-   - Maven Central：`io.github.jichuo1:<模块>:<版本>`（`1.6.6` 全系列模块待随同发布到 Central，可选 `lumen-bridge-meguviz-android` 仍以 `1.6.2` 为准；发布流程见 `CENTRAL_PUBLISHING.md`）；
-   - JitPack：`com.github.jichuo1.LumenCoacervationEngine:<模块>:<版本>`，仓库 `maven("https://jitpack.io")`；
-   - 本地仓库：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
+   - **Maven Central（主分发渠道）**：`io.github.jichuo1:<模块>:<版本>`（当前已发布 9 个核心/扩展模块为 `1.6.6`，可选 `lumen-bridge-meguviz-android` 为 `1.6.2` 并配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`；发布流程见 `CENTRAL_PUBLISHING.md`；历史 JitPack 渠道不再推荐）；
+   - **本地仓库**：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
 
    模块见 §1.3，`lumen-engine` 必需，其余按需添加：
 
    ```kotlin
    dependencies {
-       implementation("<group>:lumen-engine:<版本>")
-       implementation("<group>:lumen-motion:<版本>")   // 可选
-       implementation("<group>:lumen-controls:<版本>") // 可选
+       implementation("io.github.jichuo1:lumen-engine:1.6.6")
+       implementation("io.github.jichuo1:lumen-motion:1.6.6")   // 可选
+       implementation("io.github.jichuo1:lumen-controls:1.6.6") // 可选
    }
    ```
 
    `1.6.0` 与 `1.6.1` 的 AAR 元数据要求消费者用 compileSdk 37.2 编译（`checkAarMetadata`），1.6.2 起只要求 37，更早的版本也只要求 37（见 `CHANGELOG.md`）。
 
-2. **Gradle 复合构建**。在宿主的 `settings.gradle.kts` 里写 `includeBuild("../LumenCoacervationEngine")`，依赖写法与第 1 种相同，Gradle 会自动替换成源码工程。宿主的 AGP 版本**应当**与引擎一致；不一致时改用第 1 种。
+2. **Gradle 复合构建**。在宿主的 `settings.gradle.kts` 里写 `includeBuild("../LumenCoacervationEngine")`，依赖写法与第 1 种相同，Gradle 会自动替换成源码工程。宿主的 AGP 版本**应当**与引擎一致；不一致时改用第 1 种。当前 `main`（下一发布版预备）工具链为 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，源码构建消费方需 Kotlin `2.4+`，推荐 `2.5.0`），Central 已发布 `1.6.6` 保持 Kotlin `2.4.21` 基线；标注“当前 `main` / 下一版本新增”的公开 API 需通过复合构建或待下一版本发布后使用。
 
 3. **拷贝源码**（不推荐）。如果这样做，**必须**保持以下三点：
    - 包名 `com.lumen.coacervation.engine` 不变；
@@ -53,10 +52,10 @@
 ### 1.2 构建要求
 
 - `minSdk` 必须 **≥ 27**。
-- Java/Kotlin 字节码目标必须 **≥ 17**。
-- 宿主 `compileSdk` 不得低于引擎依赖的 AndroidX 所要求的版本；Gradle 的 `checkAarMetadata` 会指出。
+- Java/Kotlin 字节码目标必须 **≥ 17**（本库固定编译目标为 `17`）。
+- 宿主 `compileSdk` 不得低于引擎依赖的 AndroidX 所要求的版本（当前 `≥ 37`）；Gradle 的 `checkAarMetadata` 会指出。
 - 混淆：宿主**不需要**额外规则。引擎不使用反射，AGSL 着色器以字符串常量内联在源码里。
-- 同一进程里**不得**同时存在两份引擎。例如不得把引擎重定位（relocate）到别的包名后，与另一份引擎共存。原因：材质状态机、渲染会话登记、内存压力中心都是进程级单例。两份引擎会各有一套单例，却读写同一组默认偏好文件，状态机会互相覆盖。
+- 同一进程里**不得**同时存在两份引擎。例如不得把引擎重定位（relocate）到别的包名后，与另一份引擎共存。原因：材质状态机、渲染会话登记、内存压力中心与省电模式枢纽都是进程级单例。两份引擎会各有一套单例，却读写同一组默认偏好文件，状态机会互相覆盖。
 
 ### 1.3 模块
 
@@ -179,13 +178,16 @@
   宿主不需要、也**不得**自己实现这套回退。
 - 界面开关**应当**显示 `requestedMaterial()`，也就是用户的选择；诊断信息**应当**显示 `isLiquidEffective` 和 `backendName`，也就是实际生效的状态。两者可能不同，例如设备不支持，或者已经发生了健康回退。
 
-### 3.3 内存压力
+### 3.3 内存压力与着色器预热
 
-- 自 1.6.2 起，引擎第一次拿到 Context（`LumenActivityDelegate.prepare()`、`LumenSurfaceSession`、`LumenMicaBackdrop` 创建）时，会在 Application 上自动登记进程级回调，按下面同一门槛调用 `releaseGraphics()`。宿主**不再需要**在 `Application.onTrimMemory` 里转发；已有的转发保持有效，重复释放是空操作。以下条款适用于宿主自己的内存协调器另行调用 `releaseGraphics()` 的情形。
-- `Application.onTrimMemory(level)` 里，**只**在以下两种情况调用 `LumenEngine.releaseGraphics()`：
-  - `level == TRIM_MEMORY_RUNNING_CRITICAL`（15）；
-  - `level >= TRIM_MEMORY_COMPLETE`（80）。
-- **不得**按"数值越大越严重"来判断。20（`UI_HIDDEN`）只是普通的切后台；在这里释放，会让用户每次切后台都丢掉高级材质。
+- 自 1.6.2 起，引擎第一次拿到 Context（`LumenActivityDelegate.prepare()`、`LumenSurfaceSession`、`LumenMicaBackdrop` 创建）时，会在 Application 上自动登记进程级回调，宿主**不再需要**在 `Application.onTrimMemory` 里转发；已有的转发保持有效，重复释放是空操作。
+- **API 34–37.2 分级内存裁剪**（当前 `main` / 下一版本增强）：内置系统回调按两档处理——
+  - `TRIM_MEMORY_RUNNING_LOW`（10）、`TRIM_MEMORY_BACKGROUND`（40）、`TRIM_MEMORY_MODERATE`（60）：仅修剪可重建缓存（预热底图、薄磨砂、空闲离屏缓冲），不降级正在运行的高级材质；
+  - `TRIM_MEMORY_RUNNING_CRITICAL`（15）、`level >= TRIM_MEMORY_COMPLETE`（80）与 `onLowMemory`：调用 `releaseGraphics()` 全量释放图形资源；
+  - `TRIM_MEMORY_UI_HIDDEN`（20）与 `TRIM_MEMORY_RUNNING_MODERATE`（5）不触发释放或修剪。
+- 以下条款适用于宿主自己的内存协调器另行调用 `releaseGraphics()` 的情形：
+  - **只**在 `level == TRIM_MEMORY_RUNNING_CRITICAL`（15）或 `level >= TRIM_MEMORY_COMPLETE`（80）时调用 `LumenEngine.releaseGraphics()`；
+  - **不得**按"数值越大越严重"来判断。20（`UI_HIDDEN`）只是普通的切后台；在这里释放，会让用户每次切后台都丢掉高级材质。
 - `releaseGraphics()` 释放全部会话的图形资源，包括：
   - 实时取样缓冲；
   - 预缩放底图；
@@ -193,6 +195,7 @@
 
   然后把高级材质降到零额外资源的 TRANSLUCENT 后端。稳定底图保留，因为它就是用户看见的背景。
 - Activity 级的 `onTrimMemory` 和 `onLowMemory` 已经由委托转发（§2.1），不需要再调用 `releaseGraphics()`。
+- **可选着色器空闲预热**（当前 `main` / 下一版本新增）：宿主**可以**在启动空闲期（如 `Looper.myQueue().addIdleHandler`）主线程调用 `LumenEngine.prewarmShaders()`，在 API 33+ 提前编译进程共享的内置 AGSL 着色器程序，避免首帧 `draw()` 触发 1.5–4.5 ms 编译尖峰；API 32 及以下为空操作。
 
 ### 3.4 多进程
 
@@ -276,6 +279,7 @@
 - **按钮**：用 `styleActionButton(view, filled)`。它的结构是：玻璃作为背景，涟漪放在前景。
   - 之后宿主**不得**再给这个按钮设置背景涟漪，否则会切断玻璃 Drawable 与 View 的回调。
   - 可选条目用 `styleSelectionControl()`，状态标签用 `styleStatusChip()`。
+  - **无临时 View 选框与静态表面工厂（当前 `main` / 下一版本新增）**：已有委托且希望高级材质生效时参与实时采样，调用 `lumen.selectionDrawables(radiusDp, selected)`；脱离 Activity、会话或列表复用只需静态材质时，直接调用 `LumenActivityDelegate.staticSurfaceBackground(...)`、`LumenActivityDelegate.staticSelectionBackgrounds(...)` 与 `LumenFluentControl.staticStrokeDrawable(...)` / `staticBackgroundDrawable(...)`，**不应**为了拿 Drawable 而构造临时 `View(context)` 或临时 `LumenActivityDelegate`。
 - **可滚动输入框**：`controlOutline()` 作为前景安装时按实际所属 View 的有符号 `scrollX/scrollY` 补偿，只固定描边坐标；原生文本滚动、光标、选区及 padding 不由引擎接管。已有背景继续使用框架自己的滚动补偿，宿主不需要新增滚动监听。
 - **自定义控件**：宿主自己的开关或复选框：
   - **应当**用 `LiquidChoiceDrawable` 画轨道、滑块或勾选框；
@@ -785,12 +789,12 @@ slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex
 
 `LumenSlidingSelection` 是单选组：选中框是一块独立的表面，点新选项时从旧位置连续滑到新位置，位置与尺寸一起插值（260ms，强调减速曲线，与来源工程一致）；滑动途中再点别的选项，从当前位置与速度续接。竖向列表与横向分段都适用。
 
-- 选中框的表面**应当**用 `lumen.selectionBackground(...)` 或 `lumen.surface(..., SurfaceRole.SELECTED_ITEM)`，圆角与选项的涟漪一致。
+- 选中框的表面**应当**用 `lumen.selectionBackground(...)` 或 `lumen.surface(..., SurfaceRole.SELECTED_ITEM)`，圆角与选项的涟漪一致；仅需文字高亮驱动而不显示实体选中框时（当前 `main` / 下一版本新增），可将 `indicatorBackground` 设为 `null`，无需传入透明占位 `ColorDrawable`。
 - 选项**不得**自带不透明表面：选中框画在选项下面，会被遮住。选项只放涟漪（`CoverableRippleDrawable.rounded`）；需要"轨道"时把表面设在 `LumenSlidingSelection` 自身上（横向分段控件的写法）。
-- **必须**把 `notifyPositionChanged` 接到 `lumen::notifyPositionChanged`：选中框逐帧移动，高级材质需要跟着重新采样（§4）。
+- **必须**把 `notifyPositionChanged` 接到 `{ lumen.notifySurfaceTransformChanged(choice) }`（1.6.5+ 推荐，下方内容未滑动时不切整窗稳定底图；老版本用 `lumen::notifyPositionChanged`）：选中框逐帧移动，高级材质需要跟着重新采样（§4）。
 - 选项的点击由控件接管：用户选中不同选项时回调 `onSelect`；程序调用 `select(index, animate)` 不回调。
-- 标题渐变**应当**用 `setOnHighlightListener { index, weight -> }`：`weight` 是选中框盖住该选项的比例，连点、改向、长距离滑动时都连续，不会有停在半高亮的行。
-- 选中后会重建页面的设置（切换材质、深浅色、配色）**应当**等选中框滑到位（约 280ms）再应用，连点只保留最后一次（见 `sample` 的 `choiceRow`）。
+- 标题渐变**应当**用 `setOnHighlightListener { index, weight -> }`：`weight` 是选中框盖住该选项的比例，连点、改向、长距离滑动时都连续，不会有停在半高亮的行。主题/配色切换后直接调用 `refreshHighlights()`（当前 `main` / 下一版本新增）即可按当前权重重推一遍高亮，无需重新设置监听器。
+- 选中后会重建页面的设置（切换材质、深浅色、配色）**应当**等选中框滑到位再应用：可直接挂 `onSelectSettled`（当前 `main` / 下一版本新增，滑行动画自然落定或无动画直达时触发，被新选择或离窗取消时不触发），取代手写 `postDelayed(280)`。
 - 选项高度可以不同（长说明折行）；行在滑动途中变高、首帧之后才定高，选中框都会跟上，宿主不需要手动重摆。
 - 选中的行被长按拖动形变时，选中框跟随行的位移与缩放；横向分段控件把表面设在控件自身时，整条控件是一个形变单位（§12.2）。
 - 引擎在选中框位置、尺寸或跟随变换改变后重录背景；静止帧不反复通知。已有宿主自绘选择器**可以**改接本控件，保留自己的标题与业务回调。
@@ -925,6 +929,7 @@ slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex
 
 宿主已经设置的 `clipToOutline` 或自定义 outline provider 保持优先；内嵌页自己的圆角背景
 也保持原半径。只有原先的矩形默认 outline 才跟随面板半径，并钳制到当前视口短边的一半。
+若带水平内边距的弹窗滚动区希望保留直角或更小内圆角而不继承面板外圆角，请为该滚动容器显式设置自定义 `outlineProvider`（如 `ViewOutlineProvider.BOUNDS` 或自定义圆角 `ViewOutlineProvider`），`PanelContentClip` 会将其视为宿主权威配置而不再覆写。
 尺寸变化由 outline 的当前宽高决定，新增内容由下次布局识别；不增加逐帧遍历、位图或离屏层。
 不使用这些公共面板根层的自定义窗口，仍由宿主维护自身的裁剪边界。
 
@@ -997,6 +1002,7 @@ slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex
 不控制整个 Activity 时使用 `LumenSurfaceSession`，接线与约束见 [SURFACE_SESSIONS.md](SURFACE_SESSIONS.md)。
 不得为了使用局部材质而重建第三方 Activity 或重挂它的内容；来源必须匹配实际窗口并排除注入表面。
 配置、Hook、业务输入与前景文字由宿主管理，采样、材质与资源生命周期交给会话。
+宿主**不得**将 `LumenSurfaceBinding` 或引擎背景 `Drawable` 作为 `WeakHashMap<View, *>` 的值缓存：绑定与 `Drawable` 经会话/回调链间接强引用 `View`，会形成永久内存泄漏环；反复刷新表面请直接调用幂等 `session.ensure(...)` / `ensureSource(...)`。
 
 ### 16.1 受控增强（1.2.0）
 

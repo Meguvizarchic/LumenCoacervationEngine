@@ -39,8 +39,9 @@ public class ReorderDepthMotion {
     private val lifter = Lifter()
 
     /**
-     * 每一帧形变（缩放、透明度、落地回弹）之后回调；宿主接引擎的 `notifyPositionChanged`，否则带引擎表面的行
-     * 只改 `scaleX/Y`、`translationX/Y` 时不重录显示列表，玻璃采样会停在旧原点、落地后才突然对齐。
+     * 每一帧形变（缩放、透明度、落地回弹）之后回调；宿主应接引擎的 `notifySurfaceTransformChanged(view)`
+     * （行自己被变换、下方内容没有滑动，避免把整窗切到稳定底图），否则带引擎表面的行只改 `scaleX/Y`、`translationX/Y`
+     * 时不重录显示列表，玻璃采样会停在旧原点、落地后才突然对齐。
      */
     public var onVisualMovement: ((View) -> Unit)? = null
         set(value) {

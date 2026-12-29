@@ -406,7 +406,7 @@ public class LumenMorphTile @JvmOverloads constructor(
         path: Path, left: Float, top: Float, right: Float, bottom: Float,
         radius: Float, smoothing: Float
     ) {
-        path.reset()
+        path.rewind()
         val maxRadius = min(right - left, bottom - top) / 2f
         val r = radius.coerceIn(0f, maxRadius)
         if (r <= .01f) {

@@ -62,6 +62,7 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
     /** 正在过渡时为 true。 */
     public val isAnimating: Boolean get() = spring != null
 
+    /** 以默认基准值 `1f` 注册 [target]，等价于 `register(target, 1f)`。 */
     public fun register(target: LumenMaterialOpacityTarget) { register(target, 1f) }
 
     /** 注册 [target]；它收到 `上一级 × 作用域值 × [base]`，并立即应用一次。重复注册只更新 [base]。 */
@@ -86,7 +87,7 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         target.setMaterialOpacity(parent * current * b)
     }
 
-    /** 移除 [target]，并把它恢复为 [base]（默认 1，即默认外观）。 */
+    /** 移除 [target]，并把它恢复为 [restore]（默认 1，即默认外观）。 */
     @JvmOverloads
     public fun unregister(target: LumenMaterialOpacityTarget, restore: Float = 1f) {
         if (closed) return
@@ -186,16 +187,12 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         val nested = applying
         applying = true
         try {
-            if (targets.size == 1 && deferredRemovals.isEmpty()) {
-                for (i in 0 until targets.size) targets[i].setMaterialOpacity(scale * bases[i])
-            } else {
-                val snapshotCount = targets.size
-                for (i in 0 until snapshotCount) {
-                    if (closed || i >= targets.size) break
-                    val item = targets[i]
-                    if (deferredRemovals.isEmpty() || !isDeferredRemoved(item)) {
-                        item.setMaterialOpacity(scale * bases[i])
-                    }
+            val snapshotCount = targets.size
+            for (i in 0 until snapshotCount) {
+                if (closed || i >= targets.size) break
+                val item = targets[i]
+                if (deferredRemovals.isEmpty() || !isDeferredRemoved(item)) {
+                    item.setMaterialOpacity(scale * bases[i])
                 }
             }
         } finally {

@@ -39,6 +39,7 @@ import com.lumen.coacervation.engine.morph.LumenMorphTile
 import com.lumen.coacervation.engine.motion.AnimatorDurationScale
 import com.lumen.coacervation.engine.motion.LumenSpringSpec
 import com.lumen.coacervation.engine.motion.MotionTimeDomain
+import com.lumen.coacervation.engine.motion.rethrowIfFatalMotionError
 import com.lumen.coacervation.engine.touch.GlowConfig
 import com.lumen.coacervation.engine.touch.GlowFrame
 import com.lumen.coacervation.engine.touch.GlowState
@@ -742,7 +743,10 @@ public class ElasticInteractionController(
             return
         }
         val count = parent.childCount
-        val siblings = FloatArray(count * 4) { Float.NaN }
+        val needed = count * 4
+        if (siblingsScratch.size < needed) siblingsScratch = FloatArray(needed)
+        val siblings = siblingsScratch
+        siblings.fill(Float.NaN, 0, needed)
         for (index in 0 until count) {
             val sibling = parent.getChildAt(index)
             if (sibling === group || sibling.visibility != View.VISIBLE || sibling.width <= 0 || sibling.height <= 0) continue
@@ -752,7 +756,7 @@ public class ElasticInteractionController(
             siblings[index * 4 + 3] = sibling.bottom + sibling.translationY
         }
         ElasticMotionGroupPolicy.neighborGaps(group.left.toFloat(), group.top.toFloat(),
-            group.right.toFloat(), group.bottom.toFloat(), siblings, neighborGaps)
+            group.right.toFloat(), group.bottom.toFloat(), siblings, neighborGaps, needed)
         val margin = ElasticMotionGroupPolicy.STRETCH_CAP_DP * density
         fun bound(parentGap: Int, neighbor: Float) =
             ElasticMotionGroupPolicy.travelBound(parentGap.coerceAtLeast(0).toFloat(), neighbor, limit, margin)
@@ -762,7 +766,10 @@ public class ElasticInteractionController(
         gapBottom = bound(parent.height - parent.paddingBottom - group.bottom, neighborGaps[3])
     }
 
-    private fun validGeometry(): Boolean {        val view = target ?: return false
+    private var siblingsScratch = FloatArray(0)
+
+    private fun validGeometry(): Boolean {
+        val view = target ?: return false
         val owned = lease ?: return false
         if (disposed || !root.hasWindowFocus() || !leases.owns(view, owned)) return false
         if (overflowPortal?.ownedClipsValid() == false) return false
@@ -848,9 +855,13 @@ public class ElasticInteractionController(
             }
             if (parent.clipToOutline) {
                 retainedOutline.setEmpty()
-                val read = runCatching {
+                val read = try {
                     parent.outlineProvider?.getOutline(parent, retainedOutline)
-                }.isSuccess
+                    true
+                } catch (error: Throwable) {
+                    rethrowIfFatalMotionError(error)
+                    false
+                }
                 if (!read) freezeForOutline = true
                 else if (retainedOutline.canClip()) {
                     if (retainedOutline.getRect(retainedOutlineRect)) {
@@ -1072,7 +1083,8 @@ public class ElasticInteractionController(
 
     /** A blocked child blocks its clickable ancestor too; it cannot fall through as empty space. */
     private fun hitTarget(view: View, x: Float, y: Float, resultPath: MutableList<View>, depth: Int): Hit? {
-        if (view.visibility != View.VISIBLE || x < 0f || y < 0f || x >= view.width || y >= view.height) return null
+        if (view.visibility != View.VISIBLE || !x.isFinite() || !y.isFinite() ||
+            x < 0f || y < 0f || x >= view.width || y >= view.height) return null
         // 协作控件自管手势：它和它的后代整体命中，不再按"自管控件一律排除"处理。
         val gestureOwner = view.tag == COOPERATIVE_TAG
         if (depth >= 64 || !view.isEnabled || isExcluded(view) || view.isLongClickable ||
@@ -1115,7 +1127,7 @@ public class ElasticInteractionController(
                     val list = ArrayList<View>(childCount)
                     for (index in 0 until childCount) list.add(view.getChildAt(index))
                     // Stable sorting keeps the normal child order when Z is equal; reverse is front to back.
-                    list.sortWith(compareBy { it.z })
+                    list.sortWith(BY_Z)
                     sortedChildren = list
                 }
             }
@@ -1364,6 +1376,7 @@ public class ElasticInteractionController(
         private const val HIGHLIGHT_BASE_ALPHA = 32
         /** 速度归一化参考 = limit × 20，与 releaseVelocity 的 clamp 同口径。 */
         private const val VELOCITY_REF_FACTOR = 20f
+        private val BY_Z = Comparator<View> { a, b -> a.z.compareTo(b.z) }
         private val leases = ElasticViewTransforms.leases
     }
 }

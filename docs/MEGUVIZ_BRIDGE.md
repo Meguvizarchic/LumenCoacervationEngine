@@ -1,6 +1,8 @@
 # Meguviz 桥（可选，自 1.6.2 起提供）
 
-`lumen-bridge-meguviz-android` 把 Lumen 局部会话的生命周期交给 MeguvizAndroid 的 `WindowSession`。它是独立的可选模块：`lumen-engine`、`lumen-motion`、`lumen-assets` 等核心模块不依赖任何 Meguviz 制品；不引入本模块的宿主，行为和体积都不变。
+`lumen-bridge-meguviz-android` 把 Lumen 局部会话的生命周期与 API 37.2 内存预算观察交给 MeguvizAndroid 的 `WindowSession`。它是独立的可选模块：`lumen-engine`、`lumen-motion`、`lumen-assets` 等核心模块不依赖任何 Meguviz 制品；不引入本模块的宿主，行为和体积都不变。
+
+> **双轨发布边界**：Maven Central 已发布稳定版本为 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。下文标注 **（当前 `main` / 下一版本新增）** 的能力（`Activity.openLumenSurfaces` 自动 `ON_STOP`/`ON_START` pause/resume、`WindowSession.bindLumenMemoryBudget`）存在于源码 `main` 分支（构建时跟随 `lumen.version`），尚未包含在已冻结的 Central `1.6.2` 制品中。
 
 ## 为什么只有一座桥
 
@@ -8,17 +10,17 @@
 |---|---|---|---|
 | MeguvizUI | 已有 `meguviz-ui-lumen-bridge`（背景属性占用 + 登记） | 不重复建桥；做兼容验证 | 尚未发布到 Maven Central，仅可源码构建 |
 | MeguvizDrawable | 已有 `meguviz-drawable-lumen`（绑定所有权、幂等更新、宿主替换检测） | 不重复建桥；做兼容验证 | 尚未发布到 Maven Central，仅可源码构建 |
-| MeguvizAndroid | 宿主未自带 Lumen 桥 | 提供 `lumen-bridge-meguviz-android` | `1.6.2` 已发布到 Maven Central（同时存在 JitPack `1.6.2`） |
+| MeguvizAndroid | 宿主未自带 Lumen 桥 | 提供 `lumen-bridge-meguviz-android` | `1.6.2` 已发布到 Maven Central（当前 `main` 为下一版本预备） |
 
-两边功能相近的部分核对情况（2026-11-06）：
+两边功能相近的部分核对情况：
 
 - **生命周期**：Meguviz 宿主已有 `WindowSession` + `LifecycleAdapters.bindWindow` 跟踪 Activity；`LumenSurfaceSession.forActivity` 会另在 Application 上登记一份 Activity 回调。本桥把会话直接登记在 `WindowSession` 上，不再登记第二份。
-- **内存**：MeguvizAndroid 不注册 trim 回调（`MemoryBudgetObserver` 是按字节预算的快照），与 `LumenMemoryPressureHub` 没有重复。
+- **内存**：MeguvizAndroid 不注册系统 `onTrimMemory` 回调（由 `LumenMemoryPressureHub` 自动分级处理）；针对 Android 17.2（API 37.2）新增的字节级进程预算通知（`MemoryBudgetObserver`），当前 `main` 提供 `WindowSession.bindLumenMemoryBudget()` 将其直接联动到 Lumen 分级图形释放。
 - **帧调度**：静止页面上两套运行时都不出帧（见下文“验证与适用范围”），没有需要合并的重复调度。
 
 ## 最小接入
 
-`lumen-bridge-meguviz-android:1.6.2` 与 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 均已发布到 Maven Central（`lumen-*` 制品不在 `meguviz-bom` 管理范围内）。消费方直接引用制品坐标即可；在 Lumen 源码树内本地联调则使用 `project(":lumen-bridge-meguviz-android")`：
+`lumen-bridge-meguviz-android:1.6.2` 与 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 均已发布到 **Maven Central**（`lumen-*` 制品不在 `meguviz-bom` 管理范围内）。消费方直接引用 Maven Central 坐标即可；在 Lumen 源码树内本地联调则启用 `-Plumen.meguviz=true` 并使用 `project(":lumen-bridge-meguviz-android")`：
 
 ```kotlin
 // build.gradle.kts：桥模块已传递引入 meguviz-android-window 与 meguviz-android-lifecycle
@@ -29,7 +31,7 @@ dependencies {
 
 // Activity.onCreate（Activity 须是 LifecycleOwner，例如 AppCompatActivity）
 val surfaces = openLumenSurfaces()
-surfaces.bind(card, LumenSurfacePresets.card(), content)
+surfaces.ensure(card, LumenSurfacePresets.card(), content)
 ```
 
 一行就够：桥在本 Activity 的窗口上打开只读的 Meguviz 窗口会话（`Permission.OBSERVE`），交给 Activity 生命周期，再开 Lumen 会话。不需要写 `onDestroy`，也不需要自己调用 `LifecycleAdapters.bindWindow`。Java 调用方写 `LumenMeguvizActivity.openLumenSurfaces(activity)`。
@@ -38,11 +40,12 @@ surfaces.bind(card, LumenSurfacePresets.card(), content)
 |---|---|
 | 同一 Activity 再次调用（例如写在 `onResume`） | 返回同一个未关闭的会话，不会叠出第二个 |
 | 再次调用但参数不同 | 抛 `IllegalStateException`，不会悄悄忽略新参数 |
-| 宿主先 `close()` 了会话 | 下一次调用重新打开 |
+| 宿主先 `close()` 了会话 | 下一次调用重新打开；`main` 下后续生命周期回调会自动关闭关联的只读观察 `WindowSession` |
 | 不传 `palette` | 取当前深浅色的 `LumenPalette.neutral`；Activity 自己处理 `uiMode` 变化（不重建）时自动跟随 |
 | 传了 `palette` | 原样使用，不被改写 |
 | 非主线程、Activity 已销毁 | 抛 `IllegalStateException` |
 | Activity 不是 `LifecycleOwner`（裸 `android.app.Activity`） | 抛 `IllegalArgumentException`，提示改用 ComponentActivity 或下面的窗口会话写法 |
+| Activity `ON_STOP` / `ON_START`（当前 `main` / 下一版本新增） | `Activity.openLumenSurfaces()` 通过 `SessionVisibilityCoordinator` 自动驱动 `session.pause()` / `session.resume()`；**仅恢复由本观察者暂停的会话，绝不覆写宿主手工 `pause()`** |
 | Activity 销毁 | Meguviz 关闭窗口会话，Lumen 会话随之关闭 |
 
 宿主已经自己管理 `WindowSession` 时，在它上面开会话：
@@ -51,25 +54,46 @@ surfaces.bind(card, LumenSurfacePresets.card(), content)
 val surfaces = window.openLumenSurfaces()   // Java：LumenMeguvizWindow.openLumenSurfaces(window)
 ```
 
-这条写法的窗口会话由宿主负责关闭（通常用 `LifecycleAdapters.bindWindow`）；窗口会话已关闭或不再接受登记时抛 `IllegalStateException`，不会留下无人关闭的会话。默认配色只在创建时取一次。
-
-不自动暂停：退到后台时 Lumen 会话本来就不工作（后台 5 秒主线程唤醒 0 次，后台 PSS 与不用桥相同），自动暂停省不下资源，回到前台还要重建一次。需要时宿主自己调用 `pause()` / `resume()`。
+这条写法的窗口会话由宿主负责关闭（通常用 `LifecycleAdapters.bindWindow`）；窗口会话已关闭或不再接受登记时抛 `IllegalStateException`，不会留下无人关闭的会话。默认配色只在创建时取一次。基于当前依赖基线（MeguvizAndroid `1.2.0`），`WindowSession.openLumenSurfaces()` 不自动暂停/恢复，需要时由宿主自行调用 `pause()` / `resume()`（若改用上面的 `Activity.openLumenSurfaces()` 则在 `main` 起已自动跟随 `Lifecycle` 启停）。
 
 多窗口：每个窗口各开一个窗口会话与一个 Lumen 会话，一一绑定。
 
+## API 37.2 内存预算联动（`bindLumenMemoryBudget`，当前 `main` / 下一版本新增）
+
+在已有的 `WindowSession` 上挂载 Android 17.2（API 37.2）进程内存预算观察器（`MemoryBudgetObserver.observeProcess`），随窗口会话关闭自动反注册，也可提前调用返回的 `Registration.close()` 解除：
+
+```kotlin
+// 推荐传入后台 HandlerThread.looper，避免系统内存回收期持锁回调阻塞主线程引发 ANR
+val budgetReg = windowSession.bindLumenMemoryBudget(
+    looper = budgetThread.looper, // 可省略，默认为 Looper.getMainLooper()
+    session = surfaces            // 传入当前窗口局部会话以启用两级释放
+) { budgetBytes ->
+    // 恒在窗口所有者主线程回调；budgetBytes 为平台触发上限
+    hostCache.trimToBudget(budgetBytes)
+}
+```
+
+- **全版本安全**：API `< 37.2` 或系统无 `MemoryBudgetManager` 时直接返回 `null`（零额外分配、零异常），宿主无需手写 `@RequiresApi(37)` 门禁。
+- **线程封闭闭环**：入口必须在窗口所有者主线程调用；若传入后台 `HandlerThread.looper`，回调先在该 `looper` 线程调用 `observer.snapshot()`，再经窗口 `dispatcher().post(...)` 切回主线程执行分级释放与 `onOverBudget(budgetBytes)` 回调；关闭时通过 `Handler(looper).post { active.close() }` 投递回原 `looper` 线程反注册，严格满足 `MemoryBudgetObserver` 的线程封闭契约。
+- **两级释放语义**：平台 `OnOverBudgetListener.onOverBudget(long)` 传入触发阈值 `budgetBytes`，本桥从 `snapshot()` 读取真实 `processUsageBytes` / `packageUsageBytes` 与预算分母比对：
+  - 传入局部 `session` 且**首次轻度超限**（进程与包占用均 `< 预算 × 1.15`）时，先调用 `session.releaseGraphics()` 仅释放当前窗口图形资源，避免一窗超限误伤其他窗口；
+  - **重度超限（`≥ 115%`）**、缺少有效用量或预算分母、连续再次超限或未传 `session` 时，升级为 `LumenEngine.releaseGraphics()` 释放全进程图形资源。
+
 ## 源码构建与本地联调
 
-在 `LumenCoacervationEngine` 源码仓库内，为保持默认构建与不用 Meguviz 的宿主互不干扰，`settings.gradle.kts` 只在传入 `-Plumen.meguviz=true` 时才 include `:lumen-bridge-meguviz-android`。本地构建依赖 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`（从 Maven Central 直接解析）；若需与本地尚未发布的 Meguviz 改动联调，可在各成员库与 [MeguvizBom](https://github.com/Meguvizarchic/MeguvizBom) 执行 `publishToMavenLocal`，并通过 Gradle init 脚本注入 `mavenLocal()`：
+在 `LumenCoacervationEngine` 源码仓库内，为保持默认构建与不用 Meguviz 的宿主互不干扰，`settings.gradle.kts` 只在传入 `-Plumen.meguviz=true` 时才 include `:lumen-bridge-meguviz-android`。CI 已设立独立的 `meguviz-bridge` 任务自动验证该模块（含 Debug/Release 构建、单测、Lint 与含桥 APK 的 DEX 字节码审计）。本地构建直接从 Maven Central 解析 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`；若需与本地尚未发布的 Meguviz 改动联调，可在各成员库执行 `publishToMavenLocal`，并通过 Gradle init 脚本注入 `mavenLocal()`：
 
 ```kotlin
 // meguviz-local.init.gradle.kts
 settingsEvaluated { dependencyResolutionManagement.repositories.mavenLocal() }
 ```
 
-```sh
+```bash
 ./gradlew -Plumen.meguviz=true \
-    -I meguviz-local.init.gradle.kts \
-    :sample:assembleRelease :sample:assembleReleaseAndroidTest
+    :lumen-bridge-meguviz-android:assembleDebug \
+    :lumen-bridge-meguviz-android:testDebugUnitTest \
+    :lumen-bridge-meguviz-android:lintDebug \
+    :sample:assembleDebug --console=plain --no-daemon
 ```
 
 开关打开时 sample 多一个桌面入口“Lumen × Meguviz”（`MeguvizBridgeActivity`，可滚动的条纹内容上四张玻璃卡片），以及设备测试 `MeguvizBridgeTest`（生命周期与一行接入契约）和 `MeguvizBridgeBenchmarkTest`（三种写法的实测对照）。

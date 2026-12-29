@@ -13,11 +13,16 @@ import android.util.AttributeSet
 import android.view.View
 import androidx.annotation.MainThread
 
+/**
+ * 页面内联横向分页器（适配标准 §13.6.1）：继承 [LumenPagePager] 的全部手势、连续进度与回调，
+ * 并自动托管关联 [PageTextChain] 的挂载与离窗销毁；导航文字波从顶部（`navigationAnchorY = 0f`）展开。
+ */
 @MainThread
 public class LumenInlinePager @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : LumenPagePager(context, attrs) {
+    /** 随翻页做分层位移的标题视图列表；赋值时会重新绑定内部 [PageTextChain]。 */
     public var headings: List<View> = emptyList()
         set(value) {
             field = value.toList()

@@ -116,7 +116,7 @@ public class LumenActivityDelegate @JvmOverloads constructor(
      * 卡片、弹窗、栏与按钮等承载文字的角色有可读性下限；超出 0..1 截断，NaN 忽略。
      */
     public fun setMaterialOpacity(role: SurfaceRole, value: Float) {
-        if (lifecycleEnded || value.isNaN()) return
+        if (lifecycleEnded || !value.isFinite()) return
         val next = value.coerceIn(0f, 1f)
         if (materialOpacities[role.ordinal] == next) return
         materialOpacities[role.ordinal] = next
@@ -126,7 +126,7 @@ public class LumenActivityDelegate @JvmOverloads constructor(
 
     /** 对全部角色设置同一个材质浓度，见 [setMaterialOpacity]。 */
     public fun setMaterialOpacity(value: Float) {
-        if (lifecycleEnded || value.isNaN()) return
+        if (lifecycleEnded || !value.isFinite()) return
         val next = value.coerceIn(0f, 1f)
         var changed = false
         for (i in materialOpacities.indices) if (materialOpacities[i] != next) { materialOpacities[i] = next; changed = true }
@@ -243,18 +243,23 @@ public class LumenActivityDelegate @JvmOverloads constructor(
         return wrapped
     }
 
+    /** 卡片角色表面背景（[SurfaceRole.CARD]，默认圆角 15dp）；未准备会话时返回等价静态材质。 */
     public fun cardBackground(color: Int = palette.surface, radiusDp: Float = 15f): Drawable =
         surface(color, radiusDp, SurfaceRole.CARD)
 
+    /** 悬浮栏/胶囊角色表面背景（[SurfaceRole.FLOATING]，默认圆角 28dp）；未准备会话时返回等价静态材质。 */
     public fun floatingBackground(color: Int = palette.surface, radiusDp: Float = 28f): Drawable =
         surface(color, radiusDp, SurfaceRole.FLOATING)
 
+    /** 顶栏角色表面背景（[SurfaceRole.TOP_BAR]，默认直角）；未准备会话时返回等价静态材质。 */
     public fun topBarBackground(color: Int = palette.surface, radiusDp: Float = 0f): Drawable =
         surface(color, radiusDp, SurfaceRole.TOP_BAR)
 
+    /** 选中态条目/滑块角色表面背景（[SurfaceRole.SELECTED_ITEM]，默认圆角 22dp）；未准备会话时返回等价静态材质。 */
     public fun selectionBackground(color: Int = palette.surface, radiusDp: Float = 22f): Drawable =
         surface(color, radiusDp, SurfaceRole.SELECTED_ITEM)
 
+    /** 弹窗/卡片面板角色表面背景（[SurfaceRole.MODAL]，默认圆角 28dp）；未准备会话时返回等价静态材质。 */
     public fun modalBackground(color: Int = palette.surface, radiusDp: Float = 28f): Drawable =
         surface(color, radiusDp, SurfaceRole.MODAL)
 
@@ -263,8 +268,11 @@ public class LumenActivityDelegate @JvmOverloads constructor(
         surface(color, radiusDp, SurfaceRole.MOTION_SURFACE)
 
     /** 动态形变层只在高级材质已生效时接管；否则返回 null，由宿主保留自绘边界。 */
-    public fun liquidMotionSurfaceBackgroundOrNull(color: Int = palette.surface, radiusDp: Float): Drawable? =
-        if (isLiquidEffective) session?.surfaceBackground(color, radiusDp, SurfaceRole.MOTION_SURFACE) else null
+    public fun liquidMotionSurfaceBackgroundOrNull(color: Int = palette.surface, radiusDp: Float): Drawable? {
+        if (!isLiquidEffective) return null
+        val safeRadius = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        return session?.surfaceBackground(color, safeRadius, SurfaceRole.MOTION_SURFACE)
+    }
 
     /** 悬浮栏里的圆形按钮、选中指示：轻量叠层，不做逐个光学采样。 */
     public fun chromeOverlayBackground(color: Int = palette.surface, radiusDp: Float, selected: Boolean = false): Drawable =
@@ -369,18 +377,22 @@ public class LumenActivityDelegate @JvmOverloads constructor(
 
     // ---------------- 生命周期转发 ----------------
 
+    /** 转发 Activity `onStart()`（须在 `super.onStart()` 之后调用）：恢复活动渲染与采样调度。 */
     public fun onStart() {
         session?.onActivityStarted()
     }
 
+    /** 转发 Activity `onStop()`（须在 `super.onStop()` 之前调用）：暂停后台期间的渲染与实时采集。 */
     public fun onStop() {
         session?.onActivityStopped()
     }
 
+    /** 转发 Activity `onTrimMemory(level)`（须在 `super.onTrimMemory(level)` 之前调用）：按引擎分级策略修剪或释放图形资源。 */
     public fun onTrimMemory(level: Int) {
         session?.onTrimMemory(level)
     }
 
+    /** 转发 Activity `onLowMemory()`（须在 `super.onLowMemory()` 之前调用）：释放可丢弃图形资源。 */
     public fun onLowMemory() {
         session?.onLowMemory()
     }

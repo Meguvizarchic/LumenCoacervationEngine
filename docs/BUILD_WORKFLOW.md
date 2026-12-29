@@ -4,9 +4,11 @@
 
 ## 1. 编译与缓存
 
+- 当前源码工具链基线为 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、JDK `17`（Java/Kotlin 字节码目标 `17` 零改动；`minSdk 27`、消费者 AAR `minCompileSdk 37`、仓库编译原生 backdrop 用 `compileSdk 37.2`）。
 - `gradle.properties` 启用构建缓存和严格配置缓存。不兼容即失败，不使用 `warn` 忽略问题。Windows 保持 `--no-daemon`；CI 在一次性 Linux job 中复用 daemon。
-- CI 将原有 Debug 构建、JVM 测试、Sample release 单测、Lint、AAR／源码包和 Sample R8 放入同一个任务图。R8 仍显式设置 `-Plumen.verifySampleR8=true`；Demo 使用默认的可读 release 包。
-- 许可证检查读取刚构建的七组 AAR／源码包，不再次调用 Gradle。
+- CI（`.github/workflows/ci.yml`）包含两个门禁作业：
+  - **`gate`**：先执行 Python 工具回归测试（`tools/test_*.py`），再把 Debug 构建、JVM 单测、Sample release 单测、Lint、AAR／源码包与 Sample R8（显式设置 `-Plumen.verifySampleR8=true`）放入同一个任务图；随后直接读取刚产出的七组 AAR／源码包执行第三方许可证声明校验（`tools/check_third_party_notices.py`），最后对 `sample-debug.apk` 执行高版本与小版本 DEX `check-cast` 审计（`tools/audit_checkcast.py`，`minSdk=27`、优先对照 `android-37.2/data/api-versions.xml` 与 `build-tools/37.0.0/dexdump`）。
+  - **`meguviz-bridge`**：以 `-Plumen.meguviz=true` 独立验证 `:lumen-bridge-meguviz-android` 的 Debug/Release 构建、单测、Lint 及含桥演示 APK 的构建与 DEX `check-cast` 审计。
 - `Test.sourceContractInputs` 包含本模块 `src/main`。core 的跨模块契约额外包含 controls，motion 额外包含 core。纯源码文本改变、字节码未变时，契约测试也必须失效重跑。
 - `MotionSource` 在每次测试 JVM 内只建立一份有序源码快照、文件名索引和字符串/注释掩码；同名函数再次读取复用已验证声明。缺失、文件重名、函数重名和词法边界仍失败。缓存不跨测试进程或 Gradle 调用，源码/跨模块文本改变继续由上述输入触发新测试进程。
 - Gradle User Home 缓存由既有 `setup-gradle` 管理，不叠加同目录缓存、不上传未加密的项目配置缓存。`--no-configuration-cache` 仅供问题定位；正式门禁保留严格失败行为。
@@ -37,6 +39,22 @@ API 33／34 使用现有 Mesa `lavapipe` 模拟器图形路径及 `skiagl` HWUI�
 - 未指定 `SMOKE_APK_BUNDLE` 时，`run-smoke.sh` 保留显式的 Gradle 本地执行路径；预构建测试失败不会自动切换路径重试。
 
 ## 4. 本地验证
+
+**Linux / macOS（bash）**：
+
+```bash
+# 快速开发门禁
+./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug --console=plain --no-daemon
+# 完整 CI 任务图（含 AAR、源码包、Sample R8）
+./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug bundleReleaseAar sourceReleaseJar :sample:minifyReleaseWithR8 -Plumen.verifySampleR8=true --console=plain --no-daemon
+# 可选 Meguviz 桥接门禁（对齐 CI meguviz-bridge job）
+./gradlew -Plumen.meguviz=true :lumen-bridge-meguviz-android:assembleDebug :lumen-bridge-meguviz-android:assembleRelease :lumen-bridge-meguviz-android:testDebugUnitTest :lumen-bridge-meguviz-android:lintDebug :sample:assembleDebug --console=plain --no-daemon
+# 工具脚本单测与高版本 DEX 字节码审计
+python3 -m unittest discover -s tools -p 'test_*.py' -v
+python3 tools/audit_checkcast.py sample/build/outputs/apk/debug/sample-debug.apk "$ANDROID_HOME/platforms/android-37.2/data/api-versions.xml" "$ANDROID_HOME/build-tools/37.0.0/dexdump" 27
+```
+
+**Windows（PowerShell）**：
 
 ```powershell
 .\gradlew.bat assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug --console=plain --no-daemon
