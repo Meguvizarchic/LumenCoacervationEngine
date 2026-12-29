@@ -69,7 +69,7 @@ Dialog/Story 浮层要传入本窗口的来源。来源或目标 detach 后会�
 可实现 `LumenContentSource`；`coordinateView` 在绑定期间必须稳定，`drawContent` 在其局部坐标录制。
 会话将 GPU 与软件录制统一裁到 `coordinateView` 声明的 `[0, width) × [0, height)` 来源区域；背景或祖先绘制超出该区域的指令不能成为模糊 halo 的输入。裁剪发生在来源自身滚动补偿之前，局部滚动与窗口位置协议不变；需要更大取样范围时由调用方提供具有相应声明区域的来源。目标控件的溢出绘制和旧版非 Session 的 `GlowContentCapture` 路径不受这一裁剪影响。
 只有真正排除了全部注入表面时，才能声明 `excludesSurfaces = true`。录制不得改变 View 的可见性/层级，不得分配逐帧绘制对象。
-引擎录制时也会抑制自身背景，作为最后反馈防线。不同来源窗口独立监听、校验与释放，不共享纹理坐标。
+引擎录制时也会抑制自身背景，避免采样反馈循环。不同来源窗口独立监听、校验与释放，不共享纹理坐标。
 
 ## 小视口来源与共享录制
 
@@ -126,12 +126,12 @@ software.close()
 
 `AUTO` 优先硬件节点（API 31+，并在 API 31–32 经 `BlurCapabilityProbeApi31` 做能力探测）；`LIQUID` 折射需 API 33+。GPU 不可用/失败按开关退到软件柔光，最后是静态。
 `binding.diagnostics().effectiveMaterial` 区分请求和真实材质。失败后不逐帧重试；显式重建会话才重新尝试。
-`pause` / `resume` 服务宿主生命周期，隐藏/失焦可自动暂停。`releaseGraphics` 不清内容和设置；显式 `resume` 或内容通知恢复资源；当前 `main` 在窗口先失焦后重新获焦且未手工 `pause` 时也会自动解除后台触发的 `memoryReleased`（前台手动 `releaseGraphics()` 与手工 `pause()` 契约不变）。
+`pause` / `resume` 服务宿主生命周期，隐藏/失焦可自动暂停。`releaseGraphics` 不清内容和设置；显式 `resume` 或内容通知恢复资源；`1.6.7` 在窗口先失焦后重新获焦且未手工 `pause` 时也会自动解除后台触发的 `memoryReleased`（前台手动 `releaseGraphics()` 与手工 `pause()` 契约不变）。
 内置系统内存回调采用 API 34–37.2 分级策略：`RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存，`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 触发 `releaseGraphics()`，Trim 20（`UI_HIDDEN`）与 5（`RUNNING_MODERATE`）不触发。图形预算或采样配置变化释放旧资源并更新代次，迟到软件结果被丢弃。
 
-- **首帧预热（当前 `main` / 下一版本新增）**：可在启动空闲期主线程调用 `LumenEngine.prewarmShaders()`，提前编译 API 33+ 进程共享 AGSL 着色器，避开首帧 1.5–4.5 ms 编译尖峰。
-- **硬件淡入兜底（当前 `main`）**：当绑定目标 `alpha <= 0f` 且运行在硬件加速画布时，引擎跳过实时采集但仍把静态兜底表面录进硬件 RenderNode，并在 `alpha` 从 `<= 0` 升至 `> 0` 的首帧自动失效升级为实时玻璃，避免 `view.animate().alpha(1f)` 淡入空白；软件画布继续短路不留残影。
-- **【避坑红线】禁止 `WeakHashMap<View, LumenSurfaceBinding>`**：`LumenSurfaceBinding` 经会话、分组及背景 `Drawable.callback` 链路间接持有 `View`，把它存作 `WeakHashMap<View, *>` 的 value 会形成强引用环导致永久泄漏！刷新场景请直接调用幂等 `session.ensure(...)` / `ensureSource(...)`，无需自维护绑定表。
+- **首帧预热（`1.6.7` 新增）**：可在启动空闲期主线程调用 `LumenEngine.prewarmShaders()`，提前编译 API 33+ 进程共享 AGSL 着色器，避开首帧 1.5–4.5 ms 编译尖峰。
+- **硬件淡入处理（`1.6.7`）**：当绑定目标 `alpha <= 0f` 且运行在硬件加速画布时，引擎跳过实时采集但仍把静态表面录进硬件 RenderNode，并在 `alpha` 从 `<= 0` 升至 `> 0` 的首帧自动失效升级为实时玻璃，避免 `view.animate().alpha(1f)` 淡入空白；软件画布继续短路不留残影。
+- **避免使用 `WeakHashMap<View, LumenSurfaceBinding>`**：`LumenSurfaceBinding` 经会话、分组及背景 `Drawable.callback` 链路间接持有 `View`，把它存作 `WeakHashMap<View, *>` 的 value 会形成强引用环导致内存泄漏。刷新场景直接调用幂等 `session.ensure(...)` / `ensureSource(...)` 即可，无需自行维护绑定表。
 
 调节采样/效果参数建议滑块松手提交，不把模糊或 Shader 配置变化作为逐帧动画；透明度连续动画改用 `setMaterialOpacity` / `LumenMaterialOpacityScope`（逐帧零分配），普通位移用 View transform 和位置通知。
 AGSL 透镜在配置变化时复用，不反复编译。动态配色不 recreate Activity，文字和点击仍由调用方管理。

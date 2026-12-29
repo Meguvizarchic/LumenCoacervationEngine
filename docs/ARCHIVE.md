@@ -1,6 +1,6 @@
 # 历史快照与归档索引
 
-> 本页收录 `docs/` 下全部 **31 篇历史快照**（21 篇版本发布审阅 + 10 篇阶段性规划/审查/调研记录）。
+> 本页收录 `docs/` 下全部 **32 篇历史快照**（22 篇版本发布审阅 + 10 篇阶段性规划/审查/调研记录）。
 > 这些文档保留各自版本或调研当天的原貌、不再改写，并**保留原路径不动**以保证 `tools/release_assets.py`、`CHANGELOG.md`、规范交叉引用及历史链接零断链。
 > 当前版本接入与开发请统一查阅 [现行文档索引](README.md)。
 
@@ -10,6 +10,7 @@
 
 | 文档 | 版本与快照对象 |
 |---|---|
+| [RELEASE_1.6.7_REVIEW.md](RELEASE_1.6.7_REVIEW.md) | 采样矩阵内联、融合渲染管线、120Hz Binder IPC/MemoryBudget 修正、静态工厂与工具链/文档升级 |
 | [RELEASE_1.6.6_REVIEW.md](RELEASE_1.6.6_REVIEW.md) | 实时截屏三缓冲轮转竞态与 `LiquidStretchViewport` 重挂子孙 relayout 修复 |
 | [RELEASE_1.6.5_REVIEW.md](RELEASE_1.6.5_REVIEW.md) | 表面自身变换逐帧通知、协作手势修复、全仓对抗审查加固与四档冒烟回归修复 |
 | [RELEASE_1.6.4_REVIEW.md](RELEASE_1.6.4_REVIEW.md) | 按压每帧推进上限与缺口冲量补齐 |

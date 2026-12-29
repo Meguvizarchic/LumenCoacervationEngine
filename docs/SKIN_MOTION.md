@@ -33,7 +33,7 @@ host.followScreenCorners = true
 
 宿主仍保留本地 renderer 时，可以用公开 `LumenPreparedBackdropCache<K, V>(maxBytes = ...)` 接入同一个淘汰与图形压力机制，而无需复制缓存实现。每种 renderer 只建立一个实例、按完整像素对的真实 `allocationByteCount` 计量。默认预算 4 MiB；保留高分辨率显示图的宿主可按已有配方显式设置更高预算，上限 34 MiB（8MP ARGB 显示图的 32 MiB 加 2 MiB 光学图），每实例仍只有一个条目，超过实例预算的条目拒绝，非法构造预算失败。额外宿主实例的预算须另行计入，不改变内置两种材质的默认 8 MiB 合计上限。匹配键包含宿主自己的完整背景配置和色值快照，绘制值只能包含已发布像素与独立绘制状态，不能保存 View、Context、Activity 或捕获它们的闭包。宿主的低内存回调还须 `clear()`，进程级图形释放也须转给 `LumenEngine.releaseGraphics()`；关闭后不可重新放入条目。
 
-## 验证口径与适用范围
+## 验证方式与适用范围
 
 `CustomSkinBackdropContinuityTest` 覆盖两种材质和亮暗配色的恢复、新会话首帧、居中／锚定／气泡／覆盖子面板，以及真实 sample 二级 Activity 的往返。`ScreenCornerMorphTest` 检查不同半径的四角、默认关闭与关闭恢复、冷背景准备态；JVM 策略检查坐标、缺失数据和插值边界。发布所用 APK 还须经过固定的四版本全量门禁，具体证据见对应 Release 的审阅与验证附件。
 

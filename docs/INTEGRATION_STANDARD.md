@@ -25,22 +25,22 @@
 宿主**应当**按下面的优先级选一种方式接入：
 
 1. **Maven 坐标**。模块名相同、group 随渠道不同；版本取最新的 Release 或 `CHANGELOG.md`，所选模块**必须**使用同一个版本：
-   - **Maven Central（主分发渠道）**：`io.github.jichuo1:<模块>:<版本>`（当前已发布 9 个核心/扩展模块为 `1.6.6`，可选 `lumen-bridge-meguviz-android` 为 `1.6.2` 并配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`；发布流程见 `CENTRAL_PUBLISHING.md`；历史 JitPack 渠道不再推荐）；
+   - **Maven Central（主分发渠道）**：`io.github.jichuo1:<模块>:<版本>`（当前仓库目标版本为 **`1.6.7`**；Central 历史已发布基线为核心/扩展 9 模块 `1.6.6`，可选 `lumen-bridge-meguviz-android` 为 `1.6.2` 并配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`；发布流程见 `CENTRAL_PUBLISHING.md`；历史 JitPack 渠道不再推荐）；
    - **本地仓库**：Release 附件 `lumen-maven-<版本>.zip` 解压后的目录，或在本工程运行 `publishAllPublicationsToProjectLocalRepository` 产出的 `build/repo`，group 为 `com.lumen.coacervation.engine`。宿主把这个目录，或任何私有仓库，加进 `repositories` 即可。
 
    模块见 §1.3，`lumen-engine` 必需，其余按需添加：
 
    ```kotlin
    dependencies {
-       implementation("io.github.jichuo1:lumen-engine:1.6.6")
-       implementation("io.github.jichuo1:lumen-motion:1.6.6")   // 可选
-       implementation("io.github.jichuo1:lumen-controls:1.6.6") // 可选
+       implementation("io.github.jichuo1:lumen-engine:1.6.7")
+       implementation("io.github.jichuo1:lumen-motion:1.6.7")   // 可选
+       implementation("io.github.jichuo1:lumen-controls:1.6.7") // 可选
    }
    ```
 
    `1.6.0` 与 `1.6.1` 的 AAR 元数据要求消费者用 compileSdk 37.2 编译（`checkAarMetadata`），1.6.2 起只要求 37，更早的版本也只要求 37（见 `CHANGELOG.md`）。
 
-2. **Gradle 复合构建**。在宿主的 `settings.gradle.kts` 里写 `includeBuild("../LumenCoacervationEngine")`，依赖写法与第 1 种相同，Gradle 会自动替换成源码工程。宿主的 AGP 版本**应当**与引擎一致；不一致时改用第 1 种。当前 `main`（下一发布版预备）工具链为 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，源码构建消费方需 Kotlin `2.4+`，推荐 `2.5.0`），Central 已发布 `1.6.6` 保持 Kotlin `2.4.21` 基线；标注“当前 `main` / 下一版本新增”的公开 API 需通过复合构建或待下一版本发布后使用。
+2. **Gradle 复合构建**。在宿主的 `settings.gradle.kts` 里写 `includeBuild("../LumenCoacervationEngine")`，依赖写法与第 1 种相同，Gradle 会自动替换成源码工程。宿主的 AGP 版本**应当**与引擎一致；不一致时改用第 1 种。当前 `1.6.7`（`main`）工具链为 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，消费方需 Kotlin `2.4+`，推荐 `2.5.0`），Central 历史已发布 `1.6.6` 保持 Kotlin `2.4.21` 基线；标注“当前 `main` / 下一版本新增”的公开 API 均包含在 `1.6.7` 中。
 
 3. **拷贝源码**（不推荐）。如果这样做，**必须**保持以下三点：
    - 包名 `com.lumen.coacervation.engine` 不变；
@@ -386,7 +386,7 @@ root（bindRoot）
 宿主的约束：
 
 - 宿主表面**不得**自己构建 `RadialGradient`、`BlurMaskFilter`、`RenderEffect` 或 `saveLayer` 来画按压光晕。一律通过 `TouchGlowRenderer.draw(canvas, state.shape)` 绘制，因为以上几种都会在每帧产生离屏图层或重建 shader。
-- `TouchGlowRenderer.recolor()` 只允许在配置期调用。每帧调用它等于每帧重建 shader，是性能红线。
+- `TouchGlowRenderer.recolor()` 只允许在配置期调用。每帧调用它等于每帧重建 shader，会导致严重性能退化。
 - 触点**必须**换算到控件**当前帧**的坐标系：如果控件正在做平移动画，要先减去它的 `translationX/Y`，再写进 `GlowFrame`。否则光晕会跟着动画漂移。
 - 每个表面**必须**持有并复用自己的 `GlowState`，每帧调用 `update(frame, dtSeconds, radiusPx, baseAlpha, config)`。`dtSeconds` **必须**是真实的帧间隔，这样 60/90/120Hz 走的是同一条曲线。
 - `GlowState.reset()` **只**能在不可见的边界上调用：`press == 0` 的那一帧，或者表面销毁时。在打断续航时 reset，会让可见的椭圆瞬间变回正圆。
@@ -929,7 +929,7 @@ slider.configure(labels, colors, thumbBackground, trackBackground, selectedIndex
 
 宿主已经设置的 `clipToOutline` 或自定义 outline provider 保持优先；内嵌页自己的圆角背景
 也保持原半径。只有原先的矩形默认 outline 才跟随面板半径，并钳制到当前视口短边的一半。
-若带水平内边距的弹窗滚动区希望保留直角或更小内圆角而不继承面板外圆角，请为该滚动容器显式设置自定义 `outlineProvider`（如 `ViewOutlineProvider.BOUNDS` 或自定义圆角 `ViewOutlineProvider`），`PanelContentClip` 会将其视为宿主权威配置而不再覆写。
+若带水平内边距的弹窗滚动区希望保留直角或更小内圆角而不继承面板外圆角，请为该滚动容器显式设置自定义 `outlineProvider`（如 `ViewOutlineProvider.BOUNDS` 或自定义圆角 `ViewOutlineProvider`），`PanelContentClip` 会将其视为宿主显式配置而不再覆写。
 尺寸变化由 outline 的当前宽高决定，新增内容由下次布局识别；不增加逐帧遍历、位图或离屏层。
 不使用这些公共面板根层的自定义窗口，仍由宿主维护自身的裁剪边界。
 

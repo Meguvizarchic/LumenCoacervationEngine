@@ -1,18 +1,18 @@
 # 迁移对照与排障指南
 
-本文覆盖存量代码向 `LumenCoacervationEngine 1.6.6` 及当前 `main`（下一发布版预备）迁移的前后对照、联合生命周期顺序、高频问题排查及安全回退方法。凡标注 **（`main` 新增）** 的 API 在 Central `1.6.6` / 桥接 `1.6.2` 制品中尚未包含。
+本文覆盖存量代码向 `LumenCoacervationEngine 1.6.7`（及 Central 历史基线 `1.6.6`）迁移的前后对照、联合生命周期顺序、高频问题排查及安全回退方法。凡标注 **（`main` 新增）** / **`1.6.7`** 的 API 在历史 Central `1.6.6` / 桥接 `1.6.2` 制品中尚未包含。
 
-## 1. 常见笨拙写法（反模式）vs 推荐快路径
+## 1. 常见误区与推荐写法
 
-### 1.1 临时 `View` / 临时 `LumenActivityDelegate` 取静态背景 → 无状态静态工厂（`main` 新增）
+### 1.1 临时 `View` / 临时 `LumenActivityDelegate` 取静态背景 → 无状态静态工厂（`1.6.7` 新增）
 
 ```kotlin
-// 反模式：构造临时 View 仅为了拿选框 Drawable 或 Fluent 静态描边，或每张卡临时 new LumenActivityDelegate 后丢弃
+// 不推荐：构造临时 View 仅为了拿选框 Drawable 或 Fluent 静态描边，或每张卡临时 new LumenActivityDelegate 后丢弃
 val dummy = View(context)
 lumen.styleSelectionControl(dummy, 14f, selected)
 val bg = dummy.background; val fg = dummy.foreground
 
-// 推荐快路径（main 新增）：零临时 View、零会话、零监听、零 close()
+// 推荐写法（1.6.7 新增）：无临时 View、无会话、无监听、无需 close()
 val cardBg = LumenActivityDelegate.staticSurfaceBackground(palette, density, radiusDp = 15f)
 val pair = LumenActivityDelegate.staticSelectionBackgrounds(palette, density, radiusDp = 14f, selected = selected)
 // 已有 Activity 委托且希望高级材质生效时继续参与实时采样：
@@ -22,14 +22,14 @@ val stroke = LumenFluentControl.staticStrokeDrawable(palette, density, cornerRad
 val fluentBg = LumenFluentControl.staticBackgroundDrawable(palette, density, fluentOptions)
 ```
 
-### 1.2 自管绑定表与 `WeakHashMap<View, Binding>` 泄漏环 → `forActivity` + `ensure`
+### 1.2 自管绑定表与 `WeakHashMap<View, Binding>` 泄漏 → `forActivity` + `ensure`
 
 ```kotlin
-// 反模式（高危内存泄漏）：把 Binding 或引擎 Drawable 存进 WeakHashMap<View, Binding> 会经会话/callback
-// 反向强引用 View，形成永久泄漏环；手工保存物理 paddingLeft/Right 还会破坏 RTL 相对内边距
-private val bindings = WeakHashMap<View, LumenSurfaceBinding>() // 禁止！
+// 不推荐（存在内存泄漏）：把 Binding 或引擎 Drawable 存进 WeakHashMap<View, Binding> 会经会话/callback
+// 反向强引用 View，导致无法回收；手工保存物理 paddingLeft/Right 还会破坏 RTL 相对内边距
+private val bindings = WeakHashMap<View, LumenSurfaceBinding>() // 请勿使用
 
-// 推荐快路径（自 1.6.2）：自动在 super.onDestroy() 内关闭 + 幂等 ensure 自动保 padding 与背景归属
+// 推荐写法（自 1.6.2）：自动在 super.onDestroy() 内关闭 + 幂等 ensure 自动保 padding 与背景归属
 private lateinit var session: LumenSurfaceSession
 
 override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,8 +124,8 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 }
 ```
 
-- **系统 `onTrimMemory` 无需手工转发**：引擎首次拿到 `Context` 时已在 `Application` 上自动登记分级回调——`RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存（`main` 新增），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，**严禁**宿主在 `TRIM_MEMORY_UI_HIDDEN`（20）手动调用 `LumenEngine.releaseGraphics()`。
-- **透明度动画严禁逐帧 `update(options.copy(...))`**：改用 `setMaterialOpacity(p)` 或 `LumenMaterialOpacityScope`（逐帧只改浮点与 uniform，零分配、不重建 Shader / `RenderEffect`）。
+- **系统 `onTrimMemory` 无需手工转发**：引擎首次拿到 `Context` 时已在 `Application` 上自动登记分级回调——`RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存（`1.6.7` 新增），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，不要在 `TRIM_MEMORY_UI_HIDDEN`（20）手动调用 `LumenEngine.releaseGraphics()`。
+- **透明度动画不要逐帧 `update(options.copy(...))`**：改用 `setMaterialOpacity(p)` 或 `LumenMaterialOpacityScope`（逐帧只改浮点与 uniform，零分配、不重建 Shader / `RenderEffect`）。
 
 ## 2. 生命周期、线程与联合关闭顺序
 
@@ -134,7 +134,7 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 2. **局部会话与复合控件顺序**：
    先 `input.close()` / `fluentControl.close()` / `prismGlass.close()` / `binding.close()`，最后 `session.close()`。使用 `LumenSurfaceSession.forActivity` 时，会话关闭发生在 `super.onDestroy()` 内部，晚于宿主 `onDestroy()` 中的控件清理代码。
 3. **Meguviz 联合使用关闭顺序**：
-   - 仅使用 `Activity.openLumenSurfaces()`：无需手写 `onDestroy`，`WindowSession` 关闭时自动关闭 `LumenSurfaceSession`，`main` 下自动跟随 `ON_STOP`/`ON_START` pause/resume。
+   - 仅使用 `Activity.openLumenSurfaces()`：无需手写 `onDestroy`，`WindowSession` 关闭时自动关闭 `LumenSurfaceSession`，`1.6.7` 起自动跟随 `ON_STOP`/`ON_START` pause/resume。
    - 混用 `MeguvizUI` 的 `UiScope` 或 `MeguvizDrawable` 适配器：必须先关闭所有 UI/Drawable binding，再关闭 `WindowSession`；如还有未交给 `openLumenSurfaces()` 托管的 `LumenSurfaceSession`，显式调用 `surfaces.close()`。
 4. **线程规则**：
    - `LumenMicaImage.prepare`（`@WorkerThread`）与 `LiquidBackgroundStore.importFromUri` / `restoreAutomatic` / `decodePreview` 在后台线程执行。
@@ -145,11 +145,11 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 
 | 现象或异常 | 根因 | 处理方式 |
 |---|---|---|
-| `checkAarMetadata` 报错要求 `compileSdk 37.2` | 消费方误用了 `1.6.0` 或 `1.6.1` | 升级所有 `lumen-*` Central 坐标到 `1.6.6`（仅要求 `compileSdk 37`） |
-| 消费 Central `1.6.6` / 桥接 `1.6.2` 找不到 `prewarmShaders` / `staticSurfaceBackground` / `bindLumenMemoryBudget` | 这些 API 为当前 `main` / 下一版本新增，尚未发入已冻结的 `1.6.6` / `1.6.2` | 切源码复合构建或待下一版本发布到 Maven Central 后使用 |
+| `checkAarMetadata` 报错要求 `compileSdk 37.2` | 消费方误用了 `1.6.0` 或 `1.6.1` | 升级所有 `lumen-*` Central 坐标到 `1.6.6`（或仓库 `1.6.7`，仅要求 `compileSdk 37`） |
+| 消费 Central `1.6.6` / 桥接 `1.6.2` 找不到 `prewarmShaders` / `staticSurfaceBackground` / `bindLumenMemoryBudget` | 这些 API 包含于 `1.6.7`（`main`），尚未发入已冻结的 Central `1.6.6` / `1.6.2` | 切源码复合构建或待 `1.6.7` 发布到 Maven Central 后使用 |
 | Activity 退出后 LeakCanary 报 `LumenSurfaceBinding` 经 `WeakHashMap` 滞留 | 把 `Binding` 或引擎 `Drawable` 存作了 `WeakHashMap<View, *>` 的 value，形成强引用环 | 删除自建 `WeakHashMap`，改用幂等 `session.ensure(...)`；如确需外挂索引须再包 `WeakReference` |
 | 同一进程材质开关反复失效或状态错乱 | 通过 shade / relocate 引入了两份引擎，两套单例读写同一偏好文件 | 全进程只保留一份引擎依赖，禁止对引擎做包名重定位 |
-| `alpha = 0f` 的玻璃面板用 `view.animate().alpha(1f)` 淡入变空白 | 旧版在 `alpha <= 0f` 跳过硬件 RenderNode 录制，属性动画不重录 DisplayList | 升级至包含 `main` 修复的版本（硬件画布在 `alpha <= 0f` 录制静态兜底，淡入首帧自动升级实时玻璃）；旧版需在 `0 -> >0` 首帧 `invalidate()` |
+| `alpha = 0f` 的玻璃面板用 `view.animate().alpha(1f)` 淡入变空白 | 旧版在 `alpha <= 0f` 跳过硬件 RenderNode 录制，属性动画不重录 DisplayList | 升级至 `1.6.7`（硬件画布在 `alpha <= 0f` 录制静态回退，淡入首帧自动升级实时玻璃）；旧版需在 `0 -> >0` 首帧 `invalidate()` |
 | `openLumenSurfaces()` 抛 `IllegalArgumentException` | 在裸 `android.app.Activity`（非 `LifecycleOwner`）上调用 | 改用 `AppCompatActivity`/`ComponentActivity`，或自行打开 `WindowSession` 并调用 `windowSession.openLumenSurfaces()` |
 | `openLumenSurfaces()` 抛 `IllegalStateException` | 在非主线程、已销毁 Activity 上调用，或同一 Activity 重复调用传入了不同参数 | 保持同一参数并在主线程调用；需改参数时先 `close()` 原会话 |
 | `EditText` 文本横向滚动时焦点/按压描边跟着左移 | 自行构造的前景未补偿 `scrollX/scrollY` | 使用 `lumen.controlOutline(...)` 或 `LumenControlOutline.create(...)` / `LumenViewportForeground.wrap(...)` |
@@ -157,7 +157,7 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 | 长按弹性或控件阴影被切出直角边界 | 直接宿主容器未关闭裁剪 | 在直接宿主容器设置 `clipChildren = false`、`clipToPadding = false` 并预留外扩空间 |
 | 切换 `SkinId.LIQUID` 或设置 `effectTuning` 后无变化 | 写入偏好后未重建 Activity，或 `LumenEngine.selectMaterial` 返回 `false` | 仅当返回 `true` 时调用 `recreate()`；返回 `false` 时还原界面开关 |
 | `RecyclerView` 拖拽排序时条目弹回或顶底栏闪烁 | 拖动中途提交了外部列表更新，或逐帧误调 `notifyPositionChanged()` | 仅在 `LumenReorderCallback.onDrop` 提交数据、关 `supportsChangeAnimations`，逐帧改调 `notifySurfaceTransformChanged(view)` |
-| Rive 在 API 27–28 设备加载失败（`UNSUPPORTED_ABI`） | 强行升级 `rive-android` 到含 ELF TLS 的版本 | 使用 `lumen-assets-rive:1.6.6` 绑定的 `11.14.0`（默认 `CANVAS` 后端） |
+| Rive 在 API 27–28 设备加载失败（`UNSUPPORTED_ABI`） | 强行升级 `rive-android` 到含 ELF TLS 的版本 | 使用 `lumen-assets-rive:1.6.6`（`1.6.7` 同）绑定的 `11.14.0`（默认 `CANVAS` 后端） |
 
 ## 4. 安全回退方案
 

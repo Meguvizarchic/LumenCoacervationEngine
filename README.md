@@ -23,12 +23,12 @@
 
 全系列统一通过 **Maven Central** 分发，要求 `minSdk >= 27`、`compileSdk >= 37`、Java/Kotlin 编译目标 `17`。所选的 `lumen-*` 模块使用同一版本（`lumen-*` 不在 `meguviz-bom:1.2.0` 管理列表内）：
 
-- **已发布 Maven Central 基线**：9 个核心/扩展模块为 `io.github.jichuo1:<模块>:1.6.6`；可选桥接 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`）。
-- **当前 `main`（下一发布版预备）**：工具链对齐 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，源码构建消费方需 Kotlin `2.4+`，推荐 `2.5.0`）/ Java `17` 不变；下文标注 **（`main` / 下一版本新增）** 的快路径与增强 API 尚未包含在已冻结的 Central `1.6.6` / 桥接 `1.6.2` 制品中。
+- **当前仓库 / `main` 版本（`1.6.7`）**：9 个核心/扩展模块及可选桥 `lumen-bridge-meguviz-android` 版本均已提升至 **`1.6.7`**；工具链对齐 Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，消费方需 Kotlin `2.4+`，推荐 `2.5.0`）/ Java `17` 不变，包含下文标注 **（`1.6.7` / `main` 新增）** 的快路径与增强 API。
+- **历史 Maven Central 已发布基线**：在 `1.6.7` 上线 Maven Central 前，Central 上已发布的最新稳定坐标为核心/扩展 9 模块 `io.github.jichuo1:<模块>:1.6.6` 与可选桥 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`，Kotlin `2.4.21` 基线），不含 `1.6.7` 新增 API。
 
 ```kotlin
 dependencies {
-    implementation("io.github.jichuo1:lumen-engine:1.6.6")
+    implementation("io.github.jichuo1:lumen-engine:1.6.7")
 }
 ```
 
@@ -66,14 +66,14 @@ scrollView.setOnScrollChangeListener { v, _, _, _, _ -> lumen.notifyScrollPositi
 // 排序拖动 / 滑行选中框：lumenDelegate.notifySurfaceTransformChanged(movedView)
 ```
 
-### 常见笨拙写法 vs 推荐快路径
+### 常见误区与推荐写法
 
-| 笨拙写法（反模式） | 推荐快路径 |
+| 不推荐写法 | 推荐写法 |
 |---|---|
-| 临时 `View(context)` + `styleSelectionControl` 或新建 `LumenFluentControl` 只为取静态背景/描边 | 使用 `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` / `selectionDrawables` 或 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`main` 新增） |
-| 维护 `WeakHashMap<View, LumenSurfaceBinding>` 或手工 `bindings` Map 对账（**高危：`Binding` 经会话间接持有 `View`，`WeakHashMap` 会形成永久泄漏环！**） | 直接在刷新点调用幂等 `session.ensure(view, options, source)`；绝不把 `Binding` / 引擎 `Drawable` 存作 `WeakHashMap<View, *>` 的值 |
+| 临时 `View(context)` + `styleSelectionControl` 或新建 `LumenFluentControl` 只为取静态背景/描边 | 使用 `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` / `selectionDrawables` 或 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`1.6.7` 新增） |
+| 维护 `WeakHashMap<View, LumenSurfaceBinding>` 或手工 `bindings` Map 对账（`Binding` 经会话间接强引用 `View`，会形成强引用环导致内存泄漏） | 直接在刷新点调用幂等 `session.ensure(view, options, source)`，不要把 `Binding` / 引擎 `Drawable` 存作 `WeakHashMap<View, *>` 的值 |
 | 逐帧调 `binding.update(options.copy(tintOpacity = ...))` 做透明度动画 | 使用 `setMaterialOpacity(p)` / `LumenMaterialOpacityScope`（逐帧仅改浮点与 uniform，零分配、不重建 Shader） |
-| `Application.onTrimMemory` 在 `UI_HIDDEN`（20）调 `releaseGraphics()` | 交给引擎内置 API 34–37.2 分级 trim（`10/40/60` 修剪可重建缓存，`15/≥80` 全量释放，`20` 忽略）；Meguviz 宿主在 API 37.2 可配 `WindowSession.bindLumenMemoryBudget()`（`main` 新增） |
+| `Application.onTrimMemory` 在 `UI_HIDDEN`（20）调 `releaseGraphics()` | 交给引擎内置 API 34–37.2 分级 trim（`10/40/60` 修剪可重建缓存，`15/≥80` 全量释放，`20` 忽略）；Meguviz 宿主在 API 37.2 可配 `WindowSession.bindLumenMemoryBudget()`（`1.6.7` 新增） |
 
 ## 文档
 
