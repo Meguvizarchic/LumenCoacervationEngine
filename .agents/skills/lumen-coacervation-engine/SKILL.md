@@ -1,40 +1,40 @@
 ---
 name: lumen-coacervation-engine
-description: 为 Android View 及局部 Compose 工程接入或迁移凝光视效引擎（LumenCoacervationEngine 1.6.6 / main）。当工程需要玻璃/磨砂/折射/亚克力/云母/棱镜材质、无状态静态表面工厂、长按弹性形变、锚点弹窗与预测式返回、动画资产会话，或与 MeguvizAndroid WindowSession 联合托管时触发；关键词包括 LumenSurfaceSession、LumenActivityDelegate、LumenElasticInteraction、LumenModalPresenter、openLumenSurfaces、bindLumenMemoryBudget、LumenEngine、prewarmShaders。通用计算与视频帧调度转交 MeguvizCompute / MeguvizMedia，纯 Drawable 适配器转交 MeguvizDrawable，声明式 UiScope 节点管理转交 MeguvizUI。
+description: 为 Android View 及局部 Compose 工程接入或迁移凝光视效引擎（LumenCoacervationEngine 1.6.7 / Central 1.6.6 基线）。当工程需要玻璃/磨砂/折射/亚克力/云母/棱镜材质、无状态静态表面工厂、长按弹性形变、锚点弹窗与预测式返回、动画资产会话，或与 MeguvizAndroid WindowSession 联合托管时触发；关键词包括 LumenSurfaceSession、LumenActivityDelegate、LumenElasticInteraction、LumenModalPresenter、openLumenSurfaces、bindLumenMemoryBudget、LumenEngine、prewarmShaders。通用计算与视频帧调度转交 MeguvizCompute / MeguvizMedia，纯 Drawable 适配器转交 MeguvizDrawable，声明式 UiScope 节点管理转交 MeguvizUI。
 ---
 
 # LumenCoacervationEngine 接入与迁移
 
 LumenCoacervationEngine 为 Android View 应用（`minSdk 27`、`compileSdk 37+`、Java/Kotlin 编译目标 `17`）提供柔光/液态玻璃、Fluent 亚克力、Mica 云母、Prism 棱镜玻璃、长按弹性形变、弹窗与全屏过渡，并支持局部 Compose 原型和 MeguvizAndroid 生命周期/内存预算桥接。
 
-> **双轨发布边界（必读）**：
-> - **已发布 Maven Central 稳定制品**：9 个核心/扩展模块为 `io.github.jichuo1:<模块>:1.6.6`；可选桥接 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`，Kotlin `2.4.21` / `mv=2.4.0` 基线）。
-> - **当前 `main`（下一发布版预备）**：Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，源码构建消费方需 Kotlin `2.4+`，推荐 `2.5.0`）/ Java `17` 不变。凡标注 **（`main` 新增）** 的 API 在消费 Central `1.6.6` / 桥接 `1.6.2` 时**尚不可用**，必须通过源码复合构建或待下一版本发布后启用。
+> **版本说明**：
+> - **当前版本 `1.6.7`（`main`）**：Gradle `9.9.4` / AGP `9.5.3` / Kotlin `2.5.0`（`mv=2.5.0`，消费方需 Kotlin `2.4+`，推荐 `2.5.0`）/ Java `17` 不变，包含下文标注 **（`main` 新增）** / **`1.6.7`** 的全部快路径与新增公开 API。
+> - **历史 Maven Central 已发布基线**：9 个核心/扩展模块为 `io.github.jichuo1:<模块>:1.6.6`；可选桥接 `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（配合 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0`，Kotlin `2.4.21` / `mv=2.4.0` 基线）。在 `1.6.7` 正式上线 Maven Central 前，消费 Central `1.6.6` / 桥接 `1.6.2` 时不可调用标注 **（`main` 新增）** 的 `1.6.7` API。
 
 ## 第 1 阶段：盘点工程现状
 
 改代码前先读取目标工程以下文件，并输出一份简短评估（接入模式、SDK/Kotlin 基线、潜在冲突）：
 
-1. **构建与依赖**：读取 `gradle/libs.versions.toml`、`settings.gradle.kts`、模块 `build.gradle.kts` 与 `gradle.properties`，确认 `minSdk >= 27`、`compileSdk >= 37`（`1.6.0`/`1.6.1` 曾误要求 `37.2`，`1.6.2+` 已改回 `37`）、Java/Kotlin 编译目标 `>= 17`；核对消费方引用的是 Central `1.6.6` 还是复合构建 `main`。
+1. **构建与依赖**：读取 `gradle/libs.versions.toml`、`settings.gradle.kts`、模块 `build.gradle.kts` 与 `gradle.properties`，确认 `minSdk >= 27`、`compileSdk >= 37`（`1.6.0`/`1.6.1` 曾误要求 `37.2`，`1.6.2+` 已改回 `37`）、Java/Kotlin 编译目标 `>= 17`；核对消费方引用的是 `1.6.7` 还是历史 Central `1.6.6`。
 2. **宿主结构与清单**：检查 `AndroidManifest.xml`（`enableOnBackInvokedCallback="true"`、目标页透明窗口主题）与 Activity 基类（裸 `Activity`、`AppCompatActivity`、`ComponentActivity` 或自有基类）。
-3. **现有视效与反模式盘点**：盘点自绘模糊、`RenderEffect`、`PixelCopy`、临时 `View(context)` / 临时 `LumenActivityDelegate` 取静态背景、`WeakHashMap<View, Binding>` 泄漏环、手工绑定缓存表、旧版 `onTrimMemory(UI_HIDDEN)` 转发以及是否已引入 `MeguvizAndroid`。
-4. **单引擎进程红线**：确认工程未通过 shade 或包名重定位（relocate）引入两份引擎。`LumenEngine`、`SkinRepository`、`SkinRenderSessionRegistry`、`LumenMemoryPressureHub` 与 `LumenPowerSaveHub` 为进程级单例，共存两份引擎会互相覆盖状态机。
+3. **现有视效与常见问题盘点**：盘点自绘模糊、`RenderEffect`、`PixelCopy`、临时 `View(context)` / 临时 `LumenActivityDelegate` 取静态背景、`WeakHashMap<View, Binding>` 泄漏环、手工绑定缓存表、旧版 `onTrimMemory(UI_HIDDEN)` 转发以及是否已引入 `MeguvizAndroid`。
+4. **单引擎实例限制**：确认工程未通过 shade 或包名重定位（relocate）引入两份引擎。`LumenEngine`、`SkinRepository`、`SkinRenderSessionRegistry`、`LumenMemoryPressureHub` 与 `LumenPowerSaveHub` 为进程级单例，共存两份引擎会互相覆盖状态机。
 
 ## 第 2 阶段：选择模块与接入依赖
 
 统一通过 **Maven Central** 引入（`io.github.jichuo1:<模块>:<版本>`，**不在 `meguviz-bom:1.2.0` 内**；不推荐 JitPack）。按场景只引入必需模块，禁止顺手添加未使用的可选桥或播放器运行时：
 
-| 场景 | 坐标（Maven Central） | 边界说明 |
+| 场景 | 坐标（`1.6.7`；Central 历史基线 `1.6.6`） | 边界说明 |
 |---|---|---|
-| 静态背景工厂、局部表面、Fluent/Mica/Prism、全页委托 | `io.github.jichuo1:lumen-engine:1.6.6` | 必需核心，仅依赖 AndroidX core |
-| 长按弹性、锚点弹窗、全屏形变、翻页/单选滑行/滑块 | `io.github.jichuo1:lumen-motion:1.6.6` | 依赖 `lumen-engine`，无 AppCompat 依赖 |
-| AppCompat 控件换装、`RecyclerView` 拖拽排序 | `io.github.jichuo1:lumen-controls:1.6.6` | 唯一引入 AppCompat/RecyclerView 的模块 |
-| 局部 Compose 材质与长按弹性 | `io.github.jichuo1:lumen-compose:1.6.6` | **仅局部原型**；不含全页托管、Modal/预测返回 |
-| 薄膜/纸张/能量/粒子独立装饰 | `io.github.jichuo1:lumen-effects:1.6.6` | 挂在 `ViewOverlay`，不采样背后内容 |
-| 统一动画资产播放与格式后端 | `io.github.jichuo1:lumen-assets:1.6.6` + `-lottie`/`-pag`/`-rive` | 按格式单选；PAG/Rive 含原生 `.so` |
-| 与 `MeguvizAndroid` 窗口会话及内存预算联合托管 | `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.2`（`main` 含自动 pause/resume 与 `bindLumenMemoryBudget`） | 需配合 `platform("io.github.jichuo1.meguviz:meguviz-bom:1.2.0")` |
+| 静态背景工厂、局部表面、Fluent/Mica/Prism、全页委托 | `io.github.jichuo1:lumen-engine:1.6.7` | 必需核心，仅依赖 AndroidX core |
+| 长按弹性、锚点弹窗、全屏形变、翻页/单选滑行/滑块 | `io.github.jichuo1:lumen-motion:1.6.7` | 依赖 `lumen-engine`，无 AppCompat 依赖 |
+| AppCompat 控件换装、`RecyclerView` 拖拽排序 | `io.github.jichuo1:lumen-controls:1.6.7` | 唯一引入 AppCompat/RecyclerView 的模块 |
+| 局部 Compose 材质与长按弹性 | `io.github.jichuo1:lumen-compose:1.6.7` | **仅局部原型**；不含全页托管、Modal/预测返回 |
+| 薄膜/纸张/能量/粒子独立装饰 | `io.github.jichuo1:lumen-effects:1.6.7` | 挂在 `ViewOverlay`，不采样背后内容 |
+| 统一动画资产播放与格式后端 | `io.github.jichuo1:lumen-assets:1.6.7` + `-lottie`/`-pag`/`-rive` | 按格式单选；PAG/Rive 含原生 `.so` |
+| 与 `MeguvizAndroid` 窗口会话及内存预算联合托管 | `io.github.jichuo1:lumen-bridge-meguviz-android:1.6.7`（Central 历史基线 `1.6.2`） | 需配合 `platform("io.github.jichuo1.meguviz:meguviz-bom:1.2.0")` |
 
-> **兄弟桥发布状态边界**：`lumen-bridge-meguviz-android:1.6.2` 已发布到 Maven Central；Meguviz 侧的 `meguviz-ui-lumen-bridge` 与 `meguviz-drawable-lumen` 尚未发布到 Maven Central，仅可源码构建（且两者当前锁定 Central `lumen-engine:1.6.6`，尚未转发 `main` 新增的 `LumenPrismGlass(LumenContentSource)`）。
+> **兄弟桥发布状态边界**：`lumen-bridge-meguviz-android` 在 Central 历史已发布 `1.6.2`（本仓已随引擎升至 `1.6.7`）；Meguviz 侧的 `meguviz-ui-lumen-bridge` 与 `meguviz-drawable-lumen` 尚未发布到 Maven Central，仅可源码构建（且两者当前锁定 Central `lumen-engine:1.6.6`，尚未转发 `1.6.7` 新增的 `LumenPrismGlass(LumenContentSource)`）。
 
 ## 第 3 阶段：按场景选型与快路径接入
 
@@ -102,15 +102,15 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 - 每个 `LumenComposeHost` 在同层创建独立的 `rememberLumenComposeState(palette)`，Dialog 内需单独创建（`main` 起 `LumenComposeState` 实现 `RememberObserver` 自动兜底关闭，并在缩容 `maxSurfaces` 时驱逐多余表面）。
 - Modifier 顺序固定为 `.lumenElastic().lumenSurface(state, options, enhancements, key)`；输入框、滑块与业务长按控件设 `lumenElastic(enabled = false)`。
 
-### 核心工程铁律与头号避坑红线
+### 核心约束与注意事项
 
-- **【头号内存泄漏红线】禁止 `WeakHashMap<View, LumenSurfaceBinding>`**：`LumenSurfaceBinding` / 引擎 `Drawable` 经会话、`Group` 与 `Drawable.callback` 链路间接强引用 `View`。将它们作为 `WeakHashMap<View, *>` 的 value 会形成强引用环导致 Activity/View 永久泄漏！刷新请直接用幂等 `session.ensure(...)`，若确需外挂索引必须将 value 额外包一层 `WeakReference` 并在退场清理。
+- **避免使用 `WeakHashMap<View, LumenSurfaceBinding>`**：`LumenSurfaceBinding` / 引擎 `Drawable` 经会话、`Group` 与 `Drawable.callback` 链路间接强引用 `View`。将它们作为 `WeakHashMap<View, *>` 的 value 会形成强引用环导致 Activity/View 内存泄漏。刷新直接调用幂等 `session.ensure(...)` 即可，若确需外挂索引应将 value 包在 `WeakReference` 中并在退场清理。
 - **线程与对象归属**：除 `LumenMicaImage.prepare`（`@WorkerThread`）、`LiquidBackgroundStore` 写入/预览解码及 `bindLumenMemoryBudget` 后台 `HandlerThread` 监听外，其余公开 API 必须在主线程调用；表面 `Drawable` 只能作为单个 `View.background`；`source` 不得包含表面自身。
-- **材质互斥与逐帧零分配**：`LumenFluentControl`、`LumenPrismGlass` 与 `LumenControlShadow` 不叠加在同一 View 上；`LumenMicaBackdrop` 仅装在窗口底层，不与 `bindRoot()` 共管同一 View；透明度动画用 `setMaterialOpacity` / `LumenMaterialOpacityScope`，严禁逐帧 `update(options.copy(...))`。
+- **材质互斥与逐帧零分配**：`LumenFluentControl`、`LumenPrismGlass` 与 `LumenControlShadow` 不叠加在同一 View 上；`LumenMicaBackdrop` 仅装在窗口底层，不与 `bindRoot()` 共管同一 View；透明度动画用 `setMaterialOpacity` / `LumenMaterialOpacityScope`，不要逐帧 `update(options.copy(...))`。
 - **不缓存实时引擎与契约断言**：使用 `GlowFloatingChrome` 时传 `{ lumen.engine }`；`LumenEngine.CONTRACT_VERSION` 当前为 `1`。
-- **API 34–37.2 分级内存裁剪与省电枢纽**：引擎在首次拿到 `Context` 时自动在 `Application` 注册分级回调——`TRIM_MEMORY_RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存（`main` 新增），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，`UI_HIDDEN`（20）与 `RUNNING_MODERATE`（5）忽略。宿主严禁在 `UI_HIDDEN`（20）手动调 `releaseGraphics()`。全进程省电广播由 `LumenPowerSaveHub` 合并为单一接收器。
+- **API 34–37.2 分级内存裁剪与省电状态**：引擎在首次拿到 `Context` 时自动在 `Application` 注册分级回调——`TRIM_MEMORY_RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存（`1.6.7` 新增），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，`UI_HIDDEN`（20）与 `RUNNING_MODERATE`（5）忽略。宿主不要在 `UI_HIDDEN`（20）手动调 `releaseGraphics()`。全进程省电广播由 `LumenPowerSaveHub` 合并为单一接收器。
 
-> **按需深入阅读**：完整模块坐标、全部 API 签名（含双轨标记）与参数范围见 [API 与模块速查](references/api-and-modules.md)；存量代码 8 组反模式迁移对照、联合关闭顺序、高频排障与安全回退见 [迁移对照与排障](references/migration-patterns.md)。
+> **按需深入阅读**：完整模块坐标、全部 API 签名（含版本标记）与参数范围见 [API 与模块速查](references/api-and-modules.md)；存量代码 8 组常见问题迁移对照、联合关闭顺序、高频排障与安全回退见 [迁移对照与排障](references/migration-patterns.md)。
 
 ## 第 4 阶段：验证与交付清单
 

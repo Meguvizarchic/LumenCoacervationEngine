@@ -51,6 +51,8 @@
 - `internal` 声明、未列入 `API.md` 的公开辅助成员、源码契约测试，都不在承诺范围内。
 - 视觉调参（颜色、模糊半径、光学强度）属于修订：同一宿主在修订版本之间的画面允许有细微差异，但不得出现结构性变化，例如表面缺失、层级错乱。
 
+1.6.7 新增可选公开 API：`LumenEngine.prewarmShaders()`、无状态静态表面/描边工厂（`LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds`、`LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`）、`LumenPrismGlass` 的 `LumenContentSource` 重载与 `setBackendListener`、`LumenSlidingSelection` 可空指示器 / `onSelectSettled` / `refreshHighlights()`，以及可选桥 `lumen-bridge-meguviz-android` 的自动 pause/resume 与 `WindowSession.bindLumenMemoryBudget()`；同时包含采样矩阵内联、融合像素/模糊热路径、消除 120Hz 省电状态 Binder IPC、API 34–37.2 分级内存压力与 `MemoryBudget` 后台 Looper/用量修正，以及工具链对齐（Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.5.0 / JDK 17）。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.7，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine`、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
+
 1.6.6 为修订版本：修复实时截屏三缓冲轮转在连续窗口失焦作废、探测恢复失败或截屏失败时覆写当前/上一帧已绑定 `Bitmap` 引发的水平截断撕裂、背景双层叠深与文字重影锁死问题（`LiquidRealtimeCapturePolicy.selectWritableBufferIndex` 与 `LiquidActivityRenderer` 槽位保护及非绑定游标回退）。没有新增、删除或改变任何公开 API，契约版本仍为 1，`SkinId` 与持久化协议、minSdk 27 保持兼容。
 
 1.6.5 新增公开 API：`LumenReorderCallback` 的可选 `onVisualMovement`、`ReorderDepthMotion` 的 `onVisualMovement`、`LumenSegmentScrubBar.onVisualMovement`，以及 `LumenActivityDelegate.notifySurfaceTransformChanged(changedView)`（`GlowEngine` 同名方法默认转发到 `notifyPositionChanged(changedView)`）；并包含协作几何印章回归修复、分段滑块手势所有权与快速滑动抑制修复，以及渲染引擎、动效控件与扩展模块的性能、生命周期和一致性加固。新增公开 API 按上表属于次版本，本次按用户明确指定使用 1.6.5，作为编号例外；既有公开入口未删除或改变语义，`GlowEngine` 其余方法、`SkinId` 与持久化协议、契约版本 1、minSdk 27 保持兼容。
@@ -71,7 +73,7 @@
 
 1.5.4 实施等价的配置缓存、静止刷新率归还及按窗口的弹性位移通知，并增加独立工作量快照和可选 View 重载。新增公开 API 通常属于次版本，本轮按用户明确指定使用 1.5.4，作为编号例外；原有构造、data class 的 copy/默认参数、无参通知和旧 GlowEngine 实现保持二进制兼容，契约版本仍为 1，持久化协议及 minSdk 27 保持。
 
-> **历史 ABI 勘误（1.4.6 → 1.5.0 `LumenActivityDelegate` 三参构造）**：1.5.0 在 `LumenActivityDelegate` 主构造的 `effectTuningProvider` 之前插入了 `controlShadowProvider`；因两者类型擦除后均为 `Function0`，两参旧二进制保持兼容，但 1.1.0–1.4.6 编译的**三参二进制**升级到 1.5.0+ 会因槽位错配在首次读取 `controlShadow` 时抛 `ClassCastException`（默认参数合成构造则报 `NoSuchMethodError`）。鉴于 1.5.0–1.6.x 已连续发布多版，**保持 1.5+ 参数顺序不再回退**；跨 1.4.x 升级的三参宿主请使用命名参数重新编译。后续新增公开构造参数严禁插在同擦除类型默认参数之前。
+> **历史 ABI 勘误（1.4.6 → 1.5.0 `LumenActivityDelegate` 三参构造）**：1.5.0 在 `LumenActivityDelegate` 主构造的 `effectTuningProvider` 之前插入了 `controlShadowProvider`；因两者类型擦除后均为 `Function0`，两参旧二进制保持兼容，但 1.1.0–1.4.6 编译的**三参二进制**升级到 1.5.0+ 会因槽位错配在首次读取 `controlShadow` 时抛 `ClassCastException`（默认参数合成构造则报 `NoSuchMethodError`）。鉴于 1.5.0–1.6.x 已连续发布多版，**保持 1.5+ 参数顺序不再回退**；跨 1.4.x 升级的三参宿主请使用命名参数重新编译。后续新增公开构造参数不应插在同擦除类型默认参数之前。
 
 ## 2. 契约版本
 

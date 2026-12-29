@@ -2,6 +2,28 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 `docs/VERSIONING.md`。
 
+## [1.6.7] - 2026-12-29
+
+### 新增
+
+- **进程级着色器预热**：`LumenEngine.prewarmShaders()`（API 33+ 经 `SurfaceShaderPrewarmApi33` 在启动空闲期预编译并缓存 AGSL 着色程序，消除首帧编译卡顿；API < 33 安全空操作）。
+- **无状态静态表面与描边工厂**：`LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` 与 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`，供 RecyclerView 复用项及无 Activity 上下文视图直接创建静态卡片与描边背景，不再需要构造临时 `View(context)` 或临时 `LumenActivityDelegate`。
+- **Prism 棱镜玻璃内容源与后端监听**：`LumenPrismGlass` 新增接收 `LumenContentSource` 的构造重载以及 `setBackendListener(...)`。
+- **单选滑行增强**：`LumenSlidingSelection` 支持可空指示器、`onSelectSettled` 回调及 `refreshHighlights()`，并在附着期间保持 `OnPreDrawListener` 活跃以追踪程序化行变换。
+- **MeguvizAndroid 联合托管增强（`lumen-bridge-meguviz-android`）**：`Activity.openLumenSurfaces()` 自动跟随 `ON_STOP`/`ON_START` 执行 pause/resume；新增 `WindowSession.bindLumenMemoryBudget()` 对接 API 37.2 进程内存预算观察并分级驱动 `LumenMemoryPressureHub`。
+
+### 性能
+
+- **采样矩阵与热路径零分配**：`ViewSamplingMatrix` 重构为内联原始 float 缓冲并扩展 O(1) 同父/祖先快路径；位精确融合 `remapIlluminateUnpremultiplyFade` 与无分支 `ModernBackdropBlur`；消除 `LumenSurfaceLegibilityController` 渐变对象逐帧分配；共享 `LiquidRefractionBackendApi33` 着色程序并隔离跨窗口关闭。
+- **API 32+ DisplayList 复用**：`GlowChromeGlassApi31` 在 API 32+ 复用缓存 `RenderNode` DisplayList 并追踪 `recordedHadUnderlay`；`BlurCapabilityProbeApi31` 一次性探测并缓存模糊能力。
+- **消除 120Hz 省电状态 Binder IPC**：进程级 `LumenPowerSaveHub` 替代渲染热路径高频系统省电查询，避免每帧跨进程 Binder 调用。
+
+### 修复与加固
+
+- **内存预算回调安全修正**：`LumenMeguvizWindow.bindLumenMemoryBudget()` 改用后台 `HandlerThread` Looper 注册并在回调中读取 `observer.snapshot().processUsageBytes`（平台回调参数为 `budgetBytes` 阈值而非当前用量），同时在会话准入关闭时即时停用；`LumenMemoryPressureHub` 区分 API 34–37.2 轻度裁剪（10/40/60）与重度释放（15/>=80）。
+- **边界与生命周期加固**：修复 `RenderTargetBackdropApi37` `hasDisplayList()` 判定、帧绑定逆矩阵失效、`LiveBackdropSampler` 执行器恢复、`ParticlePool` 负 `nanoTime` 回绕、`LumenModalPresenter` 弱引用环与 Fatal `Error` 透传、`LumenMaterialOpacityScope` 重入与环路守卫、`PrismSelectionShaderApi33` 遮罩释放，以及 `alpha == 0` / 裁剪 / 脏区边界；`PanelContentClip` 保持向后兼容契约。
+- **工具链、许可与文档体系**：引擎构建工具链对齐 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`（Java/Kotlin 目标保持 `17`，`minSdk 27`，`compileSdk 37`）；新增可选 `Apache 2.0-NC` 双许可与 AGPLNC-3.0-Strict 合规检查；CI 补齐 Python 工具回归单测、`audit_checkcast.py` DEX 审计与 `-Plumen.meguviz=true` 桥接门禁；全面整理现行文档、历史归档索引 `docs/ARCHIVE.md`、KDoc 与 AI Skill。
+
 ## [1.6.6] - 2026-12-14
 
 ### 修复

@@ -33,7 +33,7 @@ mapper 读取代理 matrix 时递归复用同一组 scratch 数组。屏幕上�
 原 source 的 coordinateView 在 wrapper 生命周期内须固定；更换 anchor 后需重建 wrapper。
 每个可能进入源录制的注入 surface 都必须列入 regions，源未声明排除 surfaces 且 region
 在其子树内时，会报告 PROHIBITED，防止代理使原有自采样检查失效。
-版本化且排除 surfaces 的源以原 contentVersion 为权威，避免 surface 重绘污染 owner dirty
+版本化且排除 surfaces 的源以原 contentVersion 为准，避免 surface 重绘污染 owner dirty
 而形成常驻录制循环；普通源保留 dirty/drawingTime 及自身滚动签名。代理 dirty 不参与版本，
 相同 geometry 不重复 layout，也不安装或投递常驻帧回调。
 

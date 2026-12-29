@@ -1,9 +1,9 @@
 # 发布到 Maven Central
 
-本引擎以 **Maven Central（`io.github.jichuo1:<模块>:<版本>`）** 为主分发渠道，并随 GitHub Release 附带离线本地仓库包（`com.lumen.coacervation.engine:<模块>:<版本>`）；历史 JitPack 渠道不再作为推荐接入方式。自 `1.6.2` 起，全套核心/扩展模块及可选 `lumen-bridge-meguviz-android` 均已发布到 Maven Central（使用已验证的命名空间 `io.github.jichuo1`；当前 Central 已发布核心/扩展 9 模块为 `1.6.6`，可选 `lumen-bridge-meguviz-android` 为 `1.6.2`）：
+本引擎以 **Maven Central（`io.github.jichuo1:<模块>:<版本>`）** 为主分发渠道，并随 GitHub Release 附带离线本地仓库包（`com.lumen.coacervation.engine:<模块>:<版本>`）；历史 JitPack 渠道不再作为推荐接入方式。自 `1.6.2` 起，全套核心/扩展模块及可选 `lumen-bridge-meguviz-android` 均已发布到 Maven Central（使用已验证的命名空间 `io.github.jichuo1`；当前仓库目标发布版本为 **`1.6.7`**，Central 历史已发布基线为核心/扩展 9 模块 `1.6.6`、可选 `lumen-bridge-meguviz-android` `1.6.2`）：
 
 ```kotlin
-implementation("io.github.jichuo1:lumen-engine:1.6.6")
+implementation("io.github.jichuo1:lumen-engine:1.6.7")
 ```
 
 仓库里的源码与默认本地 `lumen.group` 保持不变；Central 坐标只在构建时用 `-Plumen.group=io.github.jichuo1` 覆盖。
@@ -35,24 +35,24 @@ implementation("io.github.jichuo1:lumen-engine:1.6.6")
 1. 运行 `Central bundle` 工作流（只能在 main 上）：
 
    ```bash
-   gh workflow run central-bundle.yml --repo Meguvizarchic/LumenCoacervationEngine -f tag=1.6.6
+   gh workflow run central-bundle.yml --repo Meguvizarchic/LumenCoacervationEngine -f tag=1.6.7
    ```
 
    默认 `group=io.github.jichuo1`。它会从 tag 检出源码、运行本工具的单元测试、构建九个模块、打包并校验，上传 artifact `central-bundle-<tag>`（保留 14 天）。
 2. 下载未签名的 bundle：
 
    ```bash
-   gh run download <run-id> --repo Meguvizarchic/LumenCoacervationEngine -n central-bundle-1.6.6
+   gh run download <run-id> --repo Meguvizarchic/LumenCoacervationEngine -n central-bundle-1.6.7
    ```
 
 3. 在本机签名（需要 GnuPG；口令由 gpg-agent 向你询问）：
 
    ```bash
-   python tools/central_bundle.py sign --bundle lumen-central-1.6.6-unsigned.zip --group io.github.jichuo1 --tag 1.6.6 --key <KEYID或邮箱> --output lumen-central-1.6.6-signed.zip
+   python tools/central_bundle.py sign --bundle lumen-central-1.6.7-unsigned.zip --group io.github.jichuo1 --tag 1.6.7 --key <KEYID或邮箱> --output lumen-central-1.6.7-signed.zip
    ```
 
    签完会用 `gpg --verify` 逐个核对 `.asc`，并打印所用密钥的指纹。
-4. 在 Central Portal 的 Publish 页上传 `lumen-central-1.6.6-signed.zip`，等校验通过后发布。
+4. 在 Central Portal 的 Publish 页上传 `lumen-central-1.6.7-signed.zip`，等校验通过后发布。
 
 ## bundle 的内容
 

@@ -2,7 +2,7 @@
 
 > 覆盖当前版本全部受兼容承诺保护的公开声明；各节注明引入版本。新增或改变公开声明时同步本文。
 >
-> **双轨发布边界**：Maven Central 当前已发布稳定制品为核心/扩展 9 模块 `1.6.6` 与可选桥 `lumen-bridge-meguviz-android:1.6.2`。下文标注 **（当前 `main` / 下一版本新增）** 的声明尚未包含在已冻结的 Central `1.6.6` / 桥接 `1.6.2` 制品中，需源码复合构建或待下一版本发布后使用。
+> **版本说明**：当前仓库版本已提升至 **`1.6.7`**（`main`）；Maven Central 历史已发布稳定基线为核心/扩展 9 模块 `1.6.6` 与可选桥 `lumen-bridge-meguviz-android:1.6.2`。下文标注 **（当前 `main` / 下一版本新增）** 的声明均包含在 **`1.6.7`** 中，尚未包含在已发布的 Central `1.6.6` / 桥接 `1.6.2` 制品中。
 >
 > **只有本文列出的声明受兼容承诺保护**（`VERSIONING.md`）。
 >
@@ -564,7 +564,7 @@ Rive 原生时钟能力边界、PAGFile 最终释放方式、供应商解析内�
 
 | 声明 | 说明 |
 |---|---|
-| `LumenComposeState`（实现 `AutoCloseable`，当前 `main` 同步实现 `RememberObserver`） | 单个 `LumenComposeHost` 的状态持有者：暴露 `val session: LumenSurfaceSession` 与诊断查询 `bindingFor(key: Any): LumenSurfaceBinding?`；`onForgotten`/`onAbandoned` 自动兜底 `close()`，`maxSurfaces` 缩容时按序驱逐超出预算的表面 |
+| `LumenComposeState`（实现 `AutoCloseable`，当前 `main` 同步实现 `RememberObserver`） | 单个 `LumenComposeHost` 的状态持有者：暴露 `val session: LumenSurfaceSession` 与诊断查询 `bindingFor(key: Any): LumenSurfaceBinding?`；`onForgotten`/`onAbandoned` 自动 `close()`，`maxSurfaces` 缩容时按序驱逐超出预算的表面 |
 | `@Composable rememberLumenComposeState(palette: LumenPalette, options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()): LumenComposeState` | 为当前窗口 `LocalView` 记住并同步一份 `LumenComposeState`，离开 Composition 自动关闭；每个 `LumenComposeHost`（含 Dialog 内）须独立创建 |
 | `@Composable LumenComposeHost(state: LumenComposeState, modifier: Modifier = Modifier, backdrop: @Composable BoxScope.() -> Unit, content: @Composable BoxScope.() -> Unit)` | 在同一 Composition 内以兄弟层级托管背景（可复用 Picture 录制，自动排除前景材质）与前景内容，不创建额外 `AndroidView` |
 | `Modifier.lumenSurface(state: LumenComposeState, options: LumenSurfaceOptions = LumenSurfaceOptions(), enhancements: LumenSurfaceEnhancements = LumenSurfaceEnhancements.DEFAULT, key: Any? = null): Modifier` | 为节点挂载局部材质表面（须放在 `lumenElastic()` 之后以共享变换）；布局并实际绘制后才经 `tryBindTarget` 占用预算，离开布局/Lazy 复用/key 变化自动解绑 |
