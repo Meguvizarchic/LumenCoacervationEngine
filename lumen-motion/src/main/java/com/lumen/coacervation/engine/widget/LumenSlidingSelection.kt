@@ -158,15 +158,11 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     private var weights = FloatArray(0)
     private var observedTree: ViewTreeObserver? = null
     private var pendingSettledIndex = -1
-    private var pointerDown = false
 
     private val followSelectedRow = ViewTreeObserver.OnPreDrawListener {
-        val changed = syncWithSelectedRowTransform()
-        if (changed) {
+        if (syncWithSelectedRowTransform()) {
             refreshIndicatorPosition()
             reportGeometry()
-        } else if (!pointerDown && animator?.isRunning != true && !selectedRowTransformed()) {
-            stopObservingTree()
         }
         true
     }
@@ -176,20 +172,6 @@ public class LumenSlidingSelection @JvmOverloads constructor(
         clipToPadding = false
         addView(indicator, LayoutParams(0, 0))
         addView(options, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    }
-
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        when (ev.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> {
-                pointerDown = true
-                if (isAttachedToWindow) observeTree()
-            }
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                pointerDown = false
-                if (isAttachedToWindow && selectedRowTransformed()) observeTree()
-            }
-        }
-        return super.dispatchTouchEvent(ev)
     }
 
     /** 追加一个选项；它的点击由本控件接管。 */
@@ -279,11 +261,10 @@ public class LumenSlidingSelection @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (pointerDown || selectedRowTransformed()) observeTree()
+        observeTree()
     }
 
     override fun onDetachedFromWindow() {
-        pointerDown = false
         pendingSettledIndex = -1
         stopAnimation()
         stopObservingTree()
@@ -357,13 +338,6 @@ public class LumenSlidingSelection @JvmOverloads constructor(
         out[2] = (left + row.width).toFloat()
         out[3] = (top + row.height).toFloat()
         return true
-    }
-
-    private fun selectedRowTransformed(): Boolean {
-        val row = options.getChildAt(selectedIndex) ?: return false
-        return row.translationX != 0f || row.translationY != 0f || row.scaleX != 1f || row.scaleY != 1f ||
-            indicator.translationX != 0f || indicator.translationY != 0f ||
-            indicator.scaleX != 1f || indicator.scaleY != 1f
     }
 
     /**
