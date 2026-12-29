@@ -54,11 +54,13 @@ internal object NavigationBarPrismPolicy {
 
     /** 横向缩放系数（÷，速度向前时变宽）与纵向缩放系数（×）。[velocity] 以"可选范围/秒"计。 */
     fun squashX(velocity: Float, deformation: Float): Float {
+        if (!velocity.isFinite() || !deformation.isFinite()) return 1f
         val v = velocity / VELOCITY_DIVISOR
         return 1f / (1f - (v * SQUASH_X * deformation).coerceIn(-SQUASH_LIMIT, SQUASH_LIMIT))
     }
 
     fun squashY(velocity: Float, deformation: Float): Float {
+        if (!velocity.isFinite() || !deformation.isFinite()) return 1f
         val v = velocity / VELOCITY_DIVISOR
         return 1f - (v * SQUASH_Y * deformation).coerceIn(-SQUASH_LIMIT, SQUASH_LIMIT)
     }

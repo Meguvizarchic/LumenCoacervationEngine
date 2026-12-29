@@ -145,7 +145,6 @@ internal object ReturnRecoilPolicy {
     private const val TITLE_TRAVEL_EPSILON = 1f
     /** The title's journey is compressed by this power before it becomes a direction. */
     private const val TITLE_TRAVEL_COMPRESSION = .4f
-    private const val DRIFT_TO_SQUEEZE = .35f
     /** The control mostly deforms; it only floats a little, or the motion reads as sliding and gets tiring. */
     private const val DRIFT_LIMIT_DP = 3f
     private const val DRIFT_LIMIT_FRACTION = .035f
@@ -201,9 +200,9 @@ internal object ReturnRecoilPolicy {
      * stops at a proportionally larger residual instead of creeping for a long time below a pixel.
      */
     fun restTolerance(width: Float, height: Float, density: Float): Float {
-        if (!width.isFinite() || !height.isFinite() || !density.isFinite() ||
-            width <= 0f || height <= 0f || density <= 0f) return REST_MIN_DP * density
-        return (minOf(width, height) * REST_FRACTION).coerceIn(REST_MIN_DP * density, REST_MAX_DP * density)
+        val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return REST_MIN_DP * safeDensity
+        return (minOf(width, height) * REST_FRACTION).coerceIn(REST_MIN_DP * safeDensity, REST_MAX_DP * safeDensity)
     }
 
     fun rampTau(width: Float, height: Float, density: Float): Float =
@@ -352,7 +351,8 @@ internal object ReturnRecoilPolicy {
     fun landingRate(spring: LumenSpringSpec): Float = velocityPerPixel(spring)
 
     /** How deep the text is pressed, relative to the landing amount (0..1). */
-    fun textDepth(landingAmount: Float): Float = TEXT_DEPTH_SHARE * landingAmount.coerceIn(0f, 1f)
+    fun textDepth(landingAmount: Float): Float =
+        if (!landingAmount.isFinite()) 0f else TEXT_DEPTH_SHARE * landingAmount.coerceIn(0f, 1f)
 
     /** A hand-over velocity may only spend the elastic energy the compression budget still has. */
     fun velocityGain(position: Float, totalVelocity: Float, limit: Float, spring: LumenSpringSpec): Float {
@@ -376,6 +376,15 @@ internal object ReturnRecoilPolicy {
     fun transform(width: Float, height: Float, pivotX: Float, pivotY: Float,
                   original: ElasticTransform, insets: ReturnRecoilEdges, driftX: Float, driftY: Float,
                   room: ReturnRecoilEdges, out: ReturnRecoilPose) {
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f ||
+            !driftX.isFinite() || !driftY.isFinite()
+        ) {
+            out.scaleX = original.scaleX
+            out.scaleY = original.scaleY
+            out.translationX = original.translationX
+            out.translationY = original.translationY
+            return
+        }
         // 浮移先花掉可用空间，外扩只能用剩下的部分：两段峰值叠加时也不能越过邻居或父级内缘。
         val left = pinned(insets.left, remaining(room.left, -driftX), original.scaleX)
         val top = pinned(insets.top, remaining(room.top, -driftY), original.scaleY)

@@ -28,27 +28,46 @@ import java.util.WeakHashMap
  */
 internal fun interface LumenMemoryPressureListener {
     fun onReleaseGraphics()
+    /** 仅释放可重建缓存（预热底图/薄磨砂/空闲离屏缓冲），不降级正在运行的高级材质。 */
+    fun onTrimCaches() {}
 }
 
 internal object LumenMemoryPressureHub {
+    private const val LEVEL_RUNNING_LOW = 10
+    private const val LEVEL_RUNNING_CRITICAL = 15
+    private const val LEVEL_BACKGROUND = 40
+    private const val LEVEL_MODERATE = 60
+    private const val LEVEL_COMPLETE = 80
+
     private val lock = Any()
     private val listeners = WeakHashMap<LumenMemoryPressureListener, Unit>()
     @Volatile private var systemInstalled = false
     @Volatile private var mainHandler: Handler? = null
     private val releaseRunnable = Runnable { dispatchReleaseGraphics() }
+    private val trimRunnable = Runnable { dispatchTrimCaches() }
 
     /** 系统级 Application 回调已安装时，会话层不必再向 Application 重复注册各自的 trim 监听。 */
     val hasSystemCallbacks: Boolean get() = systemInstalled
 
-    /** 与 Activity/局部会话一致的门槛：20（UI_HIDDEN）只是普通切后台，在那里释放会让每次切后台都丢掉高级材质。 */
+    /** 与 Activity/局部会话一致的全量释放门槛：20（UI_HIDDEN）只是普通切后台，在那里释放会让每次切后台都丢掉高级材质。 */
     fun shouldRelease(level: Int): Boolean =
-        level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        level == LEVEL_RUNNING_CRITICAL || level >= LEVEL_COMPLETE
+
+    /**
+     * Android 14–17 (API 34–37.2) 分层缓存修剪门槛：仅在 `RUNNING_LOW`(10)、`BACKGROUND`(40) 或
+     * `MODERATE`(60) 时释放可重建缓存；`UI_HIDDEN`(20) 与 `RUNNING_MODERATE`(5) 不触发。
+     */
+    fun shouldTrimCaches(level: Int): Boolean =
+        level == LEVEL_RUNNING_LOW || level == LEVEL_BACKGROUND || level == LEVEL_MODERATE
 
     private val systemCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
         @Deprecated("Deprecated in Java")
         override fun onLowMemory() = releaseGraphics()
-        override fun onTrimMemory(level: Int) { if (shouldRelease(level)) releaseGraphics() }
+        override fun onTrimMemory(level: Int) {
+            if (shouldRelease(level)) releaseGraphics()
+            else if (shouldTrimCaches(level)) trimCaches()
+        }
     }
 
     /** 进程内只登记一次，之后的调用只读一个 volatile 标志；登记在 Application 上，随进程存在，不持有 Activity。 */
@@ -57,9 +76,9 @@ internal object LumenMemoryPressureHub {
         val application = context.applicationContext ?: return
         synchronized(lock) {
             if (systemInstalled) return
+            application.registerComponentCallbacks(systemCallbacks)
             systemInstalled = true
         }
-        application.registerComponentCallbacks(systemCallbacks)
     }
 
     fun addListener(listener: LumenMemoryPressureListener) {
@@ -74,9 +93,7 @@ internal object LumenMemoryPressureHub {
     fun releaseGraphics() {
         val main = mainLooperOrNull()
         if (main != null && Looper.myLooper() !== main) {
-            val handler = mainHandler ?: synchronized(lock) {
-                mainHandler ?: Handler(main).also { mainHandler = it }
-            }
+            val handler = handlerFor(main)
             handler.post(releaseRunnable)
             return
         }
@@ -84,8 +101,37 @@ internal object LumenMemoryPressureHub {
     }
 
     private fun dispatchReleaseGraphics() {
-        snapshot().forEach { listener ->
-            runCatching { listener.onReleaseGraphics() }
+        val current = snapshot()
+        for (i in 0 until current.size) {
+            isolate { current[i].onReleaseGraphics() }
+        }
+    }
+
+    @MainThread
+    fun trimCaches() {
+        val main = mainLooperOrNull()
+        if (main != null && Looper.myLooper() !== main) {
+            val handler = handlerFor(main)
+            handler.post(trimRunnable)
+            return
+        }
+        dispatchTrimCaches()
+    }
+
+    private fun dispatchTrimCaches() {
+        val current = snapshot()
+        for (i in 0 until current.size) {
+            isolate { current[i].onTrimCaches() }
+        }
+    }
+
+    private fun handlerFor(main: Looper): Handler {
+        val existing = mainHandler
+        if (existing != null && existing.looper === main) return existing
+        return synchronized(lock) {
+            val current = mainHandler
+            if (current != null && current.looper === main) current
+            else Handler(main).also { mainHandler = it }
         }
     }
 

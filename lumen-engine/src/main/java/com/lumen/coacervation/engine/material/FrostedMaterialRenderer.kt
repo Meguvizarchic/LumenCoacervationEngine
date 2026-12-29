@@ -58,6 +58,8 @@ import com.lumen.coacervation.engine.runtime.MaterialOpacityState
 import com.lumen.coacervation.engine.host.MaterialOpacityDrawable
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.PreparedBackdropCache
+import com.lumen.coacervation.engine.runtime.isolate
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import com.lumen.coacervation.engine.host.LumenBackdropReadiness
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -83,6 +85,7 @@ internal class FrostedMaterialRenderer(
     private val dark = ColorUtils.calculateLuminance(palette.background) < .5
     private val backgroundContext = backgroundContext?.applicationContext
     private var root: View? = null
+    private var rootDrawable: Drawable? = null
     /** 显示底图与可丢弃的模糊采样分开；内存降级不能抹掉用户背景。 */
     private var rootBackdrop: Bitmap? = null
     private var frame: ModernBackdropFrame? = null
@@ -160,7 +163,7 @@ internal class FrostedMaterialRenderer(
     override fun bindContentSource(view: View) {
         if (closed) return
         live.bindSource(view)
-        surfaces.keys.forEach(View::invalidate)
+        invalidateAllSurfaces()
     }
 
     /** 柔光不会失败：没有健康确认，也没有致命回退。 */
@@ -171,7 +174,7 @@ internal class FrostedMaterialRenderer(
         if (root === view) return true
         root = view
         view.addOnLayoutChangeListener(layoutListener)
-        view.background = object : Drawable(), LumenBackdropReadiness {
+        val drawable = object : Drawable(), LumenBackdropReadiness {
             override fun prepareForMotion() {
                 motionBackdropRequested = true
                 if (pendingBackdropKey == null) return
@@ -197,13 +200,17 @@ internal class FrostedMaterialRenderer(
             @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
             override fun getOpacity() = PixelFormat.TRANSLUCENT
         }
+        rootDrawable = drawable
+        view.background = drawable
         requestBackdrop(view.width, view.height)
         return true
     }
 
-    override fun surface(fallbackColor: Int, radiusDp: Float, role: SurfaceRole): Drawable =
-        ModernSurfaceDrawable(this, fallbackColor, radiusDp * density, density,
+    override fun surface(fallbackColor: Int, radiusDp: Float, role: SurfaceRole): Drawable {
+        val radiusPx = if (radiusDp.isFinite()) (radiusDp * density).coerceAtLeast(0f) else 0f
+        return ModernSurfaceDrawable(this, fallbackColor, radiusPx, density,
             ModernMaterialPolicy.surface(role, dark, effectTuning), effectTuning.edgeHighlightWidth, role = role)
+    }
 
     override fun setMaterialOpacity(role: SurfaceRole, value: Float) {
         if (closed) return
@@ -289,7 +296,7 @@ internal class FrostedMaterialRenderer(
         val recipient = WeakReference(this)
         workerStarted = true
         thinWork = worker.submit {
-            val result = runCatching {
+            val result = isolate(allowOom = true) {
                 val w = source.width; val h = source.height
                 // Worker-only buffers, reused across settles (the frost worker is single-threaded).
                 val pixels = thinPixels?.takeIf { it.size == w * h } ?: IntArray(w * h).also { thinPixels = it }
@@ -312,6 +319,10 @@ internal class FrostedMaterialRenderer(
         thinBitmap = bitmap
         thinShader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         thinLevel = level
+        invalidateAllSurfaces()
+    }
+
+    private fun invalidateAllSurfaces() {
         for (view in surfaces.keys) view.invalidate()
     }
 
@@ -364,7 +375,7 @@ internal class FrostedMaterialRenderer(
         val isDark = dark
         workerStarted = true
         work = worker.submit {
-            val result = runCatching {
+            val result = isolate(allowOom = true) {
                 ModernBackdropFactory.create(colors, newWidth, newHeight, scale) { targetWidth, targetHeight ->
                     if (context == null || config?.mode != LiquidBackgroundMode.CUSTOM) null
                     else LiquidBackgroundStore.decodeBackdrop(context, config, targetWidth, targetHeight,
@@ -402,7 +413,7 @@ internal class FrostedMaterialRenderer(
                     if (!closed && generation == token) {
                         revealFraction = it.animatedValue as Float
                         invalidated = true
-                        root?.invalidate(); surfaces.keys.forEach(View::invalidate)
+                        root?.invalidate(); invalidateAllSurfaces()
                     }
                 }
                 start()
@@ -410,7 +421,7 @@ internal class FrostedMaterialRenderer(
         }
         if (!invalidated) {
             root?.invalidate()
-            surfaces.keys.forEach(View::invalidate)
+            invalidateAllSurfaces()
         }
     }
 
@@ -482,6 +493,7 @@ internal class FrostedMaterialRenderer(
         existing?.let(::closeChromeGlass)
         // 构造里会编译 AGSL：失败即永久停用节点路径，不能抛进调用方的 pre-draw。
         val glass = runCatching { FrostedChromeGlassApi31.create(density) }.getOrElse { error ->
+            rethrowIfFatal(error, allowLinkageError = true)
             chromeGlassBroken = true
             Log.w(TAG, "chrome glass unavailable", error)
             chromeGlass.remove(host)
@@ -509,7 +521,7 @@ internal class FrostedMaterialRenderer(
         val content = entry.target.recordedCapture() ?: return false
         if (!entry.target.matrixTo(view, chromeTransform)) return false
         bounds.roundOut(chromeBounds)
-        return runCatching {
+        return isolate(allowLinkageError = true) {
             (entry.glass as GlowChromeGlassApi31).draw(
                 canvas = canvas,
                 bounds = chromeBounds,
@@ -554,9 +566,10 @@ internal class FrostedMaterialRenderer(
 
     private fun registerRefreshWindow(windowRoot: View) {
         val observer = windowRoot.viewTreeObserver
+        if (!observer.isAlive) return
         val existing = windows[windowRoot]
-        if (existing?.observer?.get() === observer && observer.isAlive) return
-        existing?.let(::removeRefreshWindow)
+        if (existing?.observer?.get() === observer) return
+        existing?.let { removeRefreshWindow(windowRoot, it) }
         val reference = WeakReference(windowRoot)
         val batch = FrostedRefreshBatch()
         val scroll = ViewTreeObserver.OnScrollChangedListener {
@@ -574,12 +587,25 @@ internal class FrostedMaterialRenderer(
         observer.addOnDrawListener(draw)
     }
 
-    private fun removeRefreshWindow(state: RefreshWindow) {
+    private fun removeRefreshWindow(windowRoot: View?, state: RefreshWindow) {
         state.batch.clear()
-        state.observer.get()?.takeIf { it.isAlive }?.let { observer ->
-            observer.removeOnScrollChangedListener(state.scroll)
-            observer.removeOnPreDrawListener(state.preDraw)
-            observer.removeOnDrawListener(state.draw)
+        val stored = state.observer.get()
+        detachRefreshObserver(stored, state)
+        val current = windowRoot?.viewTreeObserver
+        if (current !== stored) detachRefreshObserver(current, state)
+    }
+
+    private fun detachRefreshObserver(observer: ViewTreeObserver?, state: RefreshWindow) {
+        if (observer == null || !observer.isAlive) return
+        observer.removeOnScrollChangedListener(state.scroll)
+        observer.removeOnPreDrawListener(state.preDraw)
+        if (isolate { observer.removeOnDrawListener(state.draw) }.isFailure) {
+            val ref = WeakReference(observer)
+            handler.post {
+                ref.get()?.takeIf { it.isAlive }?.let { liveObserver ->
+                    isolate { liveObserver.removeOnDrawListener(state.draw) }
+                }
+            }
         }
     }
 
@@ -604,7 +630,7 @@ internal class FrostedMaterialRenderer(
         while (iterator.hasNext()) {
             val (windowRoot, state) = iterator.next()
             if (!windowRoot.isAttachedToWindow) {
-                removeRefreshWindow(state)
+                removeRefreshWindow(windowRoot, state)
                 iterator.remove()
             } else if (state.batch.request()) {
                 // 手风琴等可能在本监听之后的 pre-draw 才写回属性；同帧补刷，绝不推迟一帧。
@@ -652,7 +678,18 @@ internal class FrostedMaterialRenderer(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             chromeGlass.values.forEach { (it.glass as GlowChromeGlassApi31).releaseDisplayList() }
         }
-        root?.invalidate(); surfaces.keys.forEach(View::invalidate)
+        root?.invalidate(); invalidateAllSurfaces()
+    }
+
+    /** Android 14–17 分层修剪：只释放可重建缓存（预备缓存、薄磨砂、软件透镜与节点显示列表），保留主模糊底图。 */
+    internal fun trimRebuildableCaches() {
+        if (closed) return
+        preparedBackdrops.clear()
+        releaseThinFrost()
+        live.releaseAll()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            chromeGlass.values.forEach { (it.glass as GlowChromeGlassApi31).releaseDisplayList() }
+        }
     }
 
     fun stop() {
@@ -672,10 +709,12 @@ internal class FrostedMaterialRenderer(
     override fun onStart() = resume()
     override fun onStop() = stop()
 
-    // 与全引擎一致的释放门槛：只有 RUNNING_CRITICAL(15) 与 >= COMPLETE(80)，普通切后台(20)不清空预备缓存。
+    // 与全引擎一致的分级释放门槛：15/>=80 全量释放，10/40/60 仅修剪可重建缓存；普通切后台(20)不清空预备缓存。
     override fun onTrimMemory(level: Int) {
         if (LumenMemoryPressureHub.shouldRelease(level)) {
             preparedBackdrops.clear(); releaseMemory()
+        } else if (LumenMemoryPressureHub.shouldTrimCaches(level)) {
+            trimRebuildableCaches()
         }
     }
 
@@ -687,8 +726,13 @@ internal class FrostedMaterialRenderer(
         handler.removeCallbacks(materialSettle)
         releaseMemory()
         live.close()
-        root?.removeOnLayoutChangeListener(layoutListener)
-        windows.values.forEach(::removeRefreshWindow)
+        val currentRoot = root
+        currentRoot?.removeOnLayoutChangeListener(layoutListener)
+        if (currentRoot != null && rootDrawable != null && currentRoot.background === rootDrawable) {
+            currentRoot.background = null
+        }
+        rootDrawable = null
+        windows.entries.forEach { (windowRoot, state) -> removeRefreshWindow(windowRoot, state) }
         windows.clear(); surfaces.clear(); root = null
         chromeGlass.values.forEach(::closeChromeGlass)
         chromeGlass.clear()
@@ -732,7 +776,7 @@ private object ModernBackdropFactory {
     ): ModernBackdropFrame {
         val (w, h) = ModernMaterialPolicy.sampleSize(width, height)
         // 自定义资产解码/哈希只在已有后台线程执行；失败只回退自动背景。
-        val custom = runCatching { customBackground?.invoke(w, h) }.getOrNull()
+        val custom = isolate(allowOom = true) { customBackground?.invoke(w, h) }.getOrNull()
         val original = custom ?: createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
                 val dark = ColorUtils.calculateLuminance(palette.background) < .5
                 val canvas = Canvas(bitmap)
@@ -880,8 +924,8 @@ private class ModernSurfaceDrawable(
      * bounds + 构造半径即可——高光在 DOWN 时一次性取样。
      */
     override fun getOutline(outline: Outline) {
-        if (bounds.isEmpty) outline.setEmpty()
-        else outline.setRoundRect(bounds, radius)
+        if (bounds.isEmpty || !radius.isFinite()) outline.setEmpty()
+        else outline.setRoundRect(bounds, radius.coerceAtLeast(0f))
     }
 }
 

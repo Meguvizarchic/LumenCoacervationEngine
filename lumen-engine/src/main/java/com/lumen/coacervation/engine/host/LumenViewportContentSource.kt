@@ -11,6 +11,7 @@ package com.lumen.coacervation.engine.host
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.MainThread
@@ -71,28 +72,68 @@ public class LumenViewportContentSource(
     private val proxyMapping = ViewSamplingMatrix()
     private val proxyMatrix = Matrix()
     private val matrix = Matrix()
-    private val matrixValues = FloatArray(9)
-    private val depthGlobals = ArrayList<FloatArray>()
+    private val depthMatrices = ArrayList<FloatArray>()
     private val stepScratch = FloatArray(9)
+    private val rootGlobal = FloatArray(9)
     private val targetGlobal = FloatArray(9)
     private val targetInverse = FloatArray(9)
     private val boundsValues = FloatArray(4)
     private val region = RectF()
     private val bounds = ViewportSamplingBounds()
     private var versionSignature = 0L
+    private var anyDirtyNode = false
+    private var dirtyNodeSignature = 0L
+    private var lastDirtyNodeSignature = 0L
+    private var groupBgSignature = 17L
+    private var hasGroupBgSnapshot = false
+    private var lastGroupBgSignature = 0L
+    private var dirtyEpoch = 0L
     private val snapshotVersion: () -> Long = {
         val declared = versioned?.contentVersion ?: 0L
         if (declared < 0L) declared else {
             versionSignature = declared
             mixVersion(bounds.left.toLong()); mixVersion(bounds.top.toLong())
             mixVersion(bounds.right.toLong()); mixVersion(bounds.bottom.toLong())
+            anyDirtyNode = false
+            dirtyNodeSignature = 0L
+            groupBgSignature = 17L
             // Isolated background sources remain authoritative: the injected surfaces may dirty
             // their owner without changing the pixels supplied by the custom source.
             if (versioned == null || !source.excludesSurfaces) {
-                // 目标（坐标视图）的全局矩阵与逆矩阵每次快照只求一次；逐 View 只剩自己那一步的乘法。
-                if (mapping.localToScreen(coordinateView, targetGlobal) &&
-                    SamplingMatrixMath.invert(targetGlobal, targetInverse)) visitVersion(content, 0, null)
+                // 目标（坐标视图）的全局矩阵与逆矩阵每次快照只求一次；根节点乘一次进入目标空间，
+                // 逐子 View 直接按 parentInTarget · step(子) 递推，省去每节点第二次 3×3 矩阵乘法。
+                val rootInTarget = depthMatrix(0)
+                val ready = if (viewport != null && content.isAttachedToWindow && viewport.isAttachedToWindow) {
+                    SamplingMatrixMath.identity(rootInTarget)
+                    rootInTarget[2] = -viewport.left.toFloat()
+                    rootInTarget[5] = -viewport.top.toFloat()
+                    true
+                } else if (mapping.localToScreen(coordinateView, targetGlobal) &&
+                    SamplingMatrixMath.invert(targetGlobal, targetInverse) &&
+                    mapping.localToScreen(content, rootGlobal)
+                ) {
+                    SamplingMatrixMath.multiply(targetInverse, rootGlobal, rootInTarget)
+                    SamplingMatrixMath.isFinite(rootInTarget)
+                } else false
+                if (ready) visitVersion(content, 0, rootInTarget)
             }
+            if (anyDirtyNode) {
+                val normalized = if (dirtyNodeSignature == 0L) 1L else dirtyNodeSignature
+                if (normalized != lastDirtyNodeSignature) {
+                    lastDirtyNodeSignature = normalized
+                    dirtyEpoch++
+                }
+            } else {
+                lastDirtyNodeSignature = 0L
+            }
+            if (!hasGroupBgSnapshot) {
+                hasGroupBgSnapshot = true
+                lastGroupBgSignature = groupBgSignature
+            } else if (groupBgSignature != lastGroupBgSignature) {
+                lastGroupBgSignature = groupBgSignature
+                dirtyEpoch++
+            }
+            if (dirtyEpoch != 0L) mixVersion(dirtyEpoch)
             versionSignature and Long.MAX_VALUE
         }
     }
@@ -146,36 +187,18 @@ public class LumenViewportContentSource(
     private fun mixVersion(value: Long) { versionSignature = versionSignature * 31L + value }
 
     /**
-     * 每次会话 pre-draw 都会走完整棵可见子树。逐 View 的矩阵留在 FloatArray 上：不再逐个重求目标逆矩阵，
-     * 也不经 `Matrix.setValues` / `mapRect` / `getValues` 三次 JNI（均为 @FastNative，各带 9 次逐元素拷贝）。
-     * 混入签名的 9 个值与原先 `getValues` 读回的逐位相同（同一次 inverse·global 乘法，scale=1 不改位）。
-     *
-     * 深度优先遍历时父 View 的全局矩阵刚算完：子 View 直接用 父全局 · step(子) 求得，与祖先备忘
-     * （[ViewSamplingMatrix.withAncestorMemo]）的自上而下公式和运算次序完全相同，结果逐位一致，
-     * 但每个 View 省掉备忘表的几次 IdentityHashMap 查找/写入、数组池存取与 9 元素拷贝。根仍经备忘求得。
+     * 每次会话 pre-draw 遍历可见子树：矩阵已在目标空间内沿父子直接递推（parentInTarget · step），
+     * 纯平移子 View 退化为 2 次浮点加法；脏检测改为单调 [dirtyEpoch]，避免 ViewGroup 被屏外子孙污染
+     * 及绘制清脏后触发二次冗余 GPU 录制。
      */
-    private fun visitVersion(view: View, depth: Int, parentGlobal: FloatArray?) {
+    private fun visitVersion(view: View, depth: Int, localInTarget: FloatArray) {
         if (depth >= 128 || view.visibility != View.VISIBLE || view.alpha <= 0f) return
-        val global = depthGlobal(depth)
-        if (parentGlobal == null) {
-            if (!mapping.localToScreen(view, global)) return
-        } else {
-            if (!view.isAttachedToWindow) return
-            mapping.viewStep(view, stepScratch)
-            if (!SamplingMatrixMath.isFinite(stepScratch)) return
-            val parent = view.parent as View
-            SamplingMatrixMath.translateAfter(stepScratch,
-                (view.left.toLong() - parent.scrollX).toFloat(), (view.top.toLong() - parent.scrollY).toFloat())
-            SamplingMatrixMath.multiply(parentGlobal, stepScratch, global)
-        }
-        if (!SamplingMatrixMath.isFinite(global)) return
-        SamplingMatrixMath.multiply(targetInverse, global, matrixValues)
-        if (!SamplingMatrixMath.isFinite(matrixValues)) return
-        if (SamplingMatrixMath.mapBounds(matrixValues, view.width.toFloat(), view.height.toFloat(), boundsValues)) {
+        if (!SamplingMatrixMath.isFinite(localInTarget)) return
+        if (SamplingMatrixMath.mapBounds(localInTarget, view.width.toFloat(), view.height.toFloat(), boundsValues)) {
             region.set(boundsValues[0], boundsValues[1], boundsValues[2], boundsValues[3])
         } else {
             // 透视矩阵：交给 Skia 按原路径求包围盒。
-            matrix.setValues(matrixValues)
+            matrix.setValues(localInTarget)
             region.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
             matrix.mapRect(region)
         }
@@ -184,16 +207,52 @@ public class LumenViewportContentSource(
         mixVersion(System.identityHashCode(view).toLong())
         mixVersion(view.width.toLong()); mixVersion(view.height.toLong())
         mixVersion(view.scrollX.toLong()); mixVersion(view.scrollY.toLong()); mixVersion(view.alpha.toBits().toLong())
-        // A hardware ViewGroup can remain clean while only its retained descendant is dirty.
-        mixVersion(if (view.isDirty) view.drawingTime.coerceAtLeast(0L) else -1L)
-        for (value in matrixValues) mixVersion(value.toBits().toLong())
-        if (view is ViewGroup) for (index in 0 until view.childCount) visitVersion(view.getChildAt(index), depth + 1, global)
+        if (intersects) {
+            if (view !is ViewGroup || view.childCount == 0) {
+                if (view.isDirty) {
+                    anyDirtyNode = true
+                    dirtyNodeSignature = dirtyNodeSignature * 31L + System.identityHashCode(view).toLong()
+                    dirtyNodeSignature = dirtyNodeSignature * 31L + view.drawingTime
+                }
+            } else {
+                val background = view.background
+                val hasMutableBg = background != null && background !is ColorDrawable
+                val hasForeground = view.foreground != null
+                val selfDraws = hasMutableBg || hasForeground || (!view.willNotDraw() && background == null)
+                if (selfDraws && view.isDirty) {
+                    anyDirtyNode = true
+                    dirtyNodeSignature = dirtyNodeSignature * 31L + System.identityHashCode(view).toLong()
+                    dirtyNodeSignature = dirtyNodeSignature * 31L + view.drawingTime
+                }
+                groupBgSignature = groupBgSignature * 31L + System.identityHashCode(background).toLong()
+                if (background != null) {
+                    groupBgSignature = groupBgSignature * 31L + background.alpha.toLong()
+                    if (background is ColorDrawable) {
+                        groupBgSignature = groupBgSignature * 31L + background.color.toLong()
+                    }
+                }
+            }
+        }
+        for (value in localInTarget) mixVersion(value.toBits().toLong())
+        if (view is ViewGroup && depth + 1 < 128) {
+            val childInTarget = depthMatrix(depth + 1)
+            for (index in 0 until view.childCount) {
+                val child = view.getChildAt(index)
+                if (child.visibility != View.VISIBLE || child.alpha <= 0f || !child.isAttachedToWindow) continue
+                mapping.viewStep(child, stepScratch)
+                if (!SamplingMatrixMath.isFinite(stepScratch)) continue
+                SamplingMatrixMath.translateAfter(stepScratch,
+                    (child.left.toLong() - view.scrollX).toFloat(), (child.top.toLong() - view.scrollY).toFloat())
+                SamplingMatrixMath.multiply(localInTarget, stepScratch, childInTarget)
+                visitVersion(child, depth + 1, childInTarget)
+            }
+        }
     }
 
-    /** 每层一块复用的全局矩阵缓冲（深度至多 128），只在首次到达该深度时分配。 */
-    private fun depthGlobal(depth: Int): FloatArray {
-        while (depthGlobals.size <= depth) depthGlobals += FloatArray(9)
-        return depthGlobals[depth]
+    /** 每层一块复用的目标空间矩阵缓冲（深度至多 128），只在首次到达该深度时分配。 */
+    private fun depthMatrix(depth: Int): FloatArray {
+        while (depthMatrices.size <= depth) depthMatrices += FloatArray(9)
+        return depthMatrices[depth]
     }
 
     private val consumeRegion: (View, Float, Float, Float) -> Unit = consume@ { view, insetX, insetY, padding ->
@@ -236,7 +295,16 @@ public class LumenViewportContentSource(
 
     private fun draw(canvas: Canvas, foregroundOnly: Boolean) {
         if (drawing || availability != LumenSourceAvailability.READY) return
-        if (viewport != null && !mapping.sourceToTarget(content, viewport, matrix)) return
+        if (viewport != null) {
+            // viewport 挂在 content.overlay 且 getMatrix() 精确对齐 content 坐标系：
+            // 双方均附窗时 sourceToTarget(content, viewport) 恒等于 Translate(-viewport.left, -viewport.top)，
+            // 省去 4 次全树爬升至 DecorView + 4 次 getLocationOnScreen JNI + 2 次 3×3 求逆。
+            if (content.isAttachedToWindow && viewport.isAttachedToWindow) {
+                matrix.setTranslate(-viewport.left.toFloat(), -viewport.top.toFloat())
+            } else if (!mapping.sourceToTarget(content, viewport, matrix)) {
+                return
+            }
+        }
         drawing = true
         val saved = canvas.save()
         try {

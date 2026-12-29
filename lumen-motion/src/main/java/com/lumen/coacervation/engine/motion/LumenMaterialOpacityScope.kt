@@ -32,6 +32,9 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
 ) : LumenMaterialOpacityTarget, AutoCloseable {
     private val targets = ArrayList<LumenMaterialOpacityTarget>()
     private var bases = FloatArray(4)
+    private val deferredRemovals = ArrayList<LumenMaterialOpacityTarget>()
+    private var applying = false
+    private var closePending = false
     private var parent = 1f
     private var current = clamp(initial, 1f)
     private var target = current
@@ -40,6 +43,16 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
     private var lastSeconds = 0f
     private var posted = false
     private var closed = false
+    private var mainCheck: () -> Unit = DEFAULT_MAIN_CHECK
+
+    internal constructor(initial: Float, mainCheck: () -> Unit) : this(initial) {
+        this.mainCheck = mainCheck
+    }
+
+    init {
+        require(stiffness.isFinite() && stiffness > 0f) { "stiffness must be finite and positive" }
+        require(dampingRatio.isFinite() && dampingRatio > 0f) { "dampingRatio must be finite and positive" }
+    }
 
     private val frame = Choreographer.FrameCallback { now -> onFrame(now) }
 
@@ -56,7 +69,11 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         if (closed) return
         checkMain()
         require(target !== this) { "A scope cannot contain itself" }
+        if (target is LumenMaterialOpacityScope) {
+            require(!target.containsScope(this)) { "A scope cannot form a cycle" }
+        }
         val b = clamp(base, 1f)
+        removeDeferred(target)
         val index = indexOf(target)
         if (index >= 0) {
             bases[index] = b
@@ -76,8 +93,12 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         checkMain()
         val index = indexOf(target)
         if (index < 0) return
-        targets.removeAt(index)
-        System.arraycopy(bases, index + 1, bases, index, targets.size - index)
+        if (applying) {
+            if (!isDeferredRemoved(target)) deferredRemovals.add(target)
+            target.setMaterialOpacity(clamp(restore, 1f))
+            return
+        }
+        removeAt(index)
         target.setMaterialOpacity(clamp(restore, 1f))
     }
 
@@ -102,7 +123,8 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         val active = spring
         if (active == null && next == current) { target = next; return }
         if (active != null && next == target) return
-        val velocity = active?.velocity(lastSeconds) ?: 0f
+        val rawVelocity = active?.velocity(lastSeconds) ?: 0f
+        val velocity = if (rawVelocity.isFinite()) rawVelocity else 0f
         target = next
         spring = LumenSpring(current, next, velocity, stiffness, dampingRatio)
         springStartNanos = 0L
@@ -112,7 +134,7 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
 
     /** 作为上一级作用域的目标：这里收到的是上一级给的乘数。 */
     override fun setMaterialOpacity(value: Float) {
-        if (closed || value.isNaN()) return
+        if (closed || !value.isFinite()) return
         checkMain()
         val next = value.coerceIn(0f, 1f)
         if (next == parent) return
@@ -127,9 +149,14 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
     /** 停止过渡并释放全部目标（不改变它们当前的浓度）。之后的调用为空操作。 */
     override fun close() {
         if (closed) return
-        stop()
-        targets.clear()
         closed = true
+        stop()
+        if (applying) {
+            closePending = true
+        } else {
+            targets.clear()
+            deferredRemovals.clear()
+        }
     }
 
     private fun onFrame(now: Long) {
@@ -137,22 +164,44 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         val active = spring ?: return
         if (closed) return
         if (springStartNanos == 0L) springStartNanos = now
-        val seconds = (now - springStartNanos) / 1_000_000_000f
+        val seconds = ((now - springStartNanos).coerceAtLeast(0L)) / 1_000_000_000f
         lastSeconds = seconds
         val position = active.value(seconds)
-        if (abs(position - target) < REST_POSITION && abs(active.velocity(seconds)) < REST_VELOCITY) {
+        val velocity = active.velocity(seconds)
+        if (!position.isFinite() || !velocity.isFinite() || seconds >= MAX_SETTLE_SECONDS ||
+            (abs(position - target) < REST_POSITION && abs(velocity) < REST_VELOCITY)
+        ) {
             spring = null
             current = target
         } else {
             current = position.coerceIn(0f, 1f)
         }
         apply()
-        if (spring != null) { posted = true; Choreographer.getInstance().postFrameCallback(frame) }
+        if (spring != null && !closed) { posted = true; Choreographer.getInstance().postFrameCallback(frame) }
     }
 
     private fun apply() {
+        if (closed) return
         val scale = parent * current
-        for (i in 0 until targets.size) targets[i].setMaterialOpacity(scale * bases[i])
+        val nested = applying
+        applying = true
+        try {
+            if (targets.size == 1 && deferredRemovals.isEmpty()) {
+                for (i in 0 until targets.size) targets[i].setMaterialOpacity(scale * bases[i])
+            } else {
+                val snapshotCount = targets.size
+                for (i in 0 until snapshotCount) {
+                    if (closed || i >= targets.size) break
+                    val item = targets[i]
+                    if (deferredRemovals.isEmpty() || !isDeferredRemoved(item)) {
+                        item.setMaterialOpacity(scale * bases[i])
+                    }
+                }
+            }
+        } finally {
+            applying = nested
+            if (!nested) flushDeferred()
+        }
     }
 
     private fun stop() {
@@ -160,19 +209,64 @@ public class LumenMaterialOpacityScope @JvmOverloads constructor(
         if (posted) { posted = false; Choreographer.getInstance().removeFrameCallback(frame) }
     }
 
+    private fun flushDeferred() {
+        if (closePending) {
+            closePending = false
+            targets.clear()
+            deferredRemovals.clear()
+            return
+        }
+        for (i in 0 until deferredRemovals.size) {
+            val index = indexOf(deferredRemovals[i])
+            if (index >= 0) removeAt(index)
+        }
+        deferredRemovals.clear()
+    }
+
+    private fun isDeferredRemoved(target: LumenMaterialOpacityTarget): Boolean {
+        for (i in 0 until deferredRemovals.size) if (deferredRemovals[i] === target) return true
+        return false
+    }
+
+    private fun removeDeferred(target: LumenMaterialOpacityTarget) {
+        for (i in deferredRemovals.size - 1 downTo 0) {
+            if (deferredRemovals[i] === target) deferredRemovals.removeAt(i)
+        }
+    }
+
+    private fun removeAt(index: Int) {
+        targets.removeAt(index)
+        System.arraycopy(bases, index + 1, bases, index, targets.size - index)
+    }
+
+    private fun containsScope(needle: LumenMaterialOpacityScope, depth: Int = 0): Boolean {
+        if (depth >= MAX_SCOPE_DEPTH) return true
+        for (i in 0 until targets.size) {
+            val child = targets[i]
+            if (child === needle) return true
+            if (child is LumenMaterialOpacityScope && child.containsScope(needle, depth + 1)) return true
+        }
+        return false
+    }
+
     private fun indexOf(target: LumenMaterialOpacityTarget): Int {
         for (i in 0 until targets.size) if (targets[i] === target) return i
         return -1
     }
 
-    private fun clamp(value: Float, fallback: Float): Float = if (value.isNaN()) fallback else value.coerceIn(0f, 1f)
+    private fun clamp(value: Float, fallback: Float): Float = if (!value.isFinite()) fallback else value.coerceIn(0f, 1f)
 
-    private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "Material opacity scopes require the main thread" }
+    private fun checkMain() = mainCheck()
 
     private companion object {
+        val DEFAULT_MAIN_CHECK: () -> Unit = {
+            check(Looper.myLooper() === Looper.getMainLooper()) { "Material opacity scopes require the main thread" }
+        }
         const val DEFAULT_STIFFNESS = 260f
         const val DEFAULT_DAMPING = .92f
         const val REST_POSITION = 1e-3f
         const val REST_VELOCITY = 1e-2f
+        const val MAX_SETTLE_SECONDS = 4f
+        const val MAX_SCOPE_DEPTH = 32
     }
 }

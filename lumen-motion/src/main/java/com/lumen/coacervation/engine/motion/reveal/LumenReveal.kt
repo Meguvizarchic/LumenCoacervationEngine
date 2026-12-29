@@ -223,8 +223,9 @@ public class LumenReveal @JvmOverloads constructor(
             true
         }
         token = request.begin {
+            scrollView.removeCallbacks(delivery)
             if (observer.isAlive) observer.removeOnPreDrawListener(listener)
-            else scrollView.viewTreeObserver.removeOnPreDrawListener(listener)
+            else scrollView.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
             scrollMotion.cancel()
             scrollAnimator?.cancel()
             scrollAnimator = null
@@ -232,7 +233,12 @@ public class LumenReveal @JvmOverloads constructor(
             relative = null
             horizontal?.cancel()
         }
-        observer.addOnPreDrawListener(listener)
+        val activeObserver = if (observer.isAlive) observer else scrollView.viewTreeObserver
+        if (!activeObserver.isAlive) {
+            cancel()
+            return
+        }
+        activeObserver.addOnPreDrawListener(listener)
         scrollView.postInvalidateOnAnimation()
     }
 
@@ -250,6 +256,9 @@ public class LumenReveal @JvmOverloads constructor(
 
     private fun scheduleHighlight(target: View) {
         clearHighlight()
+        val safeDelayMs = highlightDelayMs.coerceAtLeast(0L)
+        val safeDurationMs = highlightDurationMs.coerceAtLeast(0L)
+        if (safeDurationMs == 0L) return
         highlightView = target
         val runnable = object : Runnable {
             override fun run() {
@@ -270,7 +279,7 @@ public class LumenReveal @JvmOverloads constructor(
                 target.overlay.add(drawable)
                 highlightDrawable = drawable
                 val animator = ValueAnimator.ofFloat(0f, 1f, 0f).apply {
-                    duration = highlightDurationMs
+                    duration = safeDurationMs
                     interpolator = LumenEasing.emphasizedDecelerate()
                     addUpdateListener { drawable.alpha = (255f * (it.animatedValue as Float)).toInt() }
                     addListener(object : AnimatorListenerAdapter() {
@@ -292,7 +301,7 @@ public class LumenReveal @JvmOverloads constructor(
             }
         }
         highlightRunnable = runnable
-        target.postDelayed(runnable, highlightDelayMs)
+        target.postDelayed(runnable, safeDelayMs)
     }
 
     private fun clearHighlight() {
@@ -397,7 +406,8 @@ public class LumenReveal @JvmOverloads constructor(
                         if (!active || !owns()) return false
                         host.smoothScrollTo(host.scrollX, host.scrollY)
                     } else stopper?.invoke(host)
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
+                    com.lumen.coacervation.engine.motion.rethrowIfFatalMotionError(error)
                     cancelOwned()
                     return false
                 }

@@ -23,7 +23,8 @@ public class LumenPagFactory:LumenAssetFactory {
     override val format=LumenAssetFormat.PAG
     override fun decode(bytes:ByteArray,selection:LumenAssetSelection,options:LumenAssetOptions):LumenDecodedAsset {
         val file=PAGFile.Load(bytes)?:throw IllegalArgumentException("Invalid PAG")
-        if(file.width().toLong()*file.height()>options.maximumRenderPixels||file.duration()/1000>options.maximumDurationMs)throw LumenAssetException(LumenAssetFailure.BUDGET)
+        val width=file.width();val height=file.height();val duration=file.duration()
+        if(width<=0||height<=0||width.toLong()*height>options.maximumRenderPixels||duration<0L||duration/1000>options.maximumDurationMs)throw LumenAssetException(LumenAssetFailure.BUDGET)
         if(!options.videoEnabled&&file.numVideos()>0)throw LumenAssetException(LumenAssetFailure.UNSUPPORTED_OPERATION)
         return Decoded(file)
     }
@@ -42,7 +43,16 @@ public class LumenPagFactory:LumenAssetFactory {
         private inline fun callback(action:()->Unit){if(closed)return;try{action()}catch(_:LinkageError){failure?.onFailure(LumenAssetFailure.UNSUPPORTED_ABI)}catch(_:Exception){failure?.onFailure(LumenAssetFailure.RENDERER)}}
         override val view:View get()=widget
         override val metadata get()=asset.metadata
-        init{widget.isOpaque=false;widget.surfaceTextureListener=this;renderer.setComposition(asset.file);renderer.setCacheEnabled(false);renderer.setUseDiskCache(false);update(options)}
+        init{
+            try{
+                widget.isOpaque=false;widget.surfaceTextureListener=this;renderer.setComposition(asset.file);renderer.setCacheEnabled(false);renderer.setUseDiskCache(false);update(options)
+            }catch(error:Throwable){
+                widget.surfaceTextureListener=null
+                try{renderer.setComposition(null)}catch(cleanup:Throwable){error.addSuppressed(cleanup)}
+                try{renderer.release()}catch(cleanup:Throwable){error.addSuppressed(cleanup)}
+                throw error
+            }
+        }
         override fun update(options:LumenAssetOptions){if(closed)return;renderer.setMaxFrameRate(options.framesPerSecond.toFloat());renderer.setVideoEnabled(options.videoEnabled)
             renderer.setScaleMode(when(options.fit){LumenAssetFit.CONTAIN->PAGScaleMode.LetterBox;LumenAssetFit.COVER->PAGScaleMode.Zoom;LumenAssetFit.FILL->PAGScaleMode.Stretch})}
         override fun render(progress:Float):Boolean{if(closed)return false;this.progress=progress;renderer.setProgress(progress.toDouble());return surface!=null&&renderer.flush()}

@@ -198,10 +198,17 @@ public object ElasticMotionPolicy {
  */
 public object ElasticGlowTuning {
     /** 基准 alpha（0..255）；越界堆积的增益由光晕策略在此之上叠加，最终仍钳在 255。 */
-    fun baseAlpha(base: Int, intensity: Float): Int =
-        if (intensity == 1f) base else (base * intensity).roundToInt().coerceIn(0, 255)
+    fun baseAlpha(base: Int, intensity: Float): Int = when {
+        !intensity.isFinite() -> base.coerceIn(0, 255)
+        intensity == 1f -> base
+        else -> (base * intensity).roundToInt().coerceIn(0, 255)
+    }
 
-    fun radius(base: Float, scale: Float): Float = if (scale == 1f) base else base * scale
+    fun radius(base: Float, scale: Float): Float = when {
+        !scale.isFinite() -> base
+        scale == 1f -> base
+        else -> base * scale
+    }
 }
 
 /**

@@ -36,7 +36,7 @@ public class CoverableRippleDrawable(
 
     var coverOpacity = 0f
         set(value) {
-            val clamped = if (value.isNaN()) 0f else value.coerceIn(0f, 1f)
+            val clamped = if (!value.isFinite()) 0f else value.coerceIn(0f, 1f)
             if (clamped == field) return
             field = clamped
             val alpha = (Color.alpha(baseColor) * (1f - clamped)).roundToInt().coerceIn(0, 255)

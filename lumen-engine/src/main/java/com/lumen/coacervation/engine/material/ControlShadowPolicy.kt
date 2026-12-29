@@ -27,7 +27,6 @@ import kotlin.math.sqrt
 internal object ControlShadowPolicy {
     const val RADIUS_QUANTUM_PX = 4
     const val BLUR_QUANTUM_PX = 4
-    const val SPREAD_QUANTUM_PX = 2
 
     /** 逻辑（屏幕 px）模糊上限；更大的请求被压缩，避免纹理边长失控。 */
     const val MAX_BLUR_LOGICAL_PX = 64
@@ -66,9 +65,6 @@ internal object ControlShadowPolicy {
     /** 一维 alpha 查表样本数：d 从 0 到 pad，每纹理只建一次。 */
     const val LUT_SAMPLES = 512
 
-    /** 重叠减弱默认保留比例；宿主可经 [LumenControlShadowOptions.overlapAttenuation] 覆盖。 */
-    const val DEFAULT_OVERLAP_ATTENUATION = 0.55f
-
     /** 纹理层：环境影与贴边接触带分别成图，强度独立、键空间互不污染。 */
     enum class Layer { CAST, CONTACT }
 
@@ -82,8 +78,6 @@ internal object ControlShadowPolicy {
         (radiusPx / RADIUS_QUANTUM_PX).roundToInt() * RADIUS_QUANTUM_PX
     fun quantizeBlur(blurPx: Float): Int =
         (blurPx / BLUR_QUANTUM_PX).roundToInt() * BLUR_QUANTUM_PX
-    fun quantizeSpread(spreadPx: Float): Int =
-        (spreadPx / SPREAD_QUANTUM_PX).roundToInt() * SPREAD_QUANTUM_PX
 
     /** 逻辑 px -> 纹理 px。 */
     fun scalePx(value: Int): Int = (value * TEXTURE_SCALE).roundToInt()

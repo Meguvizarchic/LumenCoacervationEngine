@@ -315,7 +315,9 @@ public open class LumenPagePager @JvmOverloads constructor(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) beginGesture(event)
         tracker?.addMovement(event)
-        if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+        if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
+            (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.actionIndex) == pointerId)
+        ) {
             if (!gestureBlocked) {
                 gestureBlocked = true
                 if (gestureOwned) settle(selectedPage)
@@ -345,7 +347,8 @@ public open class LumenPagePager @JvmOverloads constructor(
     }
 
     /** Only inspected on DOWN: no tree walk or coordinate allocations in animation/drag frames. */
-    private fun protectedChildAt(view: View, x: Float, y: Float): Boolean {
+    private fun protectedChildAt(view: View, x: Float, y: Float, depth: Int = 0): Boolean {
+        if (depth >= 64) return false
         val parts = switchParts(view)
         if (parts != null) {
             // Switch.draw() sets track/thumb bounds in its own View coordinates. Read a
@@ -364,7 +367,7 @@ public open class LumenPagePager @JvmOverloads constructor(
             val localX = x + view.scrollX - child.left - child.translationX
             val localY = y + view.scrollY - child.top - child.translationY
             if (localX >= 0 && localX < child.width && localY >= 0 && localY < child.height &&
-                protectedChildAt(child, localX, localY)) return true
+                protectedChildAt(child, localX, localY, depth + 1)) return true
         }
         return false
     }

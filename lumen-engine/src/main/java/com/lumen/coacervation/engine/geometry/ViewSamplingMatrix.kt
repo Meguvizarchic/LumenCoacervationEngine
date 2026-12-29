@@ -189,9 +189,82 @@ internal class ViewSamplingMatrix {
     }
 
     private fun compose(source: View, target: View, scaleX: Float, scaleY: Float, out: Matrix): Boolean {
+        if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0f || scaleY <= 0f) return false
+        if (source.isAttachedToWindow && target.isAttachedToWindow &&
+            tryDirectPureTranslation(source, target, scaleX, scaleY, out)
+        ) {
+            return true
+        }
         if (!localToScreen(source, sourceGlobal) || !localToScreen(target, targetGlobal) ||
             !SamplingMatrixMath.bitmapToTarget(sourceGlobal, targetGlobal, scaleX, scaleY, result, inverse)) return false
         out.setValues(result)
         return true
+    }
+
+    /**
+     * 同窗纯平移快速路径（自身 / 直接兄弟 / 直接父子 / 直接子父）：
+     * 共享祖先链全部为 `matrix.isIdentity` 时其前缀矩阵恒为单位旋转+平移（det=1 必可逆）并在
+     * `inverse(targetGlobal) * sourceGlobal` 中严格抵消，省去两次 DecorView 遍历、两次 `getLocationOnScreen` JNI
+     * 与 3×3 矩阵求逆。任一共享祖先存在变换时立即退回通用路径，保证奇异/透视祖先仍 fail-closed。
+     */
+    private fun tryDirectPureTranslation(
+        source: View,
+        target: View,
+        scaleX: Float,
+        scaleY: Float,
+        out: Matrix
+    ): Boolean {
+        if (source === target) {
+            if (!ancestorsPureTranslation(source)) return false
+            writeScaleTranslate(scaleX, scaleY, 0f, 0f, out)
+            return true
+        }
+        val sourceParent = source.parent as? View
+        val targetParent = target.parent as? View
+        if (sourceParent != null && sourceParent === targetParent) {
+            if (!source.matrix.isIdentity || !target.matrix.isIdentity || !ancestorsPureTranslation(sourceParent)) {
+                return false
+            }
+            val dx = (source.left.toLong() - target.left).toFloat()
+            val dy = (source.top.toLong() - target.top).toFloat()
+            writeScaleTranslate(scaleX, scaleY, dx, dy, out)
+            return true
+        }
+        if (targetParent === source) {
+            if (!target.matrix.isIdentity || !ancestorsPureTranslation(source)) return false
+            val dx = (source.scrollX.toLong() - target.left).toFloat()
+            val dy = (source.scrollY.toLong() - target.top).toFloat()
+            writeScaleTranslate(scaleX, scaleY, dx, dy, out)
+            return true
+        }
+        if (sourceParent === target) {
+            if (!source.matrix.isIdentity || !ancestorsPureTranslation(target)) return false
+            val dx = (source.left.toLong() - target.scrollX).toFloat()
+            val dy = (source.top.toLong() - target.scrollY).toFloat()
+            writeScaleTranslate(scaleX, scaleY, dx, dy, out)
+            return true
+        }
+        return false
+    }
+
+    private fun ancestorsPureTranslation(start: View): Boolean {
+        var current: View? = start
+        var depth = 0
+        while (current != null && depth++ < 128) {
+            if (!current.matrix.isIdentity) return false
+            val parent = current.parent as? View
+            if (parent == null) return current.isAttachedToWindow
+            current = parent
+        }
+        return false
+    }
+
+    private fun writeScaleTranslate(scaleX: Float, scaleY: Float, dx: Float, dy: Float, out: Matrix) {
+        if (scaleX == 1f && scaleY == 1f) {
+            out.setTranslate(dx, dy)
+        } else {
+            out.setScale(scaleX, scaleY)
+            out.postTranslate(dx, dy)
+        }
     }
 }

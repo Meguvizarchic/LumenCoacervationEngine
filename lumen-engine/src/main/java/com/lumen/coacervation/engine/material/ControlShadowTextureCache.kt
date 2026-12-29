@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import androidx.core.graphics.createBitmap
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureListener
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import kotlin.math.roundToInt
 
 /**
@@ -38,6 +39,7 @@ internal object ControlShadowTextureCache {
      * 阴影是修饰性能力，失败不得冒泡到宿主的绘制栈（`ENGINEERING_RULES.md` §6）。
      */
     @Volatile private var retryAfterNanos = 0L
+    @Volatile private var hasCooldown = false
 
     /**
      * 必须强引用：`LumenMemoryPressureHub` 以 `WeakHashMap` 保存监听器，内联 lambda 在第一次 GC
@@ -54,12 +56,13 @@ internal object ControlShadowTextureCache {
         if (metrics.layer == ControlShadowPolicy.Layer.CAST && metrics.textureBlurPx <= 0) return null
         val id = metrics.key
         synchronized(lock) { entries[id]?.let { return it } }
-        val cooldown = retryAfterNanos
-        if (cooldown != 0L && System.nanoTime() < cooldown) return null
+        if (hasCooldown && (System.nanoTime() - retryAfterNanos) < 0L) return null
         // 锁外烘焙：逐像素距离查询不应阻塞其它表面或主线程上的其它绘制。
         // runCatching 覆盖 createBitmap 的内存不足：修饰性失败只跳过本次绘制并短暂退避，不冒泡到宿主。
-        val bitmap = runCatching { render(metrics) }.getOrElse {
+        val bitmap = runCatching { render(metrics) }.getOrElse { error ->
+            rethrowIfFatal(error, allowOom = true)
             retryAfterNanos = System.nanoTime() + FAILURE_COOLDOWN_NANOS
+            hasCooldown = true
             return null
         }
         synchronized(lock) {
@@ -75,6 +78,7 @@ internal object ControlShadowTextureCache {
                 val evicted = entries.removeEldest() ?: break
                 totalBytes -= evicted.byteCount
             }
+            hasCooldown = false
             retryAfterNanos = 0L
         }
         register()
@@ -90,6 +94,7 @@ internal object ControlShadowTextureCache {
     fun clear() = synchronized(lock) {
         entries.clear()
         totalBytes = 0
+        hasCooldown = false
         retryAfterNanos = 0L
     }
 
@@ -264,7 +269,7 @@ internal class LongLruCache<V : Any>(initialCapacity: Int = 16) {
     }
 
     private fun rehash() {
-        val nextSize = if (size * 4 >= table.size) table.size * 2 else table.size
+        val nextSize = if (size * 4 >= table.size && table.size < MAX_TABLE_CAPACITY) table.size * 2 else table.size
         table = IntArray(nextSize) { EMPTY }
         tombstones = 0
         var slot = head
@@ -299,6 +304,7 @@ internal class LongLruCache<V : Any>(initialCapacity: Int = 16) {
     private companion object {
         const val EMPTY = -1
         const val TOMBSTONE = -2
+        const val MAX_TABLE_CAPACITY = 1 shl 30
 
         fun mix(key: Long): Int {
             val folded = (key xor (key ushr 32)).toInt()
@@ -306,9 +312,9 @@ internal class LongLruCache<V : Any>(initialCapacity: Int = 16) {
         }
 
         fun tableCapacityFor(entries: Int): Int {
+            val min = (entries.toLong() * 2L).coerceAtMost(MAX_TABLE_CAPACITY.toLong())
             var cap = 16
-            val min = entries * 2
-            while (cap < min) cap = cap shl 1
+            while (cap < min && cap < MAX_TABLE_CAPACITY) cap = cap shl 1
             return cap
         }
     }

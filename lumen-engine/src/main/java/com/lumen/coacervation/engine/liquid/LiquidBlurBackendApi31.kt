@@ -25,8 +25,9 @@ import kotlin.math.roundToInt
 /** API 31+ 独立 backdrop 模糊；RenderEffect 只作用于共享背景 RenderNode。 */
 @RequiresApi(31)
 internal class LiquidBlurBackendApi31(
-    private val blurRadiusPx: Float
+    blurRadiusPx: Float
 ) : LiquidBackendDriver {
+    private val blurRadiusPx: Float = if (blurRadiusPx.isFinite()) blurRadiusPx else 0.1f
     override val backend = LiquidRenderBackend.BLUR
     override val requiresBackdrop = true
 
@@ -43,6 +44,11 @@ internal class LiquidBlurBackendApi31(
     private var backdropScaleX = 1f
     private var backdropScaleY = 1f
     private var sampledBlurRadius = Float.NaN
+    private var clipLeft = Float.NaN
+    private var clipTop = Float.NaN
+    private var clipRight = Float.NaN
+    private var clipBottom = Float.NaN
+    private var clipRadius = Float.NaN
 
     override fun bindBackdrop(source: LiquidBackdropSource) {
         check(!source.isClosed) { "Cannot bind a closed Liquid backdrop" }
@@ -105,11 +111,23 @@ internal class LiquidBlurBackendApi31(
         drawnSinceSwap = true
         // 共享节点恒保持 1f，避免 API 31–32 同帧不同透明度表面互相覆盖 RenderNode.alpha。
         node.alpha = 1f
-        val alphaInt = (contentAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        val safeAlpha = if (contentAlpha.isFinite()) contentAlpha else 1f
+        val alphaInt = (safeAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         if (alphaInt == 0 || bounds.isEmpty) return
+        val safeRadius = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f
         clipBounds.set(bounds)
-        clipPath.reset()
-        clipPath.addRoundRect(clipBounds, radiusPx, radiusPx, Path.Direction.CW)
+        if (clipLeft != clipBounds.left || clipTop != clipBounds.top ||
+            clipRight != clipBounds.right || clipBottom != clipBounds.bottom ||
+            clipRadius != safeRadius
+        ) {
+            clipPath.rewind()
+            clipPath.addRoundRect(clipBounds, safeRadius, safeRadius, Path.Direction.CW)
+            clipLeft = clipBounds.left
+            clipTop = clipBounds.top
+            clipRight = clipBounds.right
+            clipBottom = clipBounds.bottom
+            clipRadius = safeRadius
+        }
         val saveCount = if (alphaInt < 255) {
             canvas.saveLayerAlpha(clipBounds.left, clipBounds.top, clipBounds.right, clipBounds.bottom, alphaInt)
         } else {
@@ -136,5 +154,10 @@ internal class LiquidBlurBackendApi31(
         blurEffect = null
         aliasEffect = null
         sampledBlurRadius = Float.NaN
+        clipLeft = Float.NaN
+        clipTop = Float.NaN
+        clipRight = Float.NaN
+        clipBottom = Float.NaN
+        clipRadius = Float.NaN
     }
 }

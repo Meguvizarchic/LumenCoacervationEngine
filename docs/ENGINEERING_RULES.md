@@ -56,8 +56,8 @@ ART 执行 `check-cast` 和 `instance-of` 时，**先解析类型、再判断 nu
 |---|---|
 | 28 | `LiquidImageDecoderApi28` |
 | 29 | `LiquidThermalMonitorApi29`、`AcrylicBlendApi29`（Fluent 亚克力的 `BlendMode.LUMINOSITY` / `COLOR`）、`DrawableSceneApi29`（共享 Drawable 的 RenderNode 录制与回放）；lumen-motion：`SystemGestureInsetsApi29`（系统手势边缘 inset 读取）、`AnimationMatrixApi29`（`PageTextChain` 内的视图动画矩阵隔离桥） |
-| 31 | `GlowContentCaptureApi31`、`GlowChromeGlassApi31`、`GlowChromeBlurApi31`、`LiquidBlurBackendApi31`、`LiquidChromeBackdropApi31`、`LiquidPerformanceHintApi31`、`FrostedChromeGlassApi31`、`SurfaceCaptureApi31`（局部视效会话的节点采样）；lumen-motion：`ScreenCornersApi31`（当前窗口的系统圆角） |
-| 33 | `LiquidRefractionBackendApi33`、`LiquidOpticalUniformsApi33`（`@file:JvmName` 门面，承载 `RuntimeShader.applyLiquidOpticalUniforms`）、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33` |
+| 31 | `GlowContentCaptureApi31`、`GlowChromeGlassApi31`、`GlowChromeBlurApi31`、`BlurCapabilityProbeApi31`（API 31–32 模糊真实能力探测）、`LiquidBlurBackendApi31`、`LiquidChromeBackdropApi31`、`LiquidPerformanceHintApi31`、`FrostedChromeGlassApi31`、`SurfaceCaptureApi31`（局部视效会话的节点采样）；lumen-motion：`ScreenCornersApi31`（当前窗口的系统圆角） |
+| 33 | `LiquidRefractionBackendApi33`、`LiquidOpticalUniformsApi33`（`@file:JvmName` 门面，承载 `RuntimeShader.applyLiquidOpticalUniforms`）、`LiquidChromeLensApi33`、`FrostedChromeLensApi33`、`DirectSurfaceProgramApi33`（局部增强的直接着色）、`PrismLensApi33`、`PrismHighlightApi33`（棱镜玻璃的折射与高光）、`SurfaceShaderPrewarmApi33`（进程级共享 AGSL 着色器空闲预热）；lumen-motion：`PredictiveBackApi33`（承载 `android.window.*` 返回回调，对外签名一律用 `Any`）、`AnimatorDurationScaleApi33`、`PrismSelectionShaderApi33`（棱镜选中框）；lumen-effects：`ProceduralProgramApi33` |
 | 34 | lumen-motion：`SliderHdrHighlightApi34`（滑块 HDR 高光：显示器 HDR/SDR 余量与扩展范围径向渐变） |
 | 37 | `RenderTargetBackdropApi37`（37.2 当前渲染目标的原生 backdrop；另有完整 SDK 版本门控，详见 [NATIVE_BACKDROP.md](NATIVE_BACKDROP.md)） |
 

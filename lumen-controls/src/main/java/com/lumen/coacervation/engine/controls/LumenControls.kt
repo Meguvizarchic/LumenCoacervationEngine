@@ -60,7 +60,8 @@ public object LumenControls {
             LiquidChoiceDrawable(width, height, density, palette.surface, palette.primary,
                 palette.onPrimary, palette.textPrimary, checkbox, thumb)
 
-        fun visit(view: View) {
+        fun visit(view: View, depth: Int) {
+            if (depth > MAX_STYLE_DEPTH) return
             when (view) {
                 is SwitchCompat -> {
                     val width = (view.thumbDrawable?.intrinsicWidth ?: 0).coerceAtLeast((20 * density).toInt())
@@ -87,20 +88,35 @@ public object LumenControls {
                 }
                 is EditText -> {
                     view.backgroundTintList = null
+                    val relative = view.isPaddingRelative
+                    val start = view.paddingStart
+                    val end = view.paddingEnd
                     val left = view.paddingLeft
                     val top = view.paddingTop
                     val right = view.paddingRight
                     val bottom = view.paddingBottom
                     view.background = lumen.surface(palette.surfaceVariant, 14f, SurfaceRole.SELECTED_ITEM)
-                    view.setPadding(left, top, right, bottom)
+                    if (relative) {
+                        if (view.paddingStart != start || view.paddingTop != top ||
+                            view.paddingEnd != end || view.paddingBottom != bottom
+                        ) {
+                            view.setPaddingRelative(start, top, end, bottom)
+                        }
+                    } else if (view.paddingLeft != left || view.paddingTop != top ||
+                        view.paddingRight != right || view.paddingBottom != bottom
+                    ) {
+                        view.setPadding(left, top, right, bottom)
+                    }
                     view.foreground = lumen.controlOutline(14f)
                     syncDrawableState(view)
                 }
             }
-            if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
+            if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index), depth + 1)
         }
-        visit(root)
+        visit(root, 0)
     }
+
+    private const val MAX_STYLE_DEPTH = 64
 
     /**
      * `SwitchCompat` 的（轨道, 滑块）Drawable，其他控件返回 null。接到 `LumenPagePager.switchParts`，翻页器才能

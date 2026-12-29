@@ -409,10 +409,11 @@ internal class ElasticReturnRecoil private constructor(
     private var lastPressNanos = 0L
     /** 按压补帧已排入帧回调；放手请求在补帧完成前先挂起。 */
     private var pressRampPosted = false
+    private var pressRampFrames = 0
     private var releasePending = false
     private var driftX = 0f
     private var driftY = 0f
-    private var lastFrameNanos = System.nanoTime()
+    private var lastFrameNanos = 0L
     private var elapsedSeconds = 0f
     private var stopped = false
 
@@ -447,7 +448,9 @@ internal class ElasticReturnRecoil private constructor(
         // 重排了就先把姿态换算到新几何上，按新几何继续压，不能因为几何变了就退出。
         if (!geometryHolds(view)) rebase(view)
         if (stopped) return
+        if (!progress.isFinite()) return
         pressTarget = progress.coerceIn(0f, 1f)
+        pressRampFrames = 0
         applyPressStep()
         if (pressApplied != pressTarget) schedulePressRamp()
     }
@@ -535,10 +538,12 @@ internal class ElasticReturnRecoil private constructor(
         if (textPressers.isNotEmpty()) {
             // The landing amount is how much of the compression budget the landing actually spends.
             val rate = ReturnRecoilPolicy.landingRate(spring)
-            val amount = ((plan.squeeze.left + plan.squeeze.right) / rate /
-                ReturnRecoilPolicy.compressionLimit(width, density) +
-                (plan.squeeze.top + plan.squeeze.bottom) / rate /
-                ReturnRecoilPolicy.compressionLimit(height, density)) * .5f
+            val limitX = ReturnRecoilPolicy.compressionLimit(width, density)
+            val limitY = ReturnRecoilPolicy.compressionLimit(height, density)
+            val amount = if (rate > 0f && limitX > 0f && limitY > 0f) {
+                ((plan.squeeze.left + plan.squeeze.right) / rate / limitX +
+                    (plan.squeeze.top + plan.squeeze.bottom) / rate / limitY) * .5f
+            } else 0f
             textPending = ReturnRecoilPolicy.textDepth(amount) * ReturnRecoilPolicy.landingRate(textSpring)
         }
         start()
@@ -634,7 +639,11 @@ internal class ElasticReturnRecoil private constructor(
         if (stopped) return
         if (!released) {
             // 按压补帧：把被单帧上限卡住的那一段补完，放手请求随后交棒给弹簧。
-            applyPressStep()
+            if (++pressRampFrames > MAX_PRESS_RAMP_FRAMES) {
+                pressApplied = pressTarget
+            } else {
+                applyPressStep()
+            }
             if (pressApplied != pressTarget) {
                 schedulePressRamp()
                 return
@@ -645,7 +654,7 @@ internal class ElasticReturnRecoil private constructor(
             }
             return
         }
-        val rawDt = ((frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f)
+        val rawDt = (if (lastFrameNanos == 0L) 1f / 60f else (frameTimeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000f)
             .coerceAtMost(MAX_FRAME_STEP_SECONDS)
         val scaledDuration = (durationScale * LumenRecoilConfig.durationScale).coerceAtLeast(.01f)
         val seconds = rawDt / scaledDuration
@@ -774,8 +783,8 @@ internal class ElasticReturnRecoil private constructor(
             return
         }
         apply()
+        lastFrameNanos = 0L
         choreographer.postFrameCallback(this)
-        lastFrameNanos = System.nanoTime()
     }
 
     private fun step(seconds: Float): Boolean {
@@ -948,6 +957,8 @@ internal class ElasticReturnRecoil private constructor(
         private const val PRESS_RATE_LIMIT = 60f
         /** 一次按压最多推进的进度：慢帧把整个窗口一步跨完时，姿态也至少分两帧长出来。 */
         private const val PRESS_STEP_LIMIT = .5f
+        /** 按压补帧的最大帧数兜底，防止异常输入导致无限补帧循环。 */
+        private const val MAX_PRESS_RAMP_FRAMES = 32
         /** 单帧原始墙钟间隔上限（秒），避免长卡顿配合极小缩放比使物理时间步一次跨过超时门限。 */
         private const val MAX_FRAME_STEP_SECONDS = .05f
 

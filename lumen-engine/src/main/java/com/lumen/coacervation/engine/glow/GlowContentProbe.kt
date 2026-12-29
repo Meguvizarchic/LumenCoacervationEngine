@@ -97,11 +97,37 @@ internal class GlowContentProbe(
         for (index in 0 until count) {
             val region = regions[index]
             val slot = slots[index]
-            slot.width = ceil(region.width() / SCALE).toInt().coerceAtLeast(1)
-            slot.height = ceil(region.height() / SCALE).toInt().coerceAtLeast(1)
+            val rw = region.width()
+            val rh = region.height()
+            if (!rw.isFinite() || !rh.isFinite() || rw <= 0f || rh <= 0f ||
+                !region.left.isFinite() || !region.top.isFinite()
+            ) {
+                slot.width = 0
+                slot.height = 0
+                continue
+            }
+            var rawW = ceil(rw / SCALE).toInt().coerceAtLeast(1)
+            var rawH = ceil(rh / SCALE).toInt().coerceAtLeast(1)
+            var scale = SCALE
+            val maxSide = maxOf(rawW, rawH)
+            if (maxSide > MAX_SLOT_SIDE_PX) {
+                val factor = maxSide.toFloat() / MAX_SLOT_SIDE_PX
+                scale *= factor
+                rawW = ceil(rw / scale).toInt().coerceIn(1, MAX_SLOT_SIDE_PX)
+                rawH = ceil(rh / scale).toInt().coerceIn(1, MAX_SLOT_SIDE_PX)
+            }
+            val area = rawW.toLong() * rawH.toLong()
+            if (area > MAX_SLOT_PIXELS) {
+                val factor = kotlin.math.sqrt(area.toDouble() / MAX_SLOT_PIXELS.toDouble()).toFloat()
+                scale *= factor
+                rawW = (rw / scale).toInt().coerceIn(1, MAX_SLOT_SIDE_PX)
+                rawH = (rh / scale).toInt().coerceIn(1, MAX_SLOT_SIDE_PX)
+            }
+            slot.width = rawW
+            slot.height = rawH
             val recording = slot.picture.beginRecording(slot.width, slot.height)
             try {
-                recording.scale(1f / SCALE, 1f / SCALE)
+                recording.scale(1f / scale, 1f / scale)
                 recording.translate(-region.left, -region.top)
                 // 软件绘制对 clipChildren 的子 View 做 quickReject：区域外的卡片整棵跳过。
                 recording.clipRect(region)
@@ -114,7 +140,12 @@ internal class GlowContentProbe(
         batchCount = count
         batchToken = token
         inFlight = true
-        worker.execute(workerTask)
+        try {
+            worker.execute(workerTask)
+        } catch (error: RuntimeException) {
+            inFlight = false
+            throw error
+        }
         return true
     }
 
@@ -122,14 +153,29 @@ internal class GlowContentProbe(
     private fun measure(slot: Slot): GlowContentSample? {
         val width = slot.width
         val height = slot.height
+        if (width <= 0 || height <= 0 || width.toLong() * height.toLong() > MAX_SLOT_PIXELS) return null
         var bitmap = slot.bitmap
-        if (bitmap == null || bitmap.width != width || bitmap.height != height) {
-            bitmap?.recycle()
-            bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            slot.bitmap = bitmap
-            slot.canvas = Canvas(bitmap)
-            slot.pixels = IntArray(width * height)
-            slot.rowLuma = FloatArray(width)
+        if (bitmap == null || bitmap.isRecycled || bitmap.width != width || bitmap.height != height) {
+            // 先完整分配新缓冲，成功后再回收旧位图：避免 OOM 时把已 recycle 的位图留在 slot 里。
+            val created = createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val newPixels: IntArray
+            val newRowLuma: FloatArray
+            val newCanvas: Canvas
+            try {
+                newPixels = IntArray(width * height)
+                newRowLuma = FloatArray(width)
+                newCanvas = Canvas(created)
+            } catch (error: Throwable) {
+                created.recycle()
+                throw error
+            }
+            val previous = slot.bitmap
+            slot.bitmap = created
+            slot.canvas = newCanvas
+            slot.pixels = newPixels
+            slot.rowLuma = newRowLuma
+            previous?.recycle()
+            bitmap = created
         }
         val canvas = slot.canvas ?: return null
         val pixels = slot.pixels ?: return null
@@ -146,15 +192,27 @@ internal class GlowContentProbe(
         token++
         if (workerStarted) {
             // 在飞批次仍持有位图；关停排在它之后，由最后一个任务释放。
-            worker.execute {
-                slots.forEach { it.bitmap?.recycle(); it.bitmap = null; it.canvas = null }
+            try {
+                worker.execute {
+                    for (i in 0 until slots.size) {
+                        val slot = slots[i]
+                        slot.bitmap?.recycle()
+                        slot.bitmap = null
+                        slot.canvas = null
+                    }
+                }
+            } catch (_: RuntimeException) {
+                // Worker already shut down.
             }
             worker.shutdown()
         }
     }
 
-    private companion object {
+    internal companion object {
         const val SCALE = 4f
+        /** 探针单槽最大边长（px）与像素预算（65,536 px = 256 KiB ARGB_8888，ENGINEERING_RULES §5）。 */
+        const val MAX_SLOT_SIDE_PX = 512
+        const val MAX_SLOT_PIXELS = 65_536
     }
 }
 
@@ -168,7 +226,7 @@ internal object GlowContentStatistics {
      * @param above 长度 ≥ [width] 的暂存行，存上一行亮度；调用方负责复用。
      */
     fun measure(pixels: IntArray, width: Int, height: Int, above: FloatArray): GlowContentSample? {
-        require(pixels.size >= width * height && above.size >= width)
+        require(width > 0 && height > 0 && pixels.size.toLong() >= width.toLong() * height.toLong() && above.size >= width)
         var lumaSum = 0.0
         var lumaCount = 0
         var detailSum = 0.0

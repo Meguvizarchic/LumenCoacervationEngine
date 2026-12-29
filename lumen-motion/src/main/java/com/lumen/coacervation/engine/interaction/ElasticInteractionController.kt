@@ -99,7 +99,9 @@ public class ElasticInteractionController(
     private val scale = ElasticVector(1f, 1f)
     private val rootLocation = IntArray(2)
     private val currentRootLocation = IntArray(2)
-    private val choreographer by lazy { Choreographer.getInstance() }
+    private val choreographer by lazy(LazyThreadSafetyMode.NONE) { Choreographer.getInstance() }
+    private val hitPoint = FloatArray(2)
+    private val hitInverse = Matrix()
     private val path = ArrayList<GeometryStamp>()
     private var target: View? = null
     private var highlightHost: View? = null
@@ -387,7 +389,7 @@ public class ElasticInteractionController(
     fun dispose() {
         if (disposed) return
         disposed = true
-        clear()
+        endStream()
         root.removeOnAttachStateChangeListener(rootAttachListener)
         stopObservingFocus()
     }
@@ -1051,16 +1053,19 @@ public class ElasticInteractionController(
 
     private fun observeFocus() {
         stopObservingFocus()
-        if (disposed) return
-        root.viewTreeObserver.also {
-            focusObserver = it
-            it.addOnWindowFocusChangeListener(focusListener)
-        }
+        if (disposed || !root.isAttachedToWindow) return
+        val current = root.viewTreeObserver
+        if (!current.isAlive) return
+        focusObserver = current
+        current.addOnWindowFocusChangeListener(focusListener)
     }
 
     private fun stopObservingFocus() {
-        focusObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focusListener)
+        val previous = focusObserver
         focusObserver = null
+        previous?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focusListener)
+        val current = root.viewTreeObserver
+        if (current !== previous && current.isAlive) current.removeOnWindowFocusChangeListener(focusListener)
     }
 
     private data class Hit(val view: View?, val x: Float = 0f, val y: Float = 0f)
@@ -1095,20 +1100,40 @@ public class ElasticInteractionController(
         if (role == ElasticNodeRole.BLOCKED) return Hit(null)
         resultPath.add(view)
         if (view is ViewGroup) {
-            val children = ArrayList<View>(view.childCount)
-            for (index in 0 until view.childCount) children.add(view.getChildAt(index))
-            // Stable sorting keeps the normal child order when Z is equal; reverse is front to back.
-            children.sortWith(compareBy { it.z })
-            for (index in children.lastIndex downTo 0) {
-                val child = children[index]
-                if (child.visibility != View.VISIBLE) continue
-                val point = floatArrayOf(x + view.scrollX - child.left, y + view.scrollY - child.top)
-                if (!child.matrix.isIdentity) {
-                    val inverse = Matrix()
-                    if (!child.matrix.invert(inverse)) continue
-                    inverse.mapPoints(point)
+            val childCount = view.childCount
+            var sortedChildren: ArrayList<View>? = null
+            if (childCount > 1) {
+                val baseZ = view.getChildAt(0).z
+                var needsSort = false
+                for (index in 1 until childCount) {
+                    if (view.getChildAt(index).z != baseZ) {
+                        needsSort = true
+                        break
+                    }
                 }
-                val childHit = hitTarget(child, point[0], point[1], resultPath, depth + 1)
+                if (needsSort) {
+                    val list = ArrayList<View>(childCount)
+                    for (index in 0 until childCount) list.add(view.getChildAt(index))
+                    // Stable sorting keeps the normal child order when Z is equal; reverse is front to back.
+                    list.sortWith(compareBy { it.z })
+                    sortedChildren = list
+                }
+            }
+            val limit = sortedChildren?.size ?: childCount
+            for (index in limit - 1 downTo 0) {
+                val child = sortedChildren?.get(index) ?: view.getChildAt(index)
+                if (child.visibility != View.VISIBLE) continue
+                var childX = x + view.scrollX - child.left
+                var childY = y + view.scrollY - child.top
+                if (!child.matrix.isIdentity) {
+                    if (!child.matrix.invert(hitInverse)) continue
+                    hitPoint[0] = childX
+                    hitPoint[1] = childY
+                    hitInverse.mapPoints(hitPoint)
+                    childX = hitPoint[0]
+                    childY = hitPoint[1]
+                }
+                val childHit = hitTarget(child, childX, childY, resultPath, depth + 1)
                 if (childHit != null) {
                     // Only the resolved group may hand off a return recoil or regrab its own scale.
                     if (childHit.view != null && (view.scaleX != 1f || view.scaleY != 1f)) {

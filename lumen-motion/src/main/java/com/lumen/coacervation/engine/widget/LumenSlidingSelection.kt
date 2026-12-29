@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
 @MainThread
 public class LumenSlidingSelection @JvmOverloads constructor(
     context: Context,
-    indicatorBackground: Drawable,
+    indicatorBackground: Drawable? = null,
     orientation: Int = LinearLayout.VERTICAL,
     private val notifyPositionChanged: () -> Unit = {}
 ) : FrameLayout(context) {
@@ -131,9 +131,14 @@ public class LumenSlidingSelection @JvmOverloads constructor(
      */
     public fun setOnHighlightListener(listener: OnHighlightListener?) {
         highlightListener = listener
+        refreshHighlights()
+        reportGeometry()
+    }
+
+    /** 配色/主题更新后强制按当前覆盖权重重推一遍所有选项高亮，无需重新设置监听器。 */
+    public fun refreshHighlights() {
         weights.fill(Float.NaN)
         updateHighlights()
-        reportGeometry()
     }
 
     /** 当前选中项；没有选项时为 -1。 */
@@ -303,8 +308,6 @@ public class LumenSlidingSelection @JvmOverloads constructor(
                 it.width == row.width && it.height == row.height
         }
 
-    internal fun horizontalOverflowBackdrop(row: View): View? = overflowBackdrop(row)
-
     /** 按选中框与各行沿排列方向的重叠比例回调高亮值。零分配。 */
     private fun updateHighlights() {
         if (!hasRendered || highlightListener == null) return
@@ -370,16 +373,21 @@ public class LumenSlidingSelection @JvmOverloads constructor(
     }
 
     private fun observeTree() {
+        if (!isAttachedToWindow) return
         val tree = viewTreeObserver
-        if (observedTree === tree && tree.isAlive) return
+        if (!tree.isAlive) return
+        if (observedTree === tree) return
         stopObservingTree()
         tree.addOnPreDrawListener(followSelectedRow)
         observedTree = tree
     }
 
     private fun stopObservingTree() {
-        observedTree?.takeIf { it.isAlive }?.removeOnPreDrawListener(followSelectedRow)
+        val previous = observedTree
         observedTree = null
+        previous?.takeIf { it.isAlive }?.removeOnPreDrawListener(followSelectedRow)
+        val current = viewTreeObserver
+        if (current !== previous && current.isAlive) current.removeOnPreDrawListener(followSelectedRow)
     }
 
     private fun defaultOptionParams(): LinearLayout.LayoutParams {

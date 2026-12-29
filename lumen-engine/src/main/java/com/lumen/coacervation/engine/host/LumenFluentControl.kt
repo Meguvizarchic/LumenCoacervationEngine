@@ -8,6 +8,16 @@
 
 package com.lumen.coacervation.engine.host
 
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Looper
@@ -20,6 +30,7 @@ import com.lumen.coacervation.engine.fluent.luminance
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
+import kotlin.math.max
 
 /**
  * Fluent acrylic and elevation for one View: installs a background, drives the platform elevation shadow,
@@ -86,6 +97,7 @@ public class LumenFluentControl @JvmOverloads constructor(
     public fun update(value: LumenFluentControlOptions) {
         if (closed) return
         checkMain()
+        if (value == options && !lease.isBindRejected) return
         val samplingChanged = value.acrylic.blurRadiusDp != options.acrylic.blurRadiusDp ||
             cornerDp(value) != cornerDp(options)
         options = value
@@ -125,6 +137,7 @@ public class LumenFluentControl @JvmOverloads constructor(
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
+        if (value == palette) return
         palette = value
         drawable.configure(options, value)
         applyShadowColor()
@@ -236,4 +249,150 @@ public class LumenFluentControl @JvmOverloads constructor(
     private fun isDark(): Boolean = luminance(palette.background) < 0.5
 
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "Fluent control APIs require the main thread" }
+
+    public companion object {
+        private val staticHost = object : FluentControlDrawable.Host {
+            override val backdrop: LumenSurfaceBinding? = null
+            override val keyboardFocusVisible: Boolean = false
+            override fun onInteractionChanged(pressed: Boolean) = Unit
+        }
+
+        /**
+         * 无 [View] 的 Fluent 静态描边 Drawable 工厂：仅绘制 WinUI 3dp 方向性立体高光边线（无底色、无背景采样），
+         * 不持任何窗口监听、广播或进程级噪声纹理引用，可直接叠加于宿主卡片并自由回收。
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun staticStrokeDrawable(
+            palette: LumenPalette,
+            density: Float,
+            cornerRadiusDp: Float = FluentElevationPolicy.CONTROL_CORNER_DP,
+            strokeWidthDp: Float = 1f,
+            accentStroke: Boolean = false,
+            enabled: Boolean = true
+        ): Drawable {
+            require(density.isFinite() && density > 0f) { "density must be finite and positive" }
+            val safeCornerDp = if (cornerRadiusDp.isFinite()) cornerRadiusDp.coerceAtLeast(0f) else 0f
+            val safeStrokeDp = if (strokeWidthDp.isFinite()) strokeWidthDp.coerceAtLeast(0f) else 0f
+            val dark = luminance(palette.background) < 0.5
+            return StaticFluentStrokeDrawable(
+                density = density,
+                radiusPx = safeCornerDp * density,
+                strokeWidthPx = safeStrokeDp * density,
+                stroke = FluentElevationPolicy.stroke(dark, accentStroke, enabled)
+            )
+        }
+
+        /**
+         * 无 [View] 的 Fluent 静态背景与立体描边 Drawable 工厂：生成与关闭实时亚克力采样及平台阴影的
+         * [LumenFluentControl] 等价的静态背景 Drawable，无需构造临时 `View` 或托管关闭生命周期。
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun staticBackgroundDrawable(
+            palette: LumenPalette,
+            density: Float,
+            options: LumenFluentControlOptions = LumenFluentControlOptions()
+        ): Drawable {
+            require(density.isFinite() && density > 0f) { "density must be finite and positive" }
+            val staticOptions = options.copy(
+                acrylic = options.acrylic.copy(enabled = false, exactBlend = false),
+                elevation = options.elevation.copy(shadowEnabled = false)
+            )
+            return FluentControlDrawable(density, staticHost).apply {
+                configure(staticOptions, palette)
+                setPolicy(LumenAcrylicFallbackReason.DISABLED)
+            }
+        }
+    }
+}
+
+/** 仅绘制 Fluent 方向性 3dp 立体轮廓线的无状态轻量 Drawable；draw 路径零分配且不持有任何外部资源。 */
+private class StaticFluentStrokeDrawable(
+    density: Float,
+    private val radiusPx: Float,
+    private val strokeWidthPx: Float,
+    private val stroke: FluentElevationPolicy.Stroke
+) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeWidthPx
+    }
+    private val rect = RectF()
+    private val strokeRect = RectF()
+    private val matrix = Matrix()
+    private val shader: LinearGradient?
+    private var alphaValue = 255
+
+    init {
+        if (stroke.band == stroke.body || strokeWidthPx <= 0f) {
+            shader = null
+            paint.color = stroke.body
+        } else {
+            val band = FluentElevationPolicy.STROKE_BAND_DP * density
+            shader = LinearGradient(
+                0f, 0f, 0f, band,
+                intArrayOf(stroke.band, stroke.band, stroke.body),
+                floatArrayOf(0f, FluentElevationPolicy.STROKE_BAND_STOP, 1f),
+                Shader.TileMode.CLAMP
+            )
+            paint.shader = shader
+        }
+    }
+
+    override fun onBoundsChange(bounds: Rect) {
+        rect.set(bounds)
+        val half = strokeWidthPx / 2f
+        strokeRect.set(rect)
+        strokeRect.inset(half, half)
+        val localShader = shader ?: return
+        if (stroke.bandAtBottom) {
+            matrix.setScale(1f, -1f)
+            matrix.postTranslate(0f, rect.bottom)
+        } else {
+            matrix.setTranslate(0f, rect.top)
+        }
+        localShader.setLocalMatrix(matrix)
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (bounds.isEmpty || strokeWidthPx <= 0f || alphaValue == 0 ||
+            strokeRect.width() <= 0f || strokeRect.height() <= 0f
+        ) return
+        val localShader = shader
+        if (localShader == null) {
+            val baseAlpha = stroke.body ushr 24
+            paint.color = (stroke.body and 0x00FFFFFF) or (((baseAlpha * alphaValue) / 255) shl 24)
+        } else {
+            paint.alpha = alphaValue
+        }
+        val r = max(0f, radiusPx - strokeWidthPx / 2f)
+        canvas.drawRoundRect(strokeRect, r, r, paint)
+    }
+
+    override fun getOutline(outline: Outline) {
+        if (bounds.isEmpty) {
+            outline.setEmpty()
+            return
+        }
+        outline.setRoundRect(bounds, radiusPx)
+        outline.alpha = alphaValue / 255f
+    }
+
+    override fun setAlpha(alpha: Int) {
+        val next = alpha.coerceIn(0, 255)
+        if (next == alphaValue) return
+        alphaValue = next
+        invalidateSelf()
+    }
+
+    override fun getAlpha(): Int = alphaValue
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        paint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

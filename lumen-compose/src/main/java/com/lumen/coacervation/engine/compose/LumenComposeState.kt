@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -33,7 +34,7 @@ import androidx.annotation.MainThread
 @MainThread
 public class LumenComposeState internal constructor(internal val view: View, palette: LumenPalette,
     options: LumenSurfaceSessionOptions
-) : AutoCloseable, ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+) : AutoCloseable, RememberObserver, ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
     public val session = LumenSurfaceSession(view.context, palette, options)
     internal val source = ComposeBackdropSource(view) { session.notifyContentChanged() }
     private class Registration(val key: Any?, val binding: LumenSurfaceBinding)
@@ -68,8 +69,16 @@ public class LumenComposeState internal constructor(internal val view: View, pal
     }
 
     internal fun syncOptions(options: LumenSurfaceSessionOptions) {
+        if (closed || session.isClosed) return
         val raised = options.maxSurfaces > lastMaxSurfaces
         lastMaxSurfaces = options.maxSurfaces
+        if (options.maxSurfaces < orderedNodes.size) {
+            while (orderedNodes.size > options.maxSurfaces) {
+                val evicted = orderedNodes.removeAt(orderedNodes.lastIndex)
+                targets.remove(evicted)?.binding?.close()
+                evicted.onEvictedByOwner(capacityEpoch)
+            }
+        }
         session.updateOptions(options)
         if (raised) capacityEpoch++
     }
@@ -103,7 +112,13 @@ public class LumenComposeState internal constructor(internal val view: View, pal
         current.addOnPreDrawListener(this)
         observer = current
     }
-    private fun unobserve() { observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this); observer = null }
+    private fun unobserve() {
+        val previous = observer
+        observer = null
+        previous?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+        val current = view.viewTreeObserver
+        if (current !== previous && current.isAlive) current.removeOnPreDrawListener(this)
+    }
     override fun onPreDraw(): Boolean {
         if (closed) {
             unobserve()
@@ -117,7 +132,10 @@ public class LumenComposeState internal constructor(internal val view: View, pal
         return true
     }
     override fun onViewAttachedToWindow(v: View) { if (!closed) { observe(); session.resume() } }
-    override fun onViewDetachedFromWindow(v: View) { unobserve(); session.pause() }
+    override fun onViewDetachedFromWindow(v: View) { unobserve(); if (!closed) session.pause() }
+    override fun onRemembered() = Unit
+    override fun onForgotten() = close()
+    override fun onAbandoned() = close()
     override fun close() {
         if (closed) return
         closed = true

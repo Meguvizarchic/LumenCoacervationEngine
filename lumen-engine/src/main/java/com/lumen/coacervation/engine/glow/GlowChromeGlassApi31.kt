@@ -68,9 +68,12 @@ internal class GlowChromeGlassApi31(
             stretchDirY: Float,
             variant: Int
         ): RenderEffect = create(width, height, padding, radiusPx, opticalIntensity, stretchDirY)
+
+        /** False when the chain (e.g. pure blur) does not depend on surface width, height, radius or stretch optics. */
+        val geometryDependent: Boolean get() = true
     }
 
-    private val node = RenderNode("Lumen-GlowChromeGlass")
+    private val node = RenderNode("Lumen-GlowChromeGlass").apply { setClipToOutline(true) }
     private val outline = Outline()
     private val underlayRect = RectF()
     private var effectWidth = -1
@@ -92,6 +95,57 @@ internal class GlowChromeGlassApi31(
     private var alias: RenderEffect? = null
     private var aliasActive = false
     private var closed = false
+
+    /** API 32+ 跳过冗余录制的状态快照：几何/内容节点/变换未变且上次与本次均无 underlay 时直接复用已有 DisplayList。 */
+    private var recordedContentNode: RenderNode? = null
+    private var recordedHadUnderlay = false
+    private var recordedLeft = 0
+    private var recordedTop = 0
+    private var recordedRight = 0
+    private var recordedBottom = 0
+    private var recordedHasMatrix = false
+    private val recordedMatrix = FloatArray(9)
+    private val currentMatrix = FloatArray(9)
+    private var recordedOffsetX = Float.NaN
+    private var recordedOffsetY = Float.NaN
+    private var outlineWidth = -1
+    private var outlineHeight = -1
+    private var outlineRadius = Float.NaN
+    private var appliedAlpha = Float.NaN
+
+    private fun transformUnchanged(contentToHost: Matrix?, offsetX: Float, offsetY: Float): Boolean {
+        if (contentToHost != null) {
+            if (!recordedHasMatrix) return false
+            contentToHost.getValues(currentMatrix)
+            for (i in 0 until 9) {
+                if (currentMatrix[i].toRawBits() != recordedMatrix[i].toRawBits()) return false
+            }
+            return true
+        }
+        return !recordedHasMatrix &&
+            offsetX.toRawBits() == recordedOffsetX.toRawBits() &&
+            offsetY.toRawBits() == recordedOffsetY.toRawBits()
+    }
+
+    private fun recordTransform(contentToHost: Matrix?, offsetX: Float, offsetY: Float) {
+        if (contentToHost != null) {
+            recordedHasMatrix = true
+            contentToHost.getValues(recordedMatrix)
+        } else {
+            recordedHasMatrix = false
+            recordedOffsetX = offsetX
+            recordedOffsetY = offsetY
+        }
+    }
+
+    private fun clearRecordedSnapshot() {
+        recordedContentNode = null
+        recordedHadUnderlay = false
+        outlineWidth = -1
+        outlineHeight = -1
+        outlineRadius = Float.NaN
+        appliedAlpha = Float.NaN
+    }
 
     /**
      * 在宿主画布上画一次玻璃。[bounds] 与 [radiusPx] 是表面几何（宿主局部坐标）；
@@ -148,32 +202,69 @@ internal class GlowChromeGlassApi31(
         val width = bounds.width()
         val height = bounds.height()
         if (width <= 0 || height <= 0) return
-        val pad = paddingPx
-        node.setPosition(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
-        val recording = node.beginRecording(width + 2 * pad, height + 2 * pad)
-        try {
-            // 节点局部坐标 → 宿主局部坐标。
-            recording.translate((pad - bounds.left).toFloat(), (pad - bounds.top).toFloat())
-            if (underlay != null) {
-                underlayRect.set(
-                    (bounds.left - pad).toFloat(), (bounds.top - pad).toFloat(),
-                    (bounds.right + pad).toFloat(), (bounds.bottom + pad).toFloat()
-                )
-                underlay(recording, underlayRect)
+        val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 1f
+        if (safeAlpha <= 0f) return
+        val pad = paddingPx.coerceAtLeast(0)
+        if (width.toLong() + 2L * pad > Int.MAX_VALUE || height.toLong() + 2L * pad > Int.MAX_VALUE) return
+        val safeRadius = (if (radiusPx.isFinite()) radiusPx else 0f).coerceIn(0f, minOf(width, height) * 0.5f)
+        val safeIntensity = if (opticalIntensity.isFinite()) opticalIntensity else 1f
+        val safeDirection = if (stretchDirY.isFinite()) stretchDirY else 0f
+        val safeOffsetX = if (contentOffsetX.isFinite()) contentOffsetX else 0f
+        val safeOffsetY = if (contentOffsetY.isFinite()) contentOffsetY else 0f
+
+        val canReuseDisplayList = !FilteredLayerRefresh.required() && underlay == null && !recordedHadUnderlay &&
+            node.hasDisplayList() &&
+            recordedContentNode === content.node &&
+            recordedLeft == bounds.left && recordedTop == bounds.top &&
+            recordedRight == bounds.right && recordedBottom == bounds.bottom &&
+            transformUnchanged(contentToHost, safeOffsetX, safeOffsetY)
+
+        if (!canReuseDisplayList) {
+            node.setPosition(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
+            val recording = node.beginRecording(width + 2 * pad, height + 2 * pad)
+            try {
+                // 节点局部坐标 → 宿主局部坐标。
+                recording.translate((pad - bounds.left).toFloat(), (pad - bounds.top).toFloat())
+                if (underlay != null) {
+                    underlayRect.set(
+                        (bounds.left - pad).toFloat(), (bounds.top - pad).toFloat(),
+                        (bounds.right + pad).toFloat(), (bounds.bottom + pad).toFloat()
+                    )
+                    underlay(recording, underlayRect)
+                }
+                if (contentToHost != null) recording.concat(contentToHost)
+                else recording.translate(-safeOffsetX, -safeOffsetY)
+                recording.drawRenderNode(content.node)
+            } finally {
+                node.endRecording()
             }
-            if (contentToHost != null) recording.concat(contentToHost)
-            else recording.translate(-contentOffsetX, -contentOffsetY)
-            recording.drawRenderNode(content.node)
-        } finally {
-            node.endRecording()
+            recordedContentNode = content.node
+            recordedHadUnderlay = underlay != null
+            recordedLeft = bounds.left
+            recordedTop = bounds.top
+            recordedRight = bounds.right
+            recordedBottom = bounds.bottom
+            recordTransform(contentToHost, safeOffsetX, safeOffsetY)
+            counters?.proxyRecorded()
         }
-        counters?.proxyRecorded()
         // 每次重录都可能换了内容（新的内容节点、新的取样矩阵），API 31 必须换一个没缓存过的滤镜。
-        if (!updateEffect(width, height, radiusPx, opticalIntensity, stretchDirY, variant)) swapEquivalentEffect()
-        outline.setRoundRect(pad, pad, pad + width, pad + height, radiusPx)
-        node.setOutline(outline)
-        node.setClipToOutline(true)
-        node.setAlpha(alpha.coerceIn(0f, 1f))
+        run {
+            val radiusPx = safeRadius
+            val opticalIntensity = safeIntensity
+            val stretchDirY = safeDirection
+            if (!updateEffect(width, height, radiusPx, opticalIntensity, stretchDirY, variant)) swapEquivalentEffect()
+        }
+        if (outlineWidth != width || outlineHeight != height || outlineRadius != safeRadius) {
+            outline.setRoundRect(pad, pad, pad + width, pad + height, safeRadius)
+            node.setOutline(outline)
+            outlineWidth = width
+            outlineHeight = height
+            outlineRadius = safeRadius
+        }
+        if (appliedAlpha != safeAlpha) {
+            node.setAlpha(safeAlpha)
+            appliedAlpha = safeAlpha
+        }
         canvas.drawRenderNode(node)
     }
 
@@ -183,15 +274,22 @@ internal class GlowChromeGlassApi31(
      */
     private fun updateEffect(width: Int, height: Int, radiusPx: Float, opticalIntensity: Float, stretchDirY: Float,
         variant: Int): Boolean {
-        val intensity = (opticalIntensity / INTENSITY_STEP).roundToInt() * INTENSITY_STEP
-        val direction = stretchDirY.coerceIn(-1f, 1f)
-        val sameGeometry = width == effectWidth && height == effectHeight && radiusPx == effectRadius &&
-            abs(intensity - effectIntensity) < 1e-4f && direction == effectDirection
+        val safeIntensity = if (opticalIntensity.isFinite()) opticalIntensity else 1f
+        val safeDirection = if (stretchDirY.isFinite()) stretchDirY else 0f
+        val safeRadius = if (radiusPx.isFinite()) radiusPx else 0f
+        val intensity = (safeIntensity / INTENSITY_STEP).roundToInt() * INTENSITY_STEP
+        val direction = safeDirection.coerceIn(-1f, 1f)
+        val sameGeometry = if (!effects.geometryDependent) {
+            effectWidth > 0 && effectHeight > 0
+        } else {
+            width == effectWidth && height == effectHeight && safeRadius == effectRadius &&
+                abs(intensity - effectIntensity) < 1e-4f && direction == effectDirection
+        }
         if (sameGeometry && variant == effectVariant) return false
         if (!sameGeometry) {
             effectWidth = width
             effectHeight = height
-            effectRadius = radiusPx
+            effectRadius = safeRadius
             effectIntensity = intensity
             effectDirection = direction
             // Cached variants were built for the previous geometry.
@@ -237,6 +335,7 @@ internal class GlowChromeGlassApi31(
     fun drawWarm(canvas: Canvas, bounds: Rect, radiusPx: Float, content: GlowContentCaptureApi31, contentToHost: Matrix?,
         variant: Int) {
         if (closed || variant !in 0 until MAX_VARIANTS || bounds.width() < WARM_PX || bounds.height() < WARM_PX) return
+        val safeRadius = if (radiusPx.isFinite()) radiusPx.coerceAtLeast(0f) else 0f
         val node = warmNode ?: RenderNode("Lumen-GlowChromeWarm").also { warmNode = it }
         val left = bounds.centerX() - WARM_PX / 2
         val top = bounds.centerY() - WARM_PX / 2
@@ -249,7 +348,7 @@ internal class GlowChromeGlassApi31(
         } finally {
             node.endRecording()
         }
-        node.setRenderEffect(effects.create(WARM_PX, WARM_PX, 0, minOf(radiusPx, WARM_PX / 2f), 1f, 0f, variant))
+        node.setRenderEffect(effects.create(WARM_PX, WARM_PX, 0, minOf(safeRadius, WARM_PX / 2f), 1f, 0f, variant))
         node.setAlpha(WARM_ALPHA)
         canvas.drawRenderNode(node)
     }
@@ -262,7 +361,10 @@ internal class GlowChromeGlassApi31(
 
     /** 内存压力：丢掉 display list（下次绘制重录），效果对象留着——它们只是参数快照。 */
     fun releaseDisplayList() {
-        if (!closed) node.discardDisplayList()
+        if (!closed) {
+            node.discardDisplayList()
+            clearRecordedSnapshot()
+        }
     }
 
     override fun close() {
@@ -273,6 +375,7 @@ internal class GlowChromeGlassApi31(
         alias = null
         variantEffects = null
         variantAliases = null
+        clearRecordedSnapshot()
         endWarm()
         node.discardDisplayList()
     }

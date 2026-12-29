@@ -23,12 +23,13 @@ internal object LiquidCapabilityPolicy {
      */
     fun candidateOrder(
         sdkInt: Int,
-        hardwareAccelerated: Boolean
+        hardwareAccelerated: Boolean,
+        blurCapable: Boolean = true
     ): List<LiquidRenderBackend> = buildList {
         if (hardwareAccelerated && sdkInt >= REFRACTION_MIN_API) {
             add(LiquidRenderBackend.REFRACTION)
         }
-        if (hardwareAccelerated && sdkInt >= BLUR_MIN_API) {
+        if (hardwareAccelerated && sdkInt >= BLUR_MIN_API && blurCapable) {
             add(LiquidRenderBackend.BLUR)
         }
         add(LiquidRenderBackend.TRANSLUCENT)

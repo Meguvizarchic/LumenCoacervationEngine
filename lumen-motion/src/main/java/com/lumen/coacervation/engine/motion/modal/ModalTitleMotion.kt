@@ -420,7 +420,8 @@ public class ModalTitleMotion private constructor(
     private fun stableTransform(view: View, checkAncestorAlpha: Boolean): Boolean {
         var current: View? = view
         while (current != null) {
-            if (current.scaleX != 1f || current.scaleY != 1f || current.rotation != 0f ||
+            if (!current.translationX.isFinite() || !current.translationY.isFinite() ||
+                current.scaleX != 1f || current.scaleY != 1f || current.rotation != 0f ||
                 current.rotationX != 0f || current.rotationY != 0f ||
                 (checkAncestorAlpha && current !== view && current.alpha != 1f)) return false
             current = (current.parent as? ViewGroup)

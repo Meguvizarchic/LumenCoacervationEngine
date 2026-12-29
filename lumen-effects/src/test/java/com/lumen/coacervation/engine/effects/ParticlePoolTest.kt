@@ -41,4 +41,17 @@ class ParticlePoolTest {
         p.update(5_999_000_000);assertEquals(count,p.live)
         p.update(6_000_000_000);assertEquals(0,p.live)
     }
+    @Test fun negativeNanoTimeAndLongWraparoundStayAliveAcrossZeroAndMaxLong(){
+        val p=ParticlePool(7);val c=LumenParticleOptions(enabled=true,lifetimeMs=1000)
+        val count=p.emit(20f,30f,1f,-500_000_000L,c)
+        assertTrue(count>0);assertEquals(count,p.live)
+        p.update(0L);assertEquals(count,p.live)
+        p.update(499_000_000L);assertEquals(count,p.live)
+        p.update(500_000_000L);assertEquals(0,p.live)
+        val wrappedStart=Long.MAX_VALUE-200_000_000L
+        val wrappedCount=p.emit(20f,30f,1f,wrappedStart,c)
+        assertTrue(wrappedCount>0)
+        p.update(wrappedStart+500_000_000L);assertEquals(wrappedCount,p.live)
+        p.update(wrappedStart+1_000_000_000L);assertEquals(0,p.live)
+    }
 }

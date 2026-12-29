@@ -72,6 +72,12 @@ internal class LumenSurfaceNode(private var owner: LumenComposeState, private va
         owner.unregister(this); binding = null; bindRejected = false; rejectedEpoch = -1L
         hasGeometry = false; placed = false
     }
+    internal fun onEvictedByOwner(epoch: Long) {
+        binding = null
+        bindRejected = true
+        rejectedEpoch = epoch
+        invalidate()
+    }
     private fun bind() {
         val created = owner.session.tryBindTarget(this, surface = options, source = owner.source, enhancements = enhancements)
         if (created == null) {

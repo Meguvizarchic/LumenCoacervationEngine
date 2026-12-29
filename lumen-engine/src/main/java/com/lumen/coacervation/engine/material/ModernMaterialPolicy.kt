@@ -192,7 +192,8 @@ internal object ModernBackdropBlur {
      * 滑动窗口盒式模糊的横向一趟。输出与逐通道 `sum / window` 的原实现逐位相同：
      * - R/B、A/G 各打包进一个 Int 的两条 16 位通道一起累加（`color and 0x00FF00FF`），
      *   窗口和最大 [MAX_WINDOW_SUM] = 16575 < 65536，通道之间不会进位；
-     * - 整数除法换成查商表，商与 `sum / window` 完全相同。
+     * - 整数除法换成查商表，商与 `sum / window` 完全相同；
+     * - 当 `width > 2 * radius + 1` 时拆成左边界 / 无分支中段 / 右边界三段，中段消除每像素 2 次边界分支与数组越界检查。
      *
      * ⚠️ **不要把窗口进出写成局部函数**：捕获可变局部变量的局部 fun 会让 Kotlin 把累加器
      * 装箱成 `Ref.IntRef` 挪到堆上（2026-09-22 真机实测 2.0–4.6ms/次，柔光掉帧主因）。
@@ -201,6 +202,64 @@ internal object ModernBackdropBlur {
     private fun horizontal(input: IntArray, output: IntArray, width: Int, height: Int, radius: Int, table: ByteArray) {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Backdrop replaced")
         val last = width - 1
+        val rPlus1 = radius + 1
+        if (width > radius * 2 + 1) {
+            val midEnd = width - rPlus1
+            for (line in 0 until height) {
+                val base = line * width
+                val firstColor = input[base]
+                val firstRb = firstColor and LANES
+                val firstAg = (firstColor ushr 8) and LANES
+                var rb = firstRb * rPlus1
+                var ag = firstAg * rPlus1
+                for (offset in 1..radius) {
+                    val color = input[base + offset]
+                    rb += color and LANES
+                    ag += (color ushr 8) and LANES
+                }
+                // 左边界：drop 恒钳位到行首像素，add 严格在行内。
+                for (position in 0 until radius) {
+                    output[base + position] = ((table[ag ushr 16].toInt() and 255) shl 24) or
+                        ((table[rb ushr 16].toInt() and 255) shl 16) or
+                        ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
+                        (table[rb and 0xFFFF].toInt() and 255)
+                    val addColor = input[base + position + rPlus1]
+                    rb += (addColor and LANES) - firstRb
+                    ag += ((addColor ushr 8) and LANES) - firstAg
+                }
+                // 无分支中段：drop 与 add 均严格落在 [0, last] 内。
+                var dropIdx = base
+                var addIdx = base + radius + rPlus1
+                for (position in radius until midEnd) {
+                    output[base + position] = ((table[ag ushr 16].toInt() and 255) shl 24) or
+                        ((table[rb ushr 16].toInt() and 255) shl 16) or
+                        ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
+                        (table[rb and 0xFFFF].toInt() and 255)
+                    val dropColor = input[dropIdx++]
+                    val addColor = input[addIdx++]
+                    rb += (addColor and LANES) - (dropColor and LANES)
+                    ag += ((addColor ushr 8) and LANES) - ((dropColor ushr 8) and LANES)
+                }
+                // 右边界：add 恒钳位到行尾像素，drop 严格在行内。
+                val lastColor = input[base + last]
+                val lastRb = lastColor and LANES
+                val lastAg = (lastColor ushr 8) and LANES
+                for (position in midEnd until last) {
+                    output[base + position] = ((table[ag ushr 16].toInt() and 255) shl 24) or
+                        ((table[rb ushr 16].toInt() and 255) shl 16) or
+                        ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
+                        (table[rb and 0xFFFF].toInt() and 255)
+                    val dropColor = input[dropIdx++]
+                    rb += lastRb - (dropColor and LANES)
+                    ag += lastAg - ((dropColor ushr 8) and LANES)
+                }
+                output[base + last] = ((table[ag ushr 16].toInt() and 255) shl 24) or
+                    ((table[rb ushr 16].toInt() and 255) shl 16) or
+                    ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
+                    (table[rb and 0xFFFF].toInt() and 255)
+            }
+            return
+        }
         for (line in 0 until height) {
             val base = line * width
             var rb = 0
@@ -215,19 +274,21 @@ internal object ModernBackdropBlur {
                     ((table[rb ushr 16].toInt() and 255) shl 16) or
                     ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
                     (table[rb and 0xFFFF].toInt() and 255)
-                val drop = position - radius
-                val add = position + radius + 1
-                val dropColor = input[base + (if (drop < 0) 0 else drop)]
-                val addColor = input[base + (if (add > last) last else add)]
-                rb += (addColor and LANES) - (dropColor and LANES)
-                ag += ((addColor ushr 8) and LANES) - ((dropColor ushr 8) and LANES)
+                if (position < last) {
+                    val drop = position - radius
+                    val add = position + rPlus1
+                    val dropColor = input[base + (if (drop < 0) 0 else drop)]
+                    val addColor = input[base + (if (add > last) last else add)]
+                    rb += (addColor and LANES) - (dropColor and LANES)
+                    ag += ((addColor ushr 8) and LANES) - ((dropColor ushr 8) and LANES)
+                }
             }
         }
     }
 
     /**
-     * 竖向一趟：按行推进、每列一组累加器，内存顺序访问（原实现逐列跨行跳读）。
-     * 每列的窗口和、钳位与商都与逐列实现相同，输出逐位不变。
+     * 竖向一趟：按行推进、每列交错存放 `[rb, ag]` 累加器使同一列位于同一缓存行；
+     * 首行初始化合并重复乘数且跳过末行无效累加，输出与原实现逐位不变。
      */
     private fun vertical(
         input: IntArray, output: IntArray, width: Int, height: Int, radius: Int,
@@ -235,33 +296,55 @@ internal object ModernBackdropBlur {
     ) {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Backdrop replaced")
         val last = height - 1
-        java.util.Arrays.fill(accumulators, 0, width * 2, 0)
-        for (offset in -radius..radius) {
-            val row = (if (offset < 0) 0 else if (offset > last) last else offset) * width
+        val topRepeat = radius + 1
+        var accIdx = 0
+        for (x in 0 until width) {
+            val color = input[x]
+            accumulators[accIdx++] = (color and LANES) * topRepeat
+            accumulators[accIdx++] = ((color ushr 8) and LANES) * topRepeat
+        }
+        for (offset in 1..radius) {
+            val row = (if (offset > last) last else offset) * width
+            accIdx = 0
             for (x in 0 until width) {
                 val color = input[row + x]
-                accumulators[x] += color and LANES
-                accumulators[width + x] += (color ushr 8) and LANES
+                accumulators[accIdx] += color and LANES
+                accumulators[accIdx + 1] += (color ushr 8) and LANES
+                accIdx += 2
             }
         }
-        for (y in 0 until height) {
+        val rPlus1 = radius + 1
+        for (y in 0 until last) {
             val outRow = y * width
             val drop = y - radius
-            val add = y + radius + 1
+            val add = y + rPlus1
             val dropRow = (if (drop < 0) 0 else drop) * width
             val addRow = (if (add > last) last else add) * width
+            accIdx = 0
             for (x in 0 until width) {
-                val rb = accumulators[x]
-                val ag = accumulators[width + x]
+                val rb = accumulators[accIdx]
+                val ag = accumulators[accIdx + 1]
                 output[outRow + x] = ((table[ag ushr 16].toInt() and 255) shl 24) or
                     ((table[rb ushr 16].toInt() and 255) shl 16) or
                     ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
                     (table[rb and 0xFFFF].toInt() and 255)
                 val dropColor = input[dropRow + x]
                 val addColor = input[addRow + x]
-                accumulators[x] = rb + (addColor and LANES) - (dropColor and LANES)
-                accumulators[width + x] = ag + ((addColor ushr 8) and LANES) - ((dropColor ushr 8) and LANES)
+                accumulators[accIdx] = rb + (addColor and LANES) - (dropColor and LANES)
+                accumulators[accIdx + 1] = ag + ((addColor ushr 8) and LANES) - ((dropColor ushr 8) and LANES)
+                accIdx += 2
             }
+        }
+        val lastRow = last * width
+        accIdx = 0
+        for (x in 0 until width) {
+            val rb = accumulators[accIdx]
+            val ag = accumulators[accIdx + 1]
+            output[lastRow + x] = ((table[ag ushr 16].toInt() and 255) shl 24) or
+                ((table[rb ushr 16].toInt() and 255) shl 16) or
+                ((table[ag and 0xFFFF].toInt() and 255) shl 8) or
+                (table[rb and 0xFFFF].toInt() and 255)
+            accIdx += 2
         }
     }
 }

@@ -672,11 +672,12 @@ public class LumenSlider @JvmOverloads constructor(
         val sy = lensY * Policy.stretchScaleAcross(band, maxStretch)
         val offset = fixed * (1f - along) + along * (w / 2f) * (1f - lensX)
         val pivotX = if (kotlin.math.abs(1f - sx) < 1e-5f) w / 2f else offset / (1f - sx)
-        if (sx != appliedScaleX || sy != appliedScaleY) {
+        if (sx != appliedScaleX || sy != appliedScaleY || pivotX != appliedPivotX) {
             trackLayer.pivotX = pivotX
             trackLayer.pivotY = height / 2f
             trackLayer.scaleX = sx
             trackLayer.scaleY = sy
+            appliedPivotX = pivotX
         }
         val fraction = position.value.coerceIn(0f, 1f)
         val knob = Policy.physicalX(fraction, trackStart, trackEnd, rtl)
@@ -721,12 +722,16 @@ public class LumenSlider @JvmOverloads constructor(
         if (showLabel || isFocused) invalidate()
     }
 
+    private var appliedPivotX = Float.NaN
+    private var fluentReleasedOnDetach = false
+
     private fun notifyMaterials() {
         skin?.notifyPositionChanged(this)
     }
 
     private fun invalidateAll() {
         appliedScaleX = Float.NaN
+        appliedPivotX = Float.NaN
         trackLayer.invalidate()
         thumb.invalidate()
         invalidate()
@@ -809,7 +814,9 @@ public class LumenSlider @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_UP -> {
                 // 跟踪的手指抬起时交给剩下的第一根手指，从它的位置继续相对拖动。
                 val up = event.actionIndex
-                if (event.getPointerId(up) == pointerId) {
+                if (event.pointerCount >= 2 && gesture.intent != SliderIntent.YIELD &&
+                    event.getPointerId(up) == pointerId
+                ) {
                     val next = if (up == 0) 1 else 0
                     pointerId = event.getPointerId(next)
                     downX = event.getX(next) ; downY = event.getY(next)
@@ -889,7 +896,10 @@ public class LumenSlider @JvmOverloads constructor(
         val snapped = Policy.snap(Policy.valueAt(clamped, range.from, range.to), range.from, range.to, range.step)
         val displayed = Policy.magnet(clamped, range.from, range.to, range.step, options.magnetStrength)
         val elapsed = (time - lastMoveTime) / 1000f
-        if (elapsed > 0f) velocity += ((displayed - lastDisplayed) / elapsed - velocity) * VELOCITY_SMOOTHING
+        if (elapsed >= MIN_VELOCITY_DT) {
+            val instant = ((displayed - lastDisplayed) / elapsed).coerceIn(-MAX_DRAG_VELOCITY, MAX_DRAG_VELOCITY)
+            velocity += (instant - velocity) * VELOCITY_SMOOTHING
+        }
         lastMoveTime = time
         lastDisplayed = displayed
         position.value = displayed
@@ -944,11 +954,25 @@ public class LumenSlider @JvmOverloads constructor(
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (fluentReleasedOnDetach && configured && !disposed) {
+            fluentReleasedOnDetach = false
+            installGroove()
+            applyMaterialOpacity()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         cancelInteraction()
         removeFrame()
         settleAll()
         applyVisuals()
+        if (fluent != null) {
+            fluent?.close()
+            fluent = null
+            fluentReleasedOnDetach = true
+        }
         super.onDetachedFromWindow()
     }
 
@@ -1205,11 +1229,13 @@ public class LumenSlider @JvmOverloads constructor(
                     handlePaint.color = Policy.withAlpha(handleColor, (110 + 110 * press).toInt())
                     canvas.drawRoundRect(handleRect, half, half, handlePaint)
                 }
-                val cx = if (thumbWidth > 0f) fillEnd else if (isRtl) fillEnd + h * .3f else fillEnd - h * .3f
-                // 高光收在填充的圆头形状之内：不溢进空槽，也不被矩形截断。
-                fillPath.rewind()
-                fillPath.addRoundRect(fillRect, r, r, Path.Direction.CW)
-                withClip(fillPath) { drawHighlight(this, cx) }
+                if (hdr && press > 0f && highlightPaint.shader != null) {
+                    val cx = if (thumbWidth > 0f) fillEnd else if (isRtl) fillEnd + h * .3f else fillEnd - h * .3f
+                    // 高光收在填充的圆头形状之内：不溢进空槽，也不被矩形截断。
+                    fillPath.rewind()
+                    fillPath.addRoundRect(fillRect, r, r, Path.Direction.CW)
+                    withClip(fillPath) { drawHighlight(this, cx) }
+                }
             }
             drawIcon(canvas, left, right)
         }
@@ -1430,6 +1456,8 @@ public class LumenSlider @JvmOverloads constructor(
         const val PRESS_REST = 1e-3f
         const val STRETCH_REST_PX = .1f
         const val VELOCITY_SMOOTHING = .6f
+        const val MIN_VELOCITY_DT = .004f
+        const val MAX_DRAG_VELOCITY = 25f
         const val RELEASE_STALE_MS = 100L
         val CHECKED_STATE = intArrayOf(android.R.attr.state_checked)
         val GROOVE_STATE = intArrayOf(android.R.attr.state_enabled)

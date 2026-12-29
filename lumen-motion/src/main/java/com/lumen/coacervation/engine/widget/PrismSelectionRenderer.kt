@@ -367,17 +367,21 @@ internal class PrismSelectionRenderer(private val density: Float) {
         val p = progress
         val options = options
         val shadowBitmap = shadow
-        if (p > 0f && options.shadowOpacity > 0f && shadowBitmap != null) {
-            shadowPaint.alpha = (options.shadowOpacity * p * 255f).roundToInt()
-            val sx = pill.width() / (shadowBitmap.width / shadowScale - shadowPad * 2f)
-            val sy = pill.height() / (shadowBitmap.height / shadowScale - shadowPad * 2f)
-            val offset = NavigationBarPrismPolicy.SHADOW_OFFSET_DP * density
-            shadowDst.set(pill.left - shadowPad * sx, pill.top - shadowPad * sy + offset,
-                pill.right + shadowPad * sx, pill.bottom + shadowPad * sy + offset)
-            // Outside the pill only: the shadow never darkens the pill's content.
-            canvas.withSave {
-                clipOutPath(pillPath)
-                drawBitmap(shadowBitmap, null, shadowDst, shadowPaint)
+        if (p > 0f && options.shadowOpacity > 0f && shadowBitmap != null && shadowScale > 0f) {
+            val shadowInnerWidth = shadowBitmap.width / shadowScale - shadowPad * 2f
+            val shadowInnerHeight = shadowBitmap.height / shadowScale - shadowPad * 2f
+            if (shadowInnerWidth > 0f && shadowInnerHeight > 0f) {
+                shadowPaint.alpha = (options.shadowOpacity * p * 255f).roundToInt()
+                val sx = pill.width() / shadowInnerWidth
+                val sy = pill.height() / shadowInnerHeight
+                val offset = NavigationBarPrismPolicy.SHADOW_OFFSET_DP * density
+                shadowDst.set(pill.left - shadowPad * sx, pill.top - shadowPad * sy + offset,
+                    pill.right + shadowPad * sx, pill.bottom + shadowPad * sy + offset)
+                // Outside the pill only: the shadow never darkens the pill's content.
+                canvas.withSave {
+                    clipOutPath(pillPath)
+                    drawBitmap(shadowBitmap, null, shadowDst, shadowPaint)
+                }
             }
         }
         if (p > 0f && options.pressedWashOpacity > 0f) {
@@ -389,7 +393,19 @@ internal class PrismSelectionRenderer(private val density: Float) {
         if (Build.VERSION.SDK_INT >= 33 && shader is PrismSelectionShaderApi33) {
             val bitmap = mask ?: return
             if (boundShaderMask !== bitmap || boundShaderMatrix != barToMask) {
-                shader.setMask(bitmap, barToMask)
+                val cached = instanceMaskShaderApi33
+                val resolved = if (cached is android.graphics.BitmapShader &&
+                    instanceMaskBitmap === bitmap && instanceMaskMatrix == barToMask
+                ) {
+                    cached
+                } else {
+                    shader.createMaskShader(bitmap, barToMask).also {
+                        instanceMaskShaderApi33 = it
+                        instanceMaskBitmap = bitmap
+                        instanceMaskMatrix.set(barToMask)
+                    }
+                }
+                shader.bindMaskShader(resolved)
                 boundShaderMask = bitmap
                 boundShaderMatrix.set(barToMask)
             }
@@ -441,7 +457,13 @@ internal class PrismSelectionRenderer(private val density: Float) {
     }
 
     fun release() {
+        val hadBoundMask = mask != null && boundShaderMask === mask
         if (boundShaderMask === mask) boundShaderMask = null
+        if (hadBoundMask && Build.VERSION.SDK_INT >= 33) {
+            (shaderApi33 as? PrismSelectionShaderApi33)?.clearMask()
+        }
+        instanceMaskShaderApi33 = null
+        instanceMaskBitmap = null
         mask = null
         shadow = null
         maskDirty = true
@@ -450,6 +472,10 @@ internal class PrismSelectionRenderer(private val density: Float) {
         iconCopies = emptyArray()
         signature = IntArray(0)
     }
+
+    private var instanceMaskShaderApi33: Any? = null
+    private var instanceMaskBitmap: Bitmap? = null
+    private val instanceMaskMatrix = Matrix()
 
     private fun now(): Long = AnimationUtils.currentAnimationTimeMillis()
 

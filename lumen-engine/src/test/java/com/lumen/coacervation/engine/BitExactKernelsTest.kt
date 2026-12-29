@@ -141,6 +141,79 @@ class BitExactKernelsTest {
             }
         }
     }
+
+    /** 融合单趟核（remap + illuminate + unpremultiply + fade）必须与分趟参考实现逐位一致。 */
+    @Test fun fusedRemapIlluminateUnpremultiplyFadeIsBitExact() {
+        val random = Random(20261229)
+        val tables = com.lumen.coacervation.engine.material.LensRemapTables()
+        val cases = listOf(
+            // (kind, illuminate, fade)
+            Triple(0, true, false),
+            Triple(0, false, true),
+            Triple(1, true, true),
+            Triple(1, false, false),
+            Triple(2, true, true),
+            Triple(4, true, false)
+        )
+        for ((kind, illuminate, fade) in cases) {
+            repeat(40) { idx ->
+                val dw = 1 + random.nextInt(96)
+                val dh = 1 + random.nextInt(48)
+                val margin = random.nextInt(12)
+                val sw = dw + 2 * margin
+                val sh = dh + 2 * margin
+                val strength = if (idx % 4 == 0) 0f else random.nextFloat() * 1.4f
+                val raw = image(random, sw, sh, kind)
+
+                // Reference sequential pipeline
+                val refPixels = raw.copyOf()
+                LensRefractionPolicy.premultiply(refPixels)
+                val refBlurred = ModernBackdropBlur.blurInto(refPixels, IntArray(refPixels.size), sw, sh, 4)
+                val refOut = IntArray(dw * dh)
+                LensRefractionPolicy.remap(refBlurred, sw, sh, margin, refOut, dw, dh, strength)
+                if (illuminate) LensRefractionPolicy.illuminate(refOut)
+                LensRefractionPolicy.unpremultiply(refOut)
+                val fadeWeights = if (fade) FloatArray(dh) { y -> (y + 0.5f) / dh } else null
+                if (fadeWeights != null) {
+                    for (y in 0 until dh) {
+                        val w = fadeWeights[y]
+                        for (x in 0 until dw) {
+                            val i = y * dw + x
+                            val c = refOut[i]
+                            refOut[i] = (c and 0x00ffffff) or (((c ushr 24) * w).toInt() shl 24)
+                        }
+                    }
+                }
+
+                // Fused single-pass pipeline
+                val fusedPixels = raw.copyOf()
+                val allOpaque = LensRefractionPolicy.premultiply(fusedPixels)
+                val fusedBlurred = ModernBackdropBlur.blurInto(fusedPixels, IntArray(fusedPixels.size), sw, sh, 4)
+                val fusedOut = IntArray(dw * dh)
+                LensRefractionPolicy.remapIlluminateUnpremultiplyFade(
+                    fusedBlurred, sw, sh, margin, fusedOut, dw, dh, strength, tables,
+                    illuminate = illuminate, allOpaque = allOpaque, fadeRowWeights = fadeWeights
+                )
+
+                assertArrayEquals("kind=$kind ill=$illuminate fade=$fade idx=$idx", refOut, fusedOut)
+            }
+        }
+    }
+
+    /** MicaPolicy.applyMaterial 批处理版本必须与单像素 materialPixel 逐位相同。 */
+    @Test fun micaApplyMaterialMatchesMaterialPixelBitForBit() {
+        val random = Random(42)
+        for (dark in listOf(false, true)) {
+            val recipe = com.lumen.coacervation.engine.fluent.MicaPolicy.resolve(
+                com.lumen.coacervation.engine.host.LumenMicaOptions(), dark, if (dark) 0xFF121212.toInt() else 0xFFF5F5F5.toInt()
+            )
+            val input = IntArray(96 * 96) { random.nextInt() }
+            val expected = IntArray(input.size) { com.lumen.coacervation.engine.fluent.MicaPolicy.materialPixel(input[it], recipe) }
+            val actual = input.copyOf()
+            com.lumen.coacervation.engine.fluent.MicaPolicy.applyMaterial(actual, recipe)
+            assertArrayEquals("dark=$dark", expected, actual)
+        }
+    }
 }
 
 /** 改写前 `ModernBackdropBlur` 的逐字副本（逐通道整数除法、逐列竖向趟）。 */

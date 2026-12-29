@@ -121,6 +121,11 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
             }
         }
 
+        fun prewarmPrism() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            if (SharedPrograms.prism == null) SharedPrograms.prism = PrismLensApi33.create()
+        }
+
         /** 进程级、仅主线程：持有不透明句柄（API 33 类型不出现在本 31+ 类的签名里）。 */
         private object SharedPrograms {
             var prism: Any? = null
@@ -170,6 +175,7 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
         private val prismSaturation = if (prism != null && prism.saturation != 1f)
             ColorMatrixColorFilter(ColorMatrix(PrismPolicy.saturationMatrix(prism.saturation))) else null
         val renderer = GlowChromeGlassApi31(pad, object : GlowChromeGlassApi31.Effects {
+            override val geometryDependent: Boolean = prismLens != null || lens != null || sampling.fadeEnabled
             override fun create(width: Int, height: Int, padding: Int, radiusPx: Float, opticalIntensity: Float,
                 stretchDirY: Float): RenderEffect = chain(width, height, padding, radiusPx, opticalIntensity, stretchDirY,
                 GlowChromeGlassApi31.DEFAULT_VARIANT)
@@ -190,9 +196,12 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
             var effect = blurFor(variant)
             if (prism != null) {
                 // Prism: blur → saturation → rounded-rect refraction. No frosted gain, no fade.
-                if (prismSaturation != null) effect = RenderEffect.createColorFilterEffect(prismSaturation, effect)
-                if (prismLens != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                // API 33+ folds saturation into PrismShaders.LENS to save one full offscreen GPU pass.
+                if (prismLens != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     effect = PrismLensApi33.effect(prismLens, effect, width, height, padding, radius, prism, density)
+                } else if (prismSaturation != null) {
+                    effect = RenderEffect.createColorFilterEffect(prismSaturation, effect)
+                }
                 return effect
             }
             if(options.material==LumenSurfaceMaterial.FROSTED&&lens==null&&!preserveBackdropColors) {

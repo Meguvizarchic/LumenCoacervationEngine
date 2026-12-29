@@ -146,7 +146,12 @@ public object ExpansionMotionPolicy {
         }
 
         fun step(dtSeconds: Float): Boolean {
-            val dt = dtSeconds.coerceIn(0f, MAX_STEP_SECONDS)
+            if (!p.isFinite() || !v.isFinite() || !target.isFinite()) {
+                p = if (target.isFinite()) target else 0f
+                v = 0f
+                return true
+            }
+            val dt = if (dtSeconds.isFinite()) dtSeconds.coerceIn(0f, MAX_STEP_SECONDS) else 0f
             // 长帧拆成不超过 MAX_SUBSTEP_SECONDS 的子步：半隐式欧拉在本刚度/阻尼下 dt≈0.05 时发散
             // （迭代矩阵特征值约 −1.006），低于 20fps 的设备上弹簧会越摆越大直至 NaN。
             // dt ≤ 1/60 时恰好一步，与修正前逐位一致。
@@ -157,7 +162,7 @@ public object ExpansionMotionPolicy {
             repeat(steps) {
                 v += (-stiffness * (p - target) - damping * v) * h
                 p += v * h
-                if (abs(p - target) < restP && abs(v) < restV) {
+                if (!p.isFinite() || !v.isFinite() || (abs(p - target) < restP && abs(v) < restV)) {
                     p = target
                     v = 0f
                     return true

@@ -31,6 +31,7 @@ import com.lumen.coacervation.engine.host.LumenSurfaceSampling
 import com.lumen.coacervation.engine.host.LumenSurfacePolicy
 import com.lumen.coacervation.engine.host.LumenSurfaceFadeDirection
 import com.lumen.coacervation.engine.runtime.LumenGraphicsCounters
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import java.util.WeakHashMap
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
@@ -546,9 +547,19 @@ internal class LiveBackdropSampler(
         inFlight = true
         val token = batchToken
         val measure = counters?.timingEnabled == true
-        worker.execute {
-            val ok = runCatching { batch.forEach { process(it, measure) } }.isSuccess
-            mainHandler.post { onBatchDone(token, batch, ok) }
+        try {
+            worker.execute {
+                val ok = try {
+                    for (i in 0 until batch.size) process(batch[i], measure)
+                    true
+                } catch (error: Throwable) {
+                    rethrowIfFatal(error, allowOom = true)
+                    false
+                }
+                mainHandler.post { onBatchDone(token, batch, ok) }
+            }
+        } catch (_: RejectedExecutionException) {
+            inFlight = false
         }
     }
 
@@ -625,9 +636,20 @@ internal class LiveBackdropSampler(
         val split = LensBatchSplit.secondHalf(splitGroups, splitCosts, LensBatchSplit.deviceProcessors)
         splitGroups.clear()
         if (!split) {
-            worker.execute {
-                val ok = runCatching { jobs.forEach { process(it, measure) } }.isSuccess
-                mainHandler.post { onBatchDone(token, jobs, ok) }
+            try {
+                worker.execute {
+                    val ok = try {
+                        for (i in 0 until jobs.size) process(jobs[i], measure)
+                        true
+                    } catch (error: Throwable) {
+                        rethrowIfFatal(error, allowOom = true)
+                        false
+                    }
+                    mainHandler.post { onBatchDone(token, jobs, ok) }
+                }
+            } catch (_: RejectedExecutionException) {
+                inFlight = false
+                return
             }
         } else {
             // 两半各自按下标从同一份 jobs 里取：离载下标已升序，不再为每批分配列表或装箱下标。
@@ -644,19 +666,31 @@ internal class LiveBackdropSampler(
             val remaining = AtomicInteger(2)
             val failed = AtomicBoolean(false)
             val half = { part: List<LensJob> ->
-                if (runCatching { part.forEach { process(it, measure) } }.isFailure) failed.set(true)
+                try {
+                    for (i in 0 until part.size) process(part[i], measure)
+                } catch (error: Throwable) {
+                    rethrowIfFatal(error, allowOom = true)
+                    failed.set(true)
+                }
                 if (remaining.decrementAndGet() == 0) mainHandler.post { onBatchDone(token, jobs, !failed.get()) }
             }
             // 线程对象在主线程上取得（启动标志由 close() 在主线程读取），转交则由第一条透镜线程完成：
             // 主线程每批只付一次 execute 的唤醒开销（2026-10-25 实测约 18µs/次），与拆分前相同。
             val secondExecutor = secondWorker
-            worker.execute {
-                val offloaded = try {
-                    secondExecutor.execute { half(secondJobs) }; true
-                } catch (_: RejectedExecutionException) { false }
-                // 第二条线程不可用（例如已随 close() 关闭）：整批照旧串行，只等这一半。
-                if (!offloaded) remaining.set(1)
-                half(if (offloaded) firstJobs else jobs)
+            try {
+                worker.execute {
+                    val offloaded = try {
+                        secondExecutor.execute { half(secondJobs) }; true
+                    } catch (_: RejectedExecutionException) { false }
+                    // 第二条线程不可用（例如已随 close() 关闭）：整批照旧串行，只等这一半。
+                    if (!offloaded) remaining.set(1)
+                    half(if (offloaded) firstJobs else jobs)
+                }
+            } catch (_: RejectedExecutionException) {
+                inFlight = false
+                secondJobsScratch.clear()
+                firstJobsScratch.clear()
+                return
             }
         }
         repeat(jobs.size) { counters?.softwareRequested() }
@@ -678,7 +712,10 @@ internal class LiveBackdropSampler(
                 if (view == null || !view.isAttachedToWindow) { entry.release(); entries.removeKey(entries.orderKey(index)); continue }
                 if (!view.isShown || view.coordinateView.rootView !== content.rootView) { entry.valid = false; entry.cadence.discardPending(); continue }
                 if (entry.cadence.remainingMs(now, entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS) > 0L) continue
-                val prepared = try { prepare(view, entry, contentGlobalValid) } catch (_: Throwable) { return null }
+                val prepared = try { prepare(view, entry, contentGlobalValid) } catch (error: Throwable) {
+                    rethrowIfFatal(error, allowOom = true)
+                    return null
+                }
                 if (prepared) {
                     plans += entry
                     planViews += view
@@ -687,7 +724,12 @@ internal class LiveBackdropSampler(
         } finally { entries.endTraversal() }
         if (plans.isEmpty()) return emptyList()
         val started=if(counters?.timingEnabled==true)System.nanoTime()else 0L
-        val result=runCatching { capture(content, plans, planViews) }.getOrNull()
+        val result = try {
+            capture(content, plans, planViews)
+        } catch (error: Throwable) {
+            rethrowIfFatal(error, allowOom = true)
+            null
+        }
         if(started!=0L)counters?.recordingTimed(System.nanoTime()-started)
         if (result != null) for (index in plans.indices) plans[index].cadence.sampled(now)
         // 不跨批持有表面或 View：作业已各自带走所需的引用。
@@ -1071,20 +1113,7 @@ internal class LiveBackdropSampler(
         return true
     }
 
-    fun rawShader(view: View,level: Int=0): Shader? {
-        val target = viewTargets[view] ?: return null
-        return rawShader(target,level)
-    }
-    fun rawShader(view: LumenSurfaceTarget,level: Int=0): Shader? {
-        val entry=entries[view]?:return null
-        if(!isActive||!entry.valid||entry.raw==null)return null
-        return when(level){1->entry.weakShader?:entry.shader;2->entry.strongShader?:entry.shader;else->entry.shader}?.also {it.setLocalMatrix(null)}
-    }
     /** Last allocated/recorded bounds, written into caller-owned buffers without allocating on draw. */
-    fun samplingBounds(view: View,recorded: RectF,materialized: RectF): Boolean {
-        val target = viewTargets[view] ?: return false
-        return samplingBounds(target,recorded,materialized)
-    }
     fun samplingBounds(view: LumenSurfaceTarget,recorded: RectF,materialized: RectF): Boolean {
         val entry=entries[view]?:return false
         if(!entry.valid||entry.sampleWidth==0)return false
@@ -1092,14 +1121,8 @@ internal class LiveBackdropSampler(
         materialized.set(0f,0f,if(entry.raw!=null)entry.sampleWidth.toFloat()else entry.outWidth.toFloat(),if(entry.raw!=null)entry.sampleHeight.toFloat()else entry.outHeight.toFloat())
         return true
     }
-    fun rawScale(view: View): Float = viewTargets[view]?.let { rawScale(it) }?:1f
-    fun rawMargin(view: View): Float = viewTargets[view]?.let { rawMargin(it) }?:0f
-    fun rawWidth(view: View): Float = viewTargets[view]?.let { rawWidth(it) }?:0f
-    fun rawHeight(view: View): Float = viewTargets[view]?.let { rawHeight(it) }?:0f
     fun rawScale(view: LumenSurfaceTarget): Float = entries[view]?.scale?.toFloat()?:1f
     fun rawMargin(view: LumenSurfaceTarget): Float = entries[view]?.let {(it.margin*it.scale).toFloat()}?:0f
-    fun rawWidth(view: LumenSurfaceTarget): Float = entries[view]?.sampleWidth?.toFloat()?:0f
-    fun rawHeight(view: LumenSurfaceTarget): Float = entries[view]?.sampleHeight?.toFloat()?:0f
 
     /** 内存压力/后台：丢掉全部位图，恢复后首帧重采样。在飞的批次回来时按令牌作废。 */
     fun releaseAll() {
@@ -1138,10 +1161,13 @@ internal class LiveBackdropSampler(
          */
         const val CLUSTER_PAD_PX = 2
 
+        /** 后台线程复用的渐隐行权缓冲（每条透镜线程一份，避免逐帧分配）。 */
+        val fadeRowScratch = ThreadLocal<FloatArray>()
+
         /**
          * 后台部分：回放录制、取像素、模糊与透镜重映射。只碰作业自带的对象，不碰实例状态、
          * View 或纹理。步骤与旧的主线程实现逐一对应（清空 → 按同一变换画内容 → 取像素 →
-         * 预乘 → 模糊 → 重映射 → 提亮 → 解预乘），只是画内容那一步从直接绘制换成了回放录制。
+         * 预乘 → 模糊 → 融合重映射/提亮/解预乘/渐隐），输出与分趟实现逐位相同。
          */
         @WorkerThread
         fun process(job: LensJob, measure: Boolean) {
@@ -1175,49 +1201,72 @@ internal class LiveBackdropSampler(
             }
             if(job.raw!=null){
                 job.pixels.copyInto(job.out)
-                fun filter(radius: Int,destination: IntArray?) {
-                    if(destination==null)return
-                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Sampler closed")
-                    job.out.copyInto(job.pixels);LensRefractionPolicy.premultiply(job.pixels)
-                    val result=if(radius==0)job.pixels else ModernBackdropBlur.blurInto(job.pixels,job.scratch,job.sampleWidth,job.sampleHeight,radius)
-                    result.copyInto(destination);LensRefractionPolicy.unpremultiply(destination)
+                val weakDst = job.weakPixels
+                val strongDst = job.strongPixels
+                if (weakDst != null || strongDst != null) {
+                    val allOpaque = LensRefractionPolicy.premultiply(job.pixels)
+                    if (weakDst != null && strongDst != null) {
+                        // 用 strongDst 暂存已预乘输入，避免第二档重复拷贝 + 重复 premultiply。
+                        job.pixels.copyInto(strongDst)
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException("Sampler closed")
+                        val weakRes = if (job.weakRadius == 0) job.pixels
+                            else ModernBackdropBlur.blurInto(job.pixels, job.scratch, job.sampleWidth, job.sampleHeight, job.weakRadius)
+                        weakRes.copyInto(weakDst)
+                        if (!allOpaque) LensRefractionPolicy.unpremultiply(weakDst)
+                        strongDst.copyInto(job.pixels)
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException("Sampler closed")
+                        val strongRes = if (job.strongRadius == 0) job.pixels
+                            else ModernBackdropBlur.blurInto(job.pixels, job.scratch, job.sampleWidth, job.sampleHeight, job.strongRadius)
+                        strongRes.copyInto(strongDst)
+                        if (!allOpaque) LensRefractionPolicy.unpremultiply(strongDst)
+                    } else if (weakDst != null) {
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException("Sampler closed")
+                        val weakRes = if (job.weakRadius == 0) job.pixels
+                            else ModernBackdropBlur.blurInto(job.pixels, job.scratch, job.sampleWidth, job.sampleHeight, job.weakRadius)
+                        weakRes.copyInto(weakDst)
+                        if (!allOpaque) LensRefractionPolicy.unpremultiply(weakDst)
+                    } else if (strongDst != null) {
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException("Sampler closed")
+                        val strongRes = if (job.strongRadius == 0) job.pixels
+                            else ModernBackdropBlur.blurInto(job.pixels, job.scratch, job.sampleWidth, job.sampleHeight, job.strongRadius)
+                        strongRes.copyInto(strongDst)
+                        if (!allOpaque) LensRefractionPolicy.unpremultiply(strongDst)
+                    }
                 }
-                filter(job.weakRadius,job.weakPixels);filter(job.strongRadius,job.strongPixels)
                 return
             }
-            LensRefractionPolicy.premultiply(job.pixels)
+            val allOpaque = LensRefractionPolicy.premultiply(job.pixels)
             val blurred = if (job.blurRadius == 0) job.pixels else ModernBackdropBlur.blurInto(
                 job.pixels, job.scratch, job.sampleWidth, job.sampleHeight, job.blurRadius
             )
-            LensRefractionPolicy.remap(
+            val profile = job.profile
+            val fadeRowWeights = if (profile?.fadeEnabled == true) {
+                val reverse = profile.fadeDirection == LumenSurfaceFadeDirection.BOTTOM_TO_TOP
+                val existing = fadeRowScratch.get()
+                val weights = if (existing != null && existing.size >= job.outHeight) existing
+                    else FloatArray(job.outHeight).also(fadeRowScratch::set)
+                for (y in 0 until job.outHeight) {
+                    weights[y] = LumenSurfacePolicy.fade((y + 0.5f) / job.outHeight, profile.fadeHold, profile.fadeEnd, reverse, profile.fadeCurve)
+                }
+                weights
+            } else null
+            LensRefractionPolicy.remapIlluminateUnpremultiplyFade(
                 blurred, job.sampleWidth, job.sampleHeight, job.margin,
                 job.out, job.outWidth, job.outHeight,
-                if (job.profile?.refractionEnabled == false) 0f else job.profile?.refractionStrength ?: 1f,
-                job.remapTables
+                if (profile?.refractionEnabled == false) 0f else profile?.refractionStrength ?: 1f,
+                job.remapTables,
+                illuminate = !job.preserveBackdropColors,
+                allOpaque = allOpaque,
+                fadeRowWeights = fadeRowWeights
             )
-            if (!job.preserveBackdropColors) LensRefractionPolicy.illuminate(job.out)
-            LensRefractionPolicy.unpremultiply(job.out)
-            val profile = job.profile
-            if (profile?.fadeEnabled == true) {
-                val reverse = profile.fadeDirection == LumenSurfaceFadeDirection.BOTTOM_TO_TOP
-                for (y in 0 until job.outHeight) {
-                    val weight = LumenSurfacePolicy.fade((y + 0.5f) / job.outHeight, profile.fadeHold, profile.fadeEnd, reverse, profile.fadeCurve)
-                    for (x in 0 until job.outWidth) {
-                        val i = y * job.outWidth + x
-                        val c = job.out[i]
-                        job.out[i] = (c and 0x00ffffff) or (((c ushr 24) * weight).toInt() shl 24)
-                    }
-                }
-            }
         }
     }
 
     fun close() {
         if (closed) return
         closed = true
-        mainHandler.removeCallbacks(trailingSample)
+        mainHandler.removeCallbacksAndMessages(null)
         trailingPosted = false
-        mainHandler.removeCallbacks(reblur)
         reblurPosted = false
         releaseAll()
         if (workerStarted) worker.shutdownNow()

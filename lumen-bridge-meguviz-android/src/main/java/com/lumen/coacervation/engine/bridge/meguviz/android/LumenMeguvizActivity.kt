@@ -16,10 +16,12 @@ import android.os.Looper
 import androidx.core.content.OnConfigurationChangedProvider
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.lumen.coacervation.engine.host.LumenSurfaceSession
 import com.lumen.coacervation.engine.host.LumenSurfaceSessionOptions
 import com.lumen.coacervation.engine.model.LumenPalette
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.android.window.WindowSession
@@ -31,7 +33,7 @@ private val opened = WeakHashMap<Activity, WeakReference<LumenSurfaceSession>>()
 private val windowSessions = WeakHashMap<Activity, WeakReference<WindowSession>>()
 
 /** 窗口会话的命名空间：只读观察，不占用窗口。 */
-internal const val WINDOW_NAMESPACE = "lumen"
+private const val WINDOW_NAMESPACE = "lumen"
 
 /**
  * 一行接入：在本 Activity 的窗口上打开 MeguvizAndroid 窗口会话（只观察，`Permission.OBSERVE`），交给 Activity 生命周期，
@@ -41,7 +43,8 @@ internal const val WINDOW_NAMESPACE = "lumen"
  *   参数与第一次不同时抛 [IllegalStateException]，不会悄悄忽略新参数。
  * - **配色**：[palette] 为 null 时取当前深浅色的 `LumenPalette.neutral`，Activity 自己处理 `uiMode` 变化（不重建）时
  *   自动更新配色；显式传入的配色不会被改写。
- * - **生命周期**：Activity 销毁时 Meguviz 关闭窗口会话，Lumen 会话随之关闭；宿主提前 `close()` 会话也安全。
+ * - **生命周期与可见性**：Activity 销毁时 Meguviz 关闭窗口会话，Lumen 会话随之关闭；宿主提前 `close()` 会话也安全。
+ *   同时通过 [LifecycleOwner] 自动跟随 `ON_STOP` / `ON_START` 驱动 `session.pause()` / `session.resume()`（已关闭或由宿主手工暂停的会话不会被误恢复）。
  * - **误用直接报错**：非主线程、Activity 已销毁、Activity 不是 [LifecycleOwner]（例如裸 `android.app.Activity`）时抛异常，
  *   不会返回一个没人关闭的会话。
  *
@@ -70,38 +73,124 @@ public fun Activity.openLumenSurfaces(
         if (!previous.lifecycle().isClosed) previous.close()
     }
     val meguviz = WindowSession.open(window, this, WINDOW_NAMESPACE, WindowSession.Permission.OBSERVE)
+    var session: LumenSurfaceSession? = null
+    val provider = this as? OnConfigurationChangedProvider
+    var configListener: Consumer<Configuration>? = null
+    var configOwned = false
+    var visibilityObserver: LifecycleEventObserver? = null
+    var visibilityOwned = false
     try {
         LifecycleAdapters.bindWindow(owner, meguviz)
-        var night = isNight(resources.configuration)
-        val session = meguviz.openLumenSurfaces(this, palette ?: LumenPalette.neutral(night), options)
+        var night = resources.configuration.isUiInNightMode
+        val created = meguviz.openLumenSurfaces(this, palette ?: LumenPalette.neutral(night), options)
+        session = created
         val activity = this
-        opened[activity] = WeakReference(session)
+        opened[activity] = WeakReference(created)
         windowSessions[activity] = WeakReference(meguviz)
-        requests[session] = request
+        requests[created] = request
         meguviz.own(Registration(meguviz.dispatcher()) {
-            if (opened[activity]?.get() === session) opened.remove(activity)
+            if (opened[activity]?.get() === created) opened.remove(activity)
             if (windowSessions[activity]?.get() === meguviz) windowSessions.remove(activity)
-            requests.remove(session)
+            requests.remove(created)
         })
-        val provider = this as? OnConfigurationChangedProvider
+        val coordinator = SessionVisibilityCoordinator(
+            isClosed = { created.isClosed },
+            isPaused = { created.diagnostics().paused },
+            pause = { created.pause() },
+            resume = { created.resume() },
+            onClosed = {
+                if (!meguviz.lifecycle().isClosed) meguviz.close()
+            }
+        )
+        owner.lifecycle.addObserver(coordinator)
+        visibilityObserver = coordinator
+        meguviz.own(Registration(meguviz.dispatcher()) { owner.lifecycle.removeObserver(coordinator) })
+        visibilityOwned = true
         if (palette == null && provider != null) {
             val follow = Consumer<Configuration> { configuration ->
-                val now = isNight(configuration)
-                if (now != night && !session.isClosed) { night = now; session.updatePalette(LumenPalette.neutral(now)) }
+                if (created.isClosed) {
+                    if (!meguviz.lifecycle().isClosed) meguviz.close()
+                    return@Consumer
+                }
+                val now = configuration.isUiInNightMode
+                if (now != night) {
+                    night = now
+                    created.updatePalette(LumenPalette.neutral(now))
+                }
             }
             provider.addOnConfigurationChangedListener(follow)
+            configListener = follow
             meguviz.own(Registration(meguviz.dispatcher()) { provider.removeOnConfigurationChangedListener(follow) })
+            configOwned = true
         }
-        return session
-    } catch (failure: RuntimeException) {
+        return created
+    } catch (failure: Throwable) {
+        var primary = failure
+        if (!visibilityOwned && visibilityObserver != null) {
+            try {
+                owner.lifecycle.removeObserver(visibilityObserver)
+            } catch (cleanup: Throwable) {
+                primary = combineBridgeFailure(primary, cleanup)
+            }
+        }
+        if (!configOwned && configListener != null && provider != null) {
+            try {
+                provider.removeOnConfigurationChangedListener(configListener)
+            } catch (cleanup: Throwable) {
+                primary = combineBridgeFailure(primary, cleanup)
+            }
+        }
+        session?.let {
+            if (opened[this]?.get() === it) opened.remove(this)
+            requests.remove(it)
+        }
         if (windowSessions[this]?.get() === meguviz) windowSessions.remove(this)
-        meguviz.close()
-        throw failure
+        try {
+            if (!meguviz.lifecycle().isClosed) meguviz.close()
+        } catch (cleanup: Throwable) {
+            primary = combineBridgeFailure(primary, cleanup)
+        }
+        throw primary
+    }
+}
+
+/**
+ * 跟随宿主 [Lifecycle] 的 `ON_STOP` / `ON_START` 自动暂停与恢复 Lumen 会话：
+ * - 仅在会话未关闭且当前未暂停时由本观察者暂停，并仅在由本观察者暂停时恢复，不覆写宿主手工 `pause()`；
+ * - 若宿主已手工 `close()` 会话，后续生命周期回调立即收尾并通知宿主关闭关联的只读观察 `WindowSession`。
+ */
+internal class SessionVisibilityCoordinator(
+    private val isClosed: () -> Boolean,
+    private val isPaused: () -> Boolean,
+    private val pause: () -> Unit,
+    private val resume: () -> Unit,
+    private val onClosed: () -> Unit
+) : LifecycleEventObserver {
+    private var pausedByLifecycle = false
+
+    override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+        if (isClosed()) {
+            pausedByLifecycle = false
+            onClosed()
+            return
+        }
+        when (event) {
+            Lifecycle.Event.ON_STOP -> {
+                if (!isPaused()) {
+                    pausedByLifecycle = true
+                    pause()
+                }
+            }
+            Lifecycle.Event.ON_START -> {
+                if (pausedByLifecycle) {
+                    pausedByLifecycle = false
+                    if (!isClosed()) resume()
+                }
+            }
+            else -> Unit
+        }
     }
 }
 
 private data class Request(val palette: LumenPalette?, val options: LumenSurfaceSessionOptions)
 private val requests = WeakHashMap<LumenSurfaceSession, Request>()
-
-private fun isNight(configuration: Configuration): Boolean =
-    configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES

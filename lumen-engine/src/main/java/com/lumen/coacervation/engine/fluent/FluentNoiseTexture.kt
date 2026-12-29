@@ -27,8 +27,6 @@ internal object FluentNoiseTexture {
     private var bitmap: Bitmap? = null
     private var references = 0
 
-    val referenceCount: Int get() = references
-
     fun acquire(): Bitmap {
         checkMain()
         val current = bitmap ?: Bitmap.createBitmap(pixels(SEED), SIZE, SIZE, Bitmap.Config.ARGB_8888).also { bitmap = it }

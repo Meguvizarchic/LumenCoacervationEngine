@@ -101,6 +101,9 @@ public class GlowFloatingChrome(
         checkEngine()
         true
     }
+    private val windowFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+        if (!disposed && hasFocus && probeDirty) requestProbe()
+    }
     /** API 31：栏下内容变了就让栏重录，栏的玻璃才会换滤镜（[FilteredLayerRefresh]）。 */
     private val contentInvalidated = Runnable {
         // 每帧可能被调用多次：按下标遍历，不分配迭代器。
@@ -173,14 +176,21 @@ public class GlowFloatingChrome(
         unobserve()
         probe.close()
         val glow = engine()
-        for (surface in surfaces) {
+        for (i in 0 until surfaces.size) {
+            val surface = surfaces[i]
             surface.host.removeOnLayoutChangeListener(hostLayoutListener)
             surface.animator?.cancel()
             surface.animator = null
             glow?.setSurfaceLegibility(surface.host, null)
-            surface.companions.forEach { glow?.setSurfaceLegibility(it, null) }
+            for (j in 0 until surface.companions.size) {
+                val companion = surface.companions[j]
+                glow?.setSurfaceLegibility(companion, null)
+            }
             glow?.setSurfaceBackdrop(surface.host, null)
-            surface.companions.forEach { companion -> glow?.setSurfaceBackdrop(companion, null) }
+            for (j in 0 until surface.companions.size) {
+                val companion = surface.companions[j]
+                glow?.setSurfaceBackdrop(companion, null)
+            }
         }
         if (lastEngine !== glow) clearBackdrops(lastEngine)
         target.onContentInvalidated = null
@@ -199,21 +209,30 @@ public class GlowFloatingChrome(
     private fun observe() {
         if (disposed) return
         val observer = target.viewTreeObserver
-        if (observed === observer && observer.isAlive) return
+        if (!observer.isAlive) return
+        if (observed === observer) return
         unobserve()
         observer.addOnScrollChangedListener(scrollListener)
         observer.addOnGlobalLayoutListener(layoutListener)
         observer.addOnPreDrawListener(preDrawListener)
+        observer.addOnWindowFocusChangeListener(windowFocusListener)
         observed = observer
     }
 
     private fun unobserve() {
-        val observer = observed ?: return
+        val observer = observed
         observed = null
-        if (!observer.isAlive) return
+        detachObserver(observer)
+        val current = target.viewTreeObserver
+        if (current !== observer) detachObserver(current)
+    }
+
+    private fun detachObserver(observer: ViewTreeObserver?) {
+        if (observer == null || !observer.isAlive) return
         observer.removeOnScrollChangedListener(scrollListener)
         observer.removeOnGlobalLayoutListener(layoutListener)
         observer.removeOnPreDrawListener(preDrawListener)
+        observer.removeOnWindowFocusChangeListener(windowFocusListener)
     }
 
     /** 栏的位置（含平移）换算到 [target] 局部坐标，同步给溶解层。返回栏相对内容的几何是否真的变了。 */
@@ -286,7 +305,8 @@ public class GlowFloatingChrome(
         lastDescendantBackdrop = descendantBackdrop
         if (engineChanged) {
             // 新引擎不认识旧补偿：先整体撤到中性，再由新一轮探测决定。
-            for (surface in surfaces) {
+            for (i in 0 until surfaces.size) {
+                val surface = surfaces[i]
                 surface.animator?.cancel()
                 surface.animator = null
                 surface.goal = GlowLegibility.NEUTRAL
@@ -307,15 +327,29 @@ public class GlowFloatingChrome(
         if (enabled) {
             target.contentCaptureEnabled = true
             target.onContentInvalidated = contentInvalidated.takeIf { FilteredLayerRefresh.required() }
-            for (surface in surfaces) glow?.setSurfaceBackdrop(surface.host, target)
+            for (i in 0 until surfaces.size) {
+                val surface = surfaces[i]
+                glow?.setSurfaceBackdrop(surface.host, target)
+            }
             val companionTarget = target.takeIf { glow?.supportsDescendantSurfaceBackdrop == true }
-            for (surface in surfaces) for (companion in surface.companions) {
-                glow?.setSurfaceBackdrop(companion, companionTarget)
+            for (i in 0 until surfaces.size) {
+                val companions = surfaces[i].companions
+                for (j in 0 until companions.size) {
+                    val companion = companions[j]
+                    glow?.setSurfaceBackdrop(companion, companionTarget)
+                }
             }
         } else {
-            for (surface in surfaces) glow?.setSurfaceBackdrop(surface.host, null)
-            for (surface in surfaces) for (companion in surface.companions) {
-                glow?.setSurfaceBackdrop(companion, null)
+            for (i in 0 until surfaces.size) {
+                val surface = surfaces[i]
+                glow?.setSurfaceBackdrop(surface.host, null)
+            }
+            for (i in 0 until surfaces.size) {
+                val companions = surfaces[i].companions
+                for (j in 0 until companions.size) {
+                    val companion = companions[j]
+                    glow?.setSurfaceBackdrop(companion, null)
+                }
             }
             target.onContentInvalidated = null
             target.contentCaptureEnabled = false
@@ -323,9 +357,13 @@ public class GlowFloatingChrome(
     }
 
     private fun clearBackdrops(glow: GlowEngine?) {
-        for (surface in surfaces) {
+        for (i in 0 until surfaces.size) {
+            val surface = surfaces[i]
             glow?.setSurfaceBackdrop(surface.host, null)
-            for (companion in surface.companions) glow?.setSurfaceBackdrop(companion, null)
+            for (j in 0 until surface.companions.size) {
+                val companion = surface.companions[j]
+                glow?.setSurfaceBackdrop(companion, null)
+            }
         }
     }
 

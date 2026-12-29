@@ -444,6 +444,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 } else -1
                 val target = gesture.finish(false, displayedPosition, releaseIndex, count)
                 if (event.eventTime - lastMoveTime > 100L) { offsetVelocityX = 0f; offsetVelocityY = 0f }
+                val releaseGeneration = pressGeneration
                 if (scrubbing) {
                     val velocity = if (event.eventTime - lastMoveTime > 100L) 0f else scrubVelocity
                     onScrubEnd?.invoke(target ?: selected, velocity)
@@ -453,7 +454,7 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 // 提交与否按"按下那一刻"的选中项判读：跟随者可能在 onScrubEnd 里已经把 selected 同步成
                 // 目标段，再拿当前值比较就会漏掉这次提交，宿主下一次点按因此被吞掉。
                 if (target != null && target != gestureSelected) onSelect?.invoke(target)
-                if (target != null) {
+                if (target != null && releaseGeneration == pressGeneration) {
                     selected = target
                     pagerPosition = selected.toFloat()
                     syncSelectionAccessibility(announce = target != gestureSelected)
@@ -464,8 +465,10 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                 // 整条祖先链逐层放行：中间某一层已是 false 时向上传播会早退，卡在 true 的高层祖先
                 // 会让下一次在别处开始的手势滚不动。
                 requestAncestorsDisallowIntercept(false)
-                animatePress(0f)
-                reboundTo(pagerPosition, previous)
+                if (releaseGeneration == pressGeneration && isAttachedToWindow) {
+                    animatePress(0f)
+                    reboundTo(pagerPosition, previous)
+                }
             }
             MotionEvent.ACTION_CANCEL -> cancelTouch()
         }
@@ -510,14 +513,15 @@ class LumenSegmentScrubBar(context: Context, attrs: AttributeSet?) : FrameLayout
                     val seconds = it.animatedFraction * NavigationBarMotion.SPRING_DURATION_MS / 1000f
                     press = spring.value(seconds).coerceIn(0f, 1f)
                     pressVelocity = spring.velocity(seconds)
-                    applyVisuals()
+                    if (reboundAnimator?.isRunning != true) applyVisuals()
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (token != pressGeneration) return
                     pressAnimator = null; press = target; pressVelocity = 0f
-                    applyVisuals(); after?.invoke()
+                    if (reboundAnimator?.isRunning != true) applyVisuals()
+                    after?.invoke()
                 }
             })
         }

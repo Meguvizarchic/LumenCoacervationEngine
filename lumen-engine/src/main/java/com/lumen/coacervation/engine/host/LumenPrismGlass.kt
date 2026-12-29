@@ -32,12 +32,13 @@ import com.lumen.coacervation.engine.runtime.MaterialOpacityPolicy
  * 外阴影画在边界之外，祖先需要 `clipChildren = false`。
  */
 @MainThread
-public class LumenPrismGlass @JvmOverloads constructor(
+public class LumenPrismGlass private constructor(
     view: View,
     palette: LumenPalette,
-    options: LumenPrismOptions = LumenPrismOptions(),
-    session: LumenSurfaceSession? = null,
-    source: View? = null
+    options: LumenPrismOptions,
+    session: LumenSurfaceSession?,
+    source: View?,
+    contentSource: LumenContentSource?
 ) : AutoCloseable, LumenMaterialOpacityTarget {
     private val lease = DrawOnlyBackdropLease(view, session, source, observeWindowFocus = false) { refreshPolicy() }
     private val binding: LumenSurfaceBinding? get() = lease.binding
@@ -46,8 +47,31 @@ public class LumenPrismGlass @JvmOverloads constructor(
     private var options = options
     private var materialOpacity = 1f
     private var legibility = LumenMaterialLegibility.AUTO
+    private var backendListener: ((LumenSurfaceBackend) -> Unit)? = null
     private var closed = false
     public val isClosed: Boolean get() = closed
+
+    @JvmOverloads
+    public constructor(
+        view: View,
+        palette: LumenPalette,
+        options: LumenPrismOptions = LumenPrismOptions(),
+        session: LumenSurfaceSession? = null,
+        source: View? = null
+    ) : this(view, palette, options, session, source, contentSource = null)
+
+    /**
+     * 使用自定义 [LumenContentSource]（含 [LumenVersionedContentSource] / [LumenViewportContentSource]）的棱镜玻璃，
+     * 无需宿主再维护 overlay 代理视图即可直接共享版本化内容源。
+     */
+    @JvmOverloads
+    public constructor(
+        view: View,
+        palette: LumenPalette,
+        options: LumenPrismOptions = LumenPrismOptions(),
+        session: LumenSurfaceSession?,
+        contentSource: LumenContentSource
+    ) : this(view, palette, options, session, source = null, contentSource = contentSource)
 
     private val original: Drawable? = view.background
     /** Installed directly as the background (no wrapper), so its invalidations always reach the View. */
@@ -64,15 +88,28 @@ public class LumenPrismGlass @JvmOverloads constructor(
     init {
         checkMain()
         require(source !== view) { "The prism source must not be the glass view itself" }
+        require(contentSource == null || contentSource.coordinateView !== view) {
+            "The prism source must not be the glass view itself"
+        }
+        lease.contentSource = contentSource
         drawable.configure(options, palette)
         replaceBackground(view, drawable)
         lease.start(view)
         refreshPolicy()
     }
 
+    /** 监听采样后端切换（仅在后端变化时异步派发至主线程，替代逐帧轮询 [diagnostics]）。 */
+    public fun setBackendListener(listener: ((LumenSurfaceBackend) -> Unit)?) {
+        if (closed) return
+        checkMain()
+        backendListener = listener
+        binding?.setBackendListener(listener)
+    }
+
     public fun update(value: LumenPrismOptions) {
         if (closed) return
         checkMain()
+        if (value == options && !lease.isBindRejected) return
         options = value
         lease.clearRejection()
         // One session call: the GPU glass is rebuilt at most once per update.
@@ -112,6 +149,7 @@ public class LumenPrismGlass @JvmOverloads constructor(
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
+        if (value == palette) return
         palette = value
         drawable.configure(options, value)
     }
@@ -144,6 +182,7 @@ public class LumenPrismGlass @JvmOverloads constructor(
         if (closed) return
         checkMain()
         closed = true
+        backendListener = null
         lease.close()
         lease.hostView?.let { view ->
             if (view.background === drawable) replaceBackground(view, original)
@@ -157,11 +196,18 @@ public class LumenPrismGlass @JvmOverloads constructor(
         val base = PrismPolicy.policyFallback(options, lease.lowRamDevice, lease.isPowerSaveMode)
         if (PrismPolicy.releasesBackdrop(base)) {
             lease.release()
+        } else if (lease.contentSource != null) {
+            lease.ensureContentSource { owner, custom ->
+                owner.bindSourceDrawOnly(view, surfaceOptions(), custom, preserveBackdropColors = true,
+                    prism = PrismPolicy.recipe(options))
+            }
+            binding?.setBackendListener(backendListener)
         } else {
             lease.ensure { owner, content ->
                 owner.bindViewDrawOnly(view, surfaceOptions(), content, preserveBackdropColors = true,
                     prism = PrismPolicy.recipe(options))
             }
+            binding?.setBackendListener(backendListener)
         }
         val reason = if (base == LumenPrismFallbackReason.NONE && binding == null) LumenPrismFallbackReason.NO_BACKDROP else base
         drawable.setPolicy(reason)

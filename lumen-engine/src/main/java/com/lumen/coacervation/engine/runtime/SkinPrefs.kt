@@ -33,21 +33,6 @@ internal object SkinPrefs {
     internal val PREF_FILE: String get() = LumenEngine.config.storage.skinPreferences
 
     /**
-     * 设置存储迁移只导出已稳定确认的选择；进程在 Liquid 两阶段激活中断时，
-     * 按既有恢复语义回到 Material You，避免把 pending 尝试跨构建放大。
-     */
-    fun readStableForMigration(context: Context): SkinPreferenceState {
-        val preferences = runCatching { preferences(context) }.getOrNull()
-            ?: return SkinPreferenceState.MATERIAL_DEFAULT
-        val decoded = runCatching {
-            SkinPreferenceCodec.decode(preferences.all.toMap())
-        }.getOrNull() ?: return SkinPreferenceState.MATERIAL_DEFAULT
-        if (decoded.needsRepair) return SkinPreferenceState.MATERIAL_DEFAULT
-        return decoded.state.takeUnless { it.isLiquidPending }
-            ?: SkinPreferenceState.MATERIAL_DEFAULT
-    }
-
-    /**
      * 读取并修复皮肤状态。
      *
      * [currentLiquidRendererVersion] 为 null 表示当前版本尚未开放 Liquid renderer（M0）；此时
@@ -57,9 +42,9 @@ internal object SkinPrefs {
         context: Context,
         currentLiquidRendererVersion: Int?
     ): SkinPrefsReadResult {
-        val preferences = runCatching { preferences(context) }.getOrNull()
+        val preferences = isolate { preferences(context) }.getOrNull()
             ?: return storageFailure()
-        val decoded = runCatching {
+        val decoded = isolate {
             SkinPreferenceCodec.decode(preferences.all.toMap())
         }.getOrElse {
             SkinPreferenceDecodeResult(
@@ -80,7 +65,7 @@ internal object SkinPrefs {
         val shouldResolveLaunch = state.pendingSkin != null || currentLiquidRendererVersion != null
         if (shouldResolveLaunch) {
             val rendererVersion = currentLiquidRendererVersion ?: state.liquidRendererVersion
-            val recovery = runCatching {
+            val recovery = isolate {
                 SkinRecoveryGuard.onProcessStart(
                     persisted = state,
                     currentLiquidRendererVersion = rendererVersion,
@@ -114,7 +99,7 @@ internal object SkinPrefs {
 
     /** 写入规范状态；调用方只有在返回 true 后才能据此切换 renderer 或重建 Activity。 */
     fun write(context: Context, state: SkinPreferenceState): Boolean =
-        runCatching { write(preferences(context), state) }.getOrDefault(false)
+        isolate { write(preferences(context), state) }.getOrDefault(false)
 
     private fun preferences(context: Context): SharedPreferences {
         val appContext = context.applicationContext ?: context
@@ -125,7 +110,7 @@ internal object SkinPrefs {
     private fun write(
         preferences: SharedPreferences,
         state: SkinPreferenceState
-    ): Boolean = runCatching {
+    ): Boolean = isolate {
         val encoded = SkinPreferenceCodec.encode(state)
         val editor = preferences.edit()
             .remove(SkinPreferenceCodec.KEY_SCHEMA_VERSION)
@@ -142,7 +127,7 @@ internal object SkinPrefs {
                 else -> error("Unsupported skin preference type for $key")
             }
         }
-        if (!editor.commit()) return@runCatching false
+        if (!editor.commit()) return@isolate false
         val readBack = SkinPreferenceCodec.decode(preferences.all.toMap())
         !readBack.needsRepair && readBack.state == state
     }.getOrDefault(false)

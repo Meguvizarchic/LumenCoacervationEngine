@@ -106,11 +106,18 @@ internal object MaterialOpacityPolicy {
 
     private val LN2 = ln(2.0)
 
-    fun linear(p: Float): Float = p
-    fun pow(p: Float, gamma: Float): Float = if (p <= 0f) 0f else if (p >= 1f) 1f else p.pow(gamma)
+    private fun clampUnit(value: Float): Float = if (value.isNaN()) 1f else value.coerceIn(0f, 1f)
+
+    fun pow(p: Float, gamma: Float): Float =
+        if (p.isNaN() || gamma.isNaN()) 1f else if (p <= 0f) 0f else if (p >= 1f) 1f else p.pow(gamma)
     fun haze(p: Float, k: Float = HAZE_K): Float =
-        if (p <= 0f) 0f else if (p >= 1f) 1f else ((1f - exp(-k * p)) / (1f - exp(-k))).coerceIn(0f, 1f)
-    fun floorMix(p: Float, floor: Float): Float = floor + (1f - floor) * p
+        if (p.isNaN() || k.isNaN() || k == 0f) 1f
+        else if (p <= 0f) 0f else if (p >= 1f) 1f else ((1f - exp(-k * p)) / (1f - exp(-k))).coerceIn(0f, 1f)
+    fun floorMix(p: Float, floor: Float): Float {
+        val v = clampUnit(p)
+        val f = if (floor.isNaN()) 0f else floor.coerceIn(0f, 1f)
+        return f + (1f - f) * v
+    }
 
     /**
      * Backdrop weight for a fixed-radius blur sample: stays dense through the middle and clears near zero
@@ -118,6 +125,7 @@ internal object MaterialOpacityPolicy {
      * exposure; this approximates a shrinking blur radius without rebuilding any effect (§12).
      */
     fun clearing(p: Float): Float {
+        if (p.isNaN()) return 1f
         if (p <= 0f) return 0f
         if (p >= 1f) return 1f
         val q = 1f - p
@@ -125,14 +133,16 @@ internal object MaterialOpacityPolicy {
         return 1f - q2 * q2
     }
     fun gate(p: Float, start: Float, end: Float): Float {
+        if (p.isNaN() || start.isNaN() || end.isNaN()) return 1f
         if (p <= start) return 0f
-        if (p >= end) return 1f
+        if (p >= end || end <= start) return 1f
         val t = (p - start) / (end - start)
         return t * t * (3f - 2f * t)
     }
 
     /** NaN keeps [current]; infinities and out-of-range values clamp. */
-    fun sanitize(value: Float, current: Float): Float = if (value.isNaN()) current else value.coerceIn(0f, 1f)
+    fun sanitize(value: Float, current: Float): Float =
+        if (value.isNaN()) clampUnit(current) else value.coerceIn(0f, 1f)
 
     /** Static legibility floors for surfaces that carry text (§6). Mica is opaque at any opacity. */
     fun staticFloor(kind: MaterialKind): Float = when (kind) {
@@ -150,22 +160,23 @@ internal object MaterialOpacityPolicy {
      */
     fun effective(kind: MaterialKind, requested: Float, carriesText: Boolean, reduceTransparency: Boolean): Float {
         if (reduceTransparency) return 1f
-        val p = requested.coerceIn(0f, 1f)
+        val p = clampUnit(requested)
         return if (carriesText) maxOf(p, staticFloor(kind)) else p
     }
 
     /** Writes the multipliers for [kind] at [requested] into [out]. */
     fun resolve(kind: MaterialKind, requested: Float, carriesText: Boolean, reduceTransparency: Boolean, out: MaterialOpacityFrame) {
-        val p = effective(kind, requested, carriesText, reduceTransparency)
-        if (p >= 1f) { out.setDefault(); out.requested = requested.coerceIn(0f, 1f); return }
+        val clamped = clampUnit(requested)
+        val p = effective(kind, clamped, carriesText, reduceTransparency)
+        if (p >= 1f) { out.setDefault(); out.requested = clamped; return }
         frame(kind, p, out)
-        out.requested = requested.coerceIn(0f, 1f)
+        out.requested = clamped
     }
 
     /** Channel multipliers at an already effective opacity [p]. */
     fun frame(kind: MaterialKind, p: Float, out: MaterialOpacityFrame) {
         out.setDefault()
-        val v = p.coerceIn(0f, 1f)
+        val v = clampUnit(p)
         out.requested = v; out.effective = v
         if (v >= 1f) return
         when (kind) {
@@ -252,7 +263,8 @@ internal class MaterialOpacityState(private val kind: MaterialKind) {
 
     /** Frame for this draw, or null at full opacity (callers then keep their exact default path). */
     fun frame(roleOpacity: Float): MaterialOpacityFrame? {
-        val combined = (roleOpacity * own).coerceIn(0f, 1f)
+        val safeRole = if (roleOpacity.isNaN()) 1f else roleOpacity.coerceIn(0f, 1f)
+        val combined = (safeRole * own).coerceIn(0f, 1f)
         if (combined >= 1f) return null
         if (combined != resolvedFor || carriesText != resolvedText) {
             MaterialOpacityPolicy.resolve(kind, combined, carriesText, reduceTransparency = false, out = frame)

@@ -10,8 +10,10 @@ package com.lumen.coacervation.engine.liquid
 
 import android.os.Build
 import androidx.annotation.MainThread
+import com.lumen.coacervation.engine.glow.BlurCapabilityProbeApi31
 import com.lumen.coacervation.engine.model.LiquidParameters
 import com.lumen.coacervation.engine.model.LiquidRenderBackend
+import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 
 /** [LiquidBackendSet.advanceAfterFailure] 的结局；调用方据此决定是否重录表面、是否致命。 */
 internal enum class LiquidBackendAdvance {
@@ -41,9 +43,13 @@ internal class LiquidBackendSet(
     sdkInt: Int,
     hardwareAccelerated: Boolean
 ) : AutoCloseable {
+    private val blurCapable = if (Build.VERSION.SDK_INT >= 31) {
+        BlurCapabilityProbeApi31.isBlurSupported(sdkInt = sdkInt)
+    } else true
     private val candidates = LiquidCapabilityPolicy.candidateOrder(
         sdkInt = sdkInt,
-        hardwareAccelerated = hardwareAccelerated
+        hardwareAccelerated = hardwareAccelerated,
+        blurCapable = blurCapable
     )
     private val fallbackPlan = LiquidBackendFallbackPlan(candidates)
     private val preparedDrivers = linkedMapOf<LiquidRenderBackend, LiquidBackendDriver>()
@@ -86,7 +92,10 @@ internal class LiquidBackendSet(
         candidates.forEach { candidate ->
             runCatching { createBackend(candidate) }
                 .onSuccess { preparedDrivers[candidate] = it }
-                .onFailure { throwable -> recordFailure(candidate, throwable) }
+                .onFailure { throwable ->
+                    rethrowIfFatal(throwable, allowLinkageError = true)
+                    recordFailure(candidate, throwable)
+                }
         }
         selectCurrentPrepared()
     }
@@ -178,6 +187,7 @@ internal class LiquidBackendSet(
                 return true
             }
             // 绑定失败同样要留下原因：否则诊断里只看到后端变朴素、"降级原因"却是空的。
+            bound.exceptionOrNull()?.let { rethrowIfFatal(it, allowLinkageError = true) }
             bound.exceptionOrNull()?.let { recordFailure(driver.backend, it) }
             boundSources.remove(driver.backend)
             preparedDrivers.remove(driver.backend)?.close()
@@ -209,6 +219,9 @@ internal class LiquidBackendSet(
 
     /** 内存压力/底图缺失：一路降到零额外资源的 TRANSLUCENT。 */
     fun advanceToTranslucent() {
+        releaseForeignDriver()
+        boundSources.clear()
+        lastBoundBackdrop = null
         while (fallbackPlan.current != null &&
             fallbackPlan.current != LiquidRenderBackend.TRANSLUCENT
         ) {
@@ -238,11 +251,14 @@ internal class LiquidBackendSet(
         val existing = foreignDriver
         if (existing != null && foreignDriverSource === stable) return existing
         val driver = existing ?: runCatching { LiquidRefractionBackendApi33(parameters, density) }
-            .getOrElse {
+            .getOrElse { error ->
+                rethrowIfFatal(error, allowLinkageError = true)
                 foreignDriverUnavailable = true
                 return null
             }
-        if (!runCatching { driver.bindBackdrop(stable) }.isSuccess) {
+        val bound = runCatching { driver.bindBackdrop(stable) }
+        if (bound.isFailure) {
+            bound.exceptionOrNull()?.let { rethrowIfFatal(it, allowLinkageError = true) }
             driver.close()
             foreignDriver = null
             foreignDriverSource = null
@@ -281,6 +297,8 @@ internal class LiquidBackendSet(
         if (closed) return
         closed = true
         releaseForeignDriver()
+        boundSources.clear()
+        lastBoundBackdrop = null
         preparedDrivers.values.forEach(LiquidBackendDriver::close)
         preparedDrivers.clear()
         current = null

@@ -50,8 +50,10 @@ public class LumenRiveFactory @JvmOverloads constructor(context:Context,renderer
                     inputs.add(LumenAssetInput(name,kind))}
             }
             else if(artboard.animationCount>0){val animation=if(animationName!=null)artboard.animation(animationName)else artboard.animation(0);duration=(animation.effectiveDurationInSeconds*1000).toLong();resolvedAnimation=animation.name}
-            val metadata=LumenAssetMetadata(format,artboard.width.toInt(),artboard.height.toInt(),duration,false,nativeClock=true,speedControl=false,repeatControl=false,frameRateControl=false,inputs=inputs.toList())
-            if(metadata.width.toLong()*metadata.height>options.maximumRenderPixels||duration>options.maximumDurationMs)throw LumenAssetException(LumenAssetFailure.BUDGET)
+            val artboardWidth=artboard.width;val artboardHeight=artboard.height
+            if(!artboardWidth.isFinite()||!artboardHeight.isFinite()||artboardWidth<=0f||artboardHeight<=0f||duration<0L)throw LumenAssetException(LumenAssetFailure.BUDGET)
+            val metadata=LumenAssetMetadata(format,artboardWidth.toInt(),artboardHeight.toInt(),duration,false,nativeClock=true,speedControl=false,repeatControl=false,frameRateControl=false,inputs=inputs.toList())
+            if(metadata.width<=0||metadata.height<=0||metadata.width.toLong()*metadata.height>options.maximumRenderPixels||duration>options.maximumDurationMs)throw LumenAssetException(LumenAssetFailure.BUDGET)
             return Decoded(file,selection.copy(artboard=artboard.name,animation=resolvedAnimation),metadata,rendererType)
         }catch(error:Throwable){
             try{file.release()}catch(cleanup:Throwable){error.addSuppressed(cleanup)}

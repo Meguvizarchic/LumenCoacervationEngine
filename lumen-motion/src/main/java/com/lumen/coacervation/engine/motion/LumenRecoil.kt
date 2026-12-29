@@ -10,7 +10,6 @@ package com.lumen.coacervation.engine.motion
 
 import android.view.View
 import com.lumen.coacervation.engine.interaction.ElasticReturnRecoil
-import com.lumen.coacervation.engine.interaction.ReturnRecoilState
 
 /**
  * 落地回弹的统一后端。

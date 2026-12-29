@@ -24,9 +24,11 @@ public data class LumenEffectPreset(val options:LumenEffectOptions=LumenEffectOp
     }
     public companion object {
         public fun fromJson(text:String):LumenEffectPreset {
-            // Core schema validator checks size/depth/root/type and colour assumptions; these extra groups are unknown core fields.
-            com.lumen.coacervation.engine.host.LumenEffectPreset.fromJson(text)
-            val root=JSONObject(text);fun section(key:String):JSONObject=if(root.has(key))root.get(key).also{require(it is JSONObject)}as JSONObject else JSONObject()
+            validateEnvelope(text)
+            val root=JSONObject(text)
+            require(root.int("schema",0)==1)
+            if(root.has("colorAssumption"))require(root.get("colorAssumption")=="SRGB_ARGB8888_PREMULTIPLIED")
+            fun section(key:String):JSONObject=if(root.has(key))root.get(key).also{require(it is JSONObject)}as JSONObject else JSONObject()
             val l=section("layer");val p=section("procedural");val f=section("film");val g=section("paper");val e=section("energy");val b=section("particles")
             val d=LumenEffectOptions();val pd=d.procedural;val fd=pd.film;val gd=pd.paper;val ed=pd.energy;val bd=d.particles
             val film=LumenFilmOptions(f.num("thicknessNm",fd.thicknessNm),f.num("iridescence",fd.iridescence),f.num("roughness",fd.roughness),f.num("angleDegrees",fd.angleDegrees),f.num("intensity",fd.intensity))
@@ -43,3 +45,26 @@ private fun JSONObject.num(key:String,default:Float):Float=if(!has(key))default 
 private fun JSONObject.long(key:String,default:Long):Long=if(!has(key))default else (get(key).also{require(it is Int||it is Long)}as Number).toLong()
 private fun JSONObject.int(key:String,default:Int):Int=long(key,default.toLong()).also{require(it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())}.toInt()
 private inline fun <reified T:Enum<T>> JSONObject.enum(key:String,default:T):T=if(!has(key))default else enumValueOf(get(key).also{require(it is String)}as String)
+private fun validateEnvelope(text:String){
+    require(text.length in 2..16_384)
+    var depth=0;var quoted=false;var escaped=false;var started=false;var finished=false
+    for(character in text){
+        if(quoted){
+            if(escaped)escaped=false
+            else if(character=='\\')escaped=true
+            else if(character=='"')quoted=false
+            continue
+        }
+        if(depth==0){
+            if(character.isWhitespace())continue
+            require(!started&&!finished&&character=='{')
+            started=true;depth=1;continue
+        }
+        when(character){
+            '"'->quoted=true
+            '{','['->{depth++;require(depth<=16)}
+            '}',']'->{depth--;require(depth>=0);if(depth==0)finished=true}
+        }
+    }
+    require(started&&finished&&depth==0&&!quoted)
+}

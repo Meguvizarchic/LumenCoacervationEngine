@@ -43,8 +43,8 @@ class ConsistencyHardeningContractTest {
 
         val micaHost = SourceContract.read("host/LumenMicaBackdrop.kt")
         val micaUpdate = micaHost.after("public fun update(value: LumenMicaOptions)").before("public fun updatePalette")
-        assertTrue(micaUpdate.contains("resolveMaterial()"))
-        assertTrue(micaHost.contains("val reduced = options.reduceTransparency || options.highContrast"))
+        assertTrue(micaUpdate.contains("drawable.configure(value, palette, image)"))
+        assertTrue(mica.contains("reduceTransparency = value.reduceTransparency || value.highContrast"))
     }
 
     @Test fun delegateSyncsRoleMaterialOpacityToWrappedControlShadowsWithoutChangingConstructorOrder() {
@@ -66,8 +66,12 @@ class ConsistencyHardeningContractTest {
         assertTrue(draw.contains("if (!(willSample && weight == 0f && lastBackend == LumenSurfaceBackend.STATIC))"))
 
         val lease = SourceContract.read("host/DrawOnlyBackdropLease.kt")
-        assertTrue(lease.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"))
-        assertTrue(lease.contains("appContext.unregisterReceiver(powerChanged)"))
+        assertTrue(lease.contains("LumenPowerSaveHub.addListener(appContext, powerListener)"))
+        assertTrue(lease.contains("LumenPowerSaveHub.removeListener(powerListener)"))
+        assertTrue(lease.contains("if (closed || started || !hasBackdropSource) return"))
+        val hub = SourceContract.read("runtime/LumenPowerSaveHub.kt")
+        assertTrue(hub.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"))
+        assertTrue(hub.contains("appContext.unregisterReceiver(receiver)"))
 
         val fluentHost = SourceContract.read("host/LumenFluentControl.kt")
         assertTrue(fluentHost.contains("DrawOnlyBackdropLease(view, session, source, observeWindowFocus = true)"))

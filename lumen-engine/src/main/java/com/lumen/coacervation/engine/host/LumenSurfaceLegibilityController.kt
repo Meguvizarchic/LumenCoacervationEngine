@@ -71,7 +71,7 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
     private val pending = ArrayList<Entry>(4)
     private val mapping = ViewSamplingMatrix()
     private val matrix = Matrix()
-    private val observer = source.viewTreeObserver
+    private var observer: ViewTreeObserver? = null
     private var lastProbe = 0L
     private var failed = false
     private var closed = false
@@ -82,10 +82,10 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
             val view = visibleViews[i]
             val entry = visibleEntries[i]
             if (!mapping.sourceToTarget(view, source, matrix)) continue
-            val shape = entry.binding.samplingRegions()?.shapeBounds
             val rect = entry.region
-            if (shape != null) rect.set(shape.left, shape.top, shape.right, shape.bottom)
-            else rect.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
+            if (!entry.binding.copyShapeBounds(rect)) {
+                rect.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
+            }
             matrix.mapRect(rect)
             if (rect.isEmpty || !rect.left.isFinite() || !rect.top.isFinite() ||
                 !rect.right.isFinite() || !rect.bottom.isFinite()) continue
@@ -103,10 +103,33 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
         for (i in 0 until orderedEntries.size) orderedEntries[i].viewRef.get()?.postInvalidateOnAnimation()
     }
     private val preDraw = ViewTreeObserver.OnPreDrawListener { frame(); true }
+    private val attach = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) { if (!closed) observe() }
+        override fun onViewDetachedFromWindow(v: View) { unobserve() }
+    }
 
     init {
         require(ceiling.isFinite() && ceiling in 0f..1f)
-        observer.addOnPreDrawListener(preDraw)
+        source.addOnAttachStateChangeListener(attach)
+        if (source.isAttachedToWindow) observe()
+    }
+
+    private fun observe() {
+        if (closed || !source.isAttachedToWindow) return
+        val current = source.viewTreeObserver
+        if (observer === current && current.isAlive) return
+        unobserve()
+        if (!current.isAlive) return
+        current.addOnPreDrawListener(preDraw)
+        observer = current
+    }
+
+    private fun unobserve() {
+        val current = observer
+        observer = null
+        if (current != null && current.isAlive) current.removeOnPreDrawListener(preDraw)
+        val live = source.viewTreeObserver
+        if (live !== current && live.isAlive) live.removeOnPreDrawListener(preDraw)
     }
 
     public fun bind(view: View, binding: LumenSurfaceBinding, options: LumenSurfaceOptions) {
@@ -193,7 +216,7 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
             }
             val opacity = current.roundToInt().coerceIn(0, 255) / 255f
             if (entry.applied != opacity) {
-                entry.binding.update(entry.options.copy(tintOpacity = opacity, fallbackTintOpacity = opacity))
+                entry.binding.updateTintOpacityFast(opacity, opacity)
                 entry.applied = opacity
             }
             if (now - entry.started < 240L) view.postInvalidateOnAnimation()
@@ -226,9 +249,8 @@ public class LumenSurfaceLegibilityController(private val source: View, private 
     override fun close() {
         if (closed) return
         closed = true
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
-        // A floating observer can have merged into the live window observer after attach.
-        source.viewTreeObserver.takeIf { it !== observer && it.isAlive }?.removeOnPreDrawListener(preDraw)
+        source.removeOnAttachStateChangeListener(attach)
+        unobserve()
         probe?.close(); probe = null
         pending.clear()
         visibleViews.clear()

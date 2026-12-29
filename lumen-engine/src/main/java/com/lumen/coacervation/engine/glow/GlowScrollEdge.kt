@@ -45,24 +45,29 @@ public object GlowScrollEdgePolicy {
     private const val MIN_STOP_GAP = 1e-3f
 
     fun topCoverage(scrollY: Int, fadeLengthPx: Float): Float =
-        if (fadeLengthPx <= 0f) 0f else (scrollY / fadeLengthPx).coerceIn(0f, 1f)
+        if (!fadeLengthPx.isFinite() || fadeLengthPx <= 0f) 0f else (scrollY / fadeLengthPx).coerceIn(0f, 1f)
 
     fun bottomCoverage(scrollY: Int, scrollRange: Int, fadeLengthPx: Float): Float =
-        if (fadeLengthPx <= 0f) 0f else ((scrollRange - scrollY) / fadeLengthPx).coerceIn(0f, 1f)
+        if (!fadeLengthPx.isFinite() || fadeLengthPx <= 0f) 0f else ((scrollRange - scrollY) / fadeLengthPx).coerceIn(0f, 1f)
 
     /** 翻页途中两页各占一部分：按页位置在相邻两页的覆盖度之间插值。 */
     fun pagerCoverage(position: Float, pageCount: Int, coverageOf: (Int) -> Float): Float {
-        if (pageCount <= 0) return 0f
+        if (pageCount <= 0 || !position.isFinite()) return 0f
         val clamped = position.coerceIn(0f, (pageCount - 1).toFloat())
         val base = floor(clamped).toInt()
         val fraction = clamped - base
-        val current = coverageOf(base)
+        val current = sanitizeUnit(coverageOf(base))
         if (fraction <= 0f || base + 1 >= pageCount) return current
-        return current + (coverageOf(base + 1) - current) * fraction
+        val next = sanitizeUnit(coverageOf(base + 1))
+        return current + (next - current) * fraction
     }
 
-    fun quantize(coverage: Float): Float =
-        ((coverage.coerceIn(0f, 1f) / COVERAGE_QUANTUM).roundToInt() * COVERAGE_QUANTUM).coerceIn(0f, 1f)
+    fun quantize(coverage: Float): Float {
+        val safe = sanitizeUnit(coverage)
+        return ((safe / COVERAGE_QUANTUM).roundToInt() * COVERAGE_QUANTUM).coerceIn(0f, 1f)
+    }
+
+    private fun sanitizeUnit(value: Float): Float = if (value.isNaN()) 0f else value.coerceIn(0f, 1f)
 
     /**
      * 溶解层的渐变剖面，坐标是溶解层自身的局部 y（0 = 靠屏幕边的一端）。
@@ -73,10 +78,12 @@ public object GlowScrollEdgePolicy {
      * @return 与 [LinearGradient] 对应的 (positions, alphas)，positions 严格递增、落在 0..1
      */
     fun profile(capsuleNearPx: Float, capsuleFarPx: Float, lengthPx: Float): Pair<FloatArray, FloatArray> {
-        require(lengthPx > 0f)
+        require(lengthPx.isFinite() && lengthPx > 0f)
         // 退化几何（胶囊贴边、没有尾段）下把停靠点夹开，保证严格递增。
-        val far = (capsuleFarPx / lengthPx).coerceIn(MIN_STOP_GAP * 2f, 1f - MIN_STOP_GAP)
-        val near = (capsuleNearPx / lengthPx).coerceIn(0f, far)
+        val safeFar = if (capsuleFarPx.isNaN()) 0f else capsuleFarPx
+        val safeNear = if (capsuleNearPx.isNaN()) 0f else capsuleNearPx
+        val far = (safeFar / lengthPx).coerceIn(MIN_STOP_GAP * 2f, 1f - MIN_STOP_GAP)
+        val near = (safeNear / lengthPx).coerceIn(0f, far)
         val center = ((near + far) * 0.5f).coerceIn(MIN_STOP_GAP, far - MIN_STOP_GAP)
         val positions = floatArrayOf(0f, center, far, 1f)
         return positions to floatArrayOf(OUTER_ALPHA, CENTER_ALPHA, INNER_ALPHA, 0f)
@@ -121,15 +128,19 @@ internal class GlowScrollEdgeView(
 
     /** 胶囊在本层局部坐标下的竖向范围；NaN 表示胶囊不存在（不溶解）。 */
     fun setCapsule(top: Float, bottom: Float) {
-        if (top == capsuleTop && bottom == capsuleBottom) return
-        capsuleTop = top
-        capsuleBottom = bottom
+        val nextTop = if (top.isFinite()) top else Float.NaN
+        val nextBottom = if (bottom.isFinite()) bottom else Float.NaN
+        val sameTop = nextTop == capsuleTop || (nextTop.isNaN() && capsuleTop.isNaN())
+        val sameBottom = nextBottom == capsuleBottom || (nextBottom.isNaN() && capsuleBottom.isNaN())
+        if (sameTop && sameBottom) return
+        capsuleTop = nextTop
+        capsuleBottom = nextBottom
         gradient = null
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (coverage <= 0f || width <= 0 || height <= 0 || capsuleTop.isNaN() || capsuleBottom.isNaN()) return
+        if (coverage <= 0f || width <= 0 || height <= 0 || !capsuleTop.isFinite() || !capsuleBottom.isFinite()) return
         val glow = engine() ?: return
         val h = height.toFloat()
         if (edge == GlowScrollEdge.TOP) {

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 jichuo1 (modifications for LumenCoacervationEngine)
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
 /*
    The rounded-rect refraction and dispersion math is adapted from Kyant AndroidLiquidGlass
    (backdrop/src/commonMain/kotlin/com/kyant/backdrop/internal/Shaders.kt) at commit
@@ -39,14 +41,26 @@ internal class PrismSelectionShaderApi33 {
     private var appliedColor = 0
     private var colorApplied = false
 
-    fun setMask(mask: Bitmap, barToMask: Matrix) {
-        val next = BitmapShader(mask, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+    fun createMaskShader(mask: Bitmap, barToMask: Matrix): BitmapShader =
+        BitmapShader(mask, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             filterMode = BitmapShader.FILTER_MODE_LINEAR
+            // The child shader is evaluated in bar coordinates; its local matrix maps mask pixels back to the bar.
+            setLocalMatrix(barToMask)
         }
-        // The child shader is evaluated in bar coordinates; its local matrix maps mask pixels back to the bar.
-        next.setLocalMatrix(barToMask)
+
+    fun bindMaskShader(next: BitmapShader) {
+        if (maskShader === next) return
         maskShader = next
         shader.setInputShader("mask", next)
+    }
+
+    fun setMask(mask: Bitmap, barToMask: Matrix) {
+        bindMaskShader(createMaskShader(mask, barToMask))
+    }
+
+    fun clearMask() {
+        maskShader = null
+        shader.setInputShader("mask", placeholderMaskShader)
     }
 
     fun install(paint: Paint) { paint.shader = shader }
@@ -69,6 +83,10 @@ internal class PrismSelectionShaderApi33 {
     }
 
     private companion object {
+        val placeholderMaskShader: BitmapShader by lazy(LazyThreadSafetyMode.NONE) {
+            val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8)
+            BitmapShader(empty, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
         const val SOURCE = """
 uniform shader mask;
 uniform float2 center;

@@ -28,7 +28,35 @@ internal object SamplingMatrixMath {
         return true
     }
 
+    fun isTranslationOnly(matrix: FloatArray): Boolean =
+        matrix[0] == 1f && matrix[1] == 0f && matrix[3] == 0f && matrix[4] == 1f &&
+            matrix[6] == 0f && matrix[7] == 0f && matrix[8] == 1f
+
     fun multiply(left: FloatArray, right: FloatArray, out: FloatArray) {
+        if (left[6] == 0f && left[7] == 0f && left[8] == 1f &&
+            right[6] == 0f && right[7] == 0f && right[8] == 1f
+        ) {
+            if (left[0] == 1f && left[1] == 0f && left[3] == 0f && left[4] == 1f &&
+                right[0] == 1f && right[1] == 0f && right[3] == 0f && right[4] == 1f
+            ) {
+                val tx = left[2] + right[2]
+                val ty = left[5] + right[5]
+                out[0] = 1f; out[1] = 0f; out[2] = tx
+                out[3] = 0f; out[4] = 1f; out[5] = ty
+                out[6] = 0f; out[7] = 0f; out[8] = 1f
+                return
+            }
+            val a = left[0] * right[0] + left[1] * right[3]
+            val b = left[0] * right[1] + left[1] * right[4]
+            val c = left[0] * right[2] + left[1] * right[5] + left[2]
+            val d = left[3] * right[0] + left[4] * right[3]
+            val e = left[3] * right[1] + left[4] * right[4]
+            val f = left[3] * right[2] + left[4] * right[5] + left[5]
+            out[0] = a; out[1] = b; out[2] = c
+            out[3] = d; out[4] = e; out[5] = f
+            out[6] = 0f; out[7] = 0f; out[8] = 1f
+            return
+        }
         val a = left[0] * right[0] + left[1] * right[3] + left[2] * right[6]
         val b = left[0] * right[1] + left[1] * right[4] + left[2] * right[7]
         val c = left[0] * right[2] + left[1] * right[5] + left[2] * right[8]
@@ -70,12 +98,39 @@ internal object SamplingMatrixMath {
 
     /** T(dx,dy) * matrix: translate the output space, including perspective matrices. */
     fun translateAfter(matrix: FloatArray, dx: Float, dy: Float) {
+        if (matrix[6] == 0f && matrix[7] == 0f && matrix[8] == 1f) {
+            matrix[2] += dx
+            matrix[5] += dy
+            return
+        }
         matrix[0] += dx * matrix[6]; matrix[1] += dx * matrix[7]; matrix[2] += dx * matrix[8]
         matrix[3] += dy * matrix[6]; matrix[4] += dy * matrix[7]; matrix[5] += dy * matrix[8]
     }
 
     fun invert(matrix: FloatArray, out: FloatArray): Boolean {
         if (!isFinite(matrix)) return false
+        if (matrix[6] == 0f && matrix[7] == 0f && matrix[8] == 1f) {
+            if (matrix[0] == 1f && matrix[1] == 0f && matrix[3] == 0f && matrix[4] == 1f) {
+                val tx = -matrix[2]; val ty = -matrix[5]
+                out[0] = 1f; out[1] = 0f; out[2] = tx
+                out[3] = 0f; out[4] = 1f; out[5] = ty
+                out[6] = 0f; out[7] = 0f; out[8] = 1f
+                return true
+            }
+            if (matrix[1] == 0f && matrix[3] == 0f) {
+                val sx = matrix[0].toDouble(); val sy = matrix[4].toDouble()
+                val det = sx * sy
+                if (!det.isFinite() || abs(det) < 1e-12) return false
+                val invSx = 1.0 / sx; val invSy = 1.0 / sy
+                val r0 = invSx.toFloat(); val r2 = (-matrix[2].toDouble() * invSx).toFloat()
+                val r4 = invSy.toFloat(); val r5 = (-matrix[5].toDouble() * invSy).toFloat()
+                if (!r0.isFinite() || !r2.isFinite() || !r4.isFinite() || !r5.isFinite()) return false
+                out[0] = r0; out[1] = 0f; out[2] = r2
+                out[3] = 0f; out[4] = r4; out[5] = r5
+                out[6] = 0f; out[7] = 0f; out[8] = 1f
+                return true
+            }
+        }
         val a = matrix[0].toDouble(); val b = matrix[1].toDouble(); val c = matrix[2].toDouble()
         val d = matrix[3].toDouble(); val e = matrix[4].toDouble(); val f = matrix[5].toDouble()
         val g = matrix[6].toDouble(); val h = matrix[7].toDouble(); val i = matrix[8].toDouble()

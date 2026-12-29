@@ -28,6 +28,24 @@ internal class SkinProcessStateHolder {
         stateLocked(loader)
     }
 
+    /** 仅当存储确实可用时才固化到进程缓存；Direct Boot 等瞬态读失败不永久锁定默认材质。 */
+    fun currentIfAvailable(loader: () -> SkinPrefsReadResult): SkinPreferenceState = synchronized(lock) {
+        processState ?: loader().let { read ->
+            if (read.storageAvailable) processState = read.state
+            read.state
+        }
+    }
+
+    /** 回滚一次组合切换中的皮肤写入，仅在持久化成功时同步恢复进程缓存。 */
+    fun restore(
+        target: SkinPreferenceState,
+        persist: (SkinPreferenceState) -> Boolean
+    ): Boolean = synchronized(lock) {
+        if (!persist(target)) return@synchronized false
+        processState = target
+        true
+    }
+
     fun mutate(
         loader: () -> SkinPreferenceState,
         decide: (SkinPreferenceState) -> SkinRecoveryDecision,
