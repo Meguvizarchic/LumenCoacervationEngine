@@ -35,7 +35,7 @@ internal class RenderTargetBackdropApi37(
     density: Float,
     sampling: LumenSurfaceSampling,
     private val counters: LumenGraphicsCounters? = null
-) : AutoCloseable {
+) : RenderTargetBackdropHandle {
     private var node: RenderNode? = null
     private val outline = Outline()
     private var blur: RenderEffect? = null
@@ -65,7 +65,7 @@ internal class RenderTargetBackdropApi37(
 
     /** [bounds] are Canvas-local; drawRenderNode inherits the actual Canvas transform and clip. */
     @SuppressLint("NewApi") // Every minor-API call is protected by the full SDK 37.2 guard.
-    fun draw(canvas: Canvas, bounds: Rect, radiusPx: Float): Boolean {
+    override fun draw(canvas: Canvas, bounds: Rect, radiusPx: Float): Boolean {
         if (closed) return false
         checkMain()
         if (!canvas.isHardwareAccelerated || !isSupported() || bounds.isEmpty) return false

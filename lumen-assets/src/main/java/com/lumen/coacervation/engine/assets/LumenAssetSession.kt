@@ -45,7 +45,7 @@ public class LumenAssetSession @JvmOverloads constructor(
     private var worker:ThreadPoolExecutor?=null
     private val tick=Runnable {scheduled=false;advanceFrame();schedule()}
     init {checkMain();container.addOnAttachStateChangeListener(this);if(container.isAttachedToWindow)observe()}
-    private fun worker():ThreadPoolExecutor=worker?:ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue(1),{r->Thread(r,"Lumen-AssetLoad").apply {isDaemon=true}},ThreadPoolExecutor.DiscardOldestPolicy()).also {worker=it}
+    private fun worker():ThreadPoolExecutor=worker?:ThreadPoolExecutor(1,1,30L,TimeUnit.SECONDS,ArrayBlockingQueue(1),{r->Thread(r,"Lumen-AssetLoad").apply {isDaemon=true}},ThreadPoolExecutor.DiscardOldestPolicy()).apply {allowCoreThreadTimeOut(true)}.also {worker=it}
     public fun setListener(value:LumenAssetListener?){if(closed)return;checkMain();listener=value}
     public fun load(source:LumenAssetSource,factory:LumenAssetFactory,selection:LumenAssetSelection=LumenAssetSelection()){
         if(closed)return;checkMain();generation++;val token=generation

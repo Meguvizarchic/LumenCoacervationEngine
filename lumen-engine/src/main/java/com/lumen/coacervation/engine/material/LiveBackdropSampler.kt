@@ -31,13 +31,16 @@ import com.lumen.coacervation.engine.host.LumenSurfaceSampling
 import com.lumen.coacervation.engine.host.LumenSurfacePolicy
 import com.lumen.coacervation.engine.host.LumenSurfaceFadeDirection
 import com.lumen.coacervation.engine.runtime.LumenGraphicsCounters
+import com.lumen.coacervation.engine.runtime.LumenThermalPolicy
 import com.lumen.coacervation.engine.runtime.rethrowIfFatal
 import java.util.WeakHashMap
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
@@ -76,7 +79,7 @@ internal interface LumenSampleEvents {
  */
 @MainThread
 internal class LiveBackdropSampler(
-    private val density: Float,
+    private var density: Float,
     /** 与渲染器共用：采集期间开启祖先备忘，录制里的静态磨砂映射与本类的表面矩阵共享祖先链。 */
     private val samplingMatrices: ViewSamplingMatrix,
     private val byteBudget: Int = Int.MAX_VALUE,
@@ -92,6 +95,7 @@ internal class LiveBackdropSampler(
         var profile: LumenSurfaceSampling? = null
         var preserveBackdropColors = false
         var raw: LumenRawSampleProfile? = null
+        var pressure: Float = 0f
         val cadence = LumenSampleCadence()
         var allocatedBytes = 0L
         var scale = 0
@@ -246,7 +250,6 @@ internal class LiveBackdropSampler(
             lookup.target = target
             return try { data[lookup] } finally { lookup.target = null }
         }
-        fun containsKey(target: LumenSurfaceTarget): Boolean = get(target) != null
         operator fun set(target: LumenSurfaceTarget, entry: Entry) {
             drain()
             data[Key(target, queue)] = entry
@@ -382,21 +385,8 @@ internal class LiveBackdropSampler(
     private var ignoreSelfInflictedDirty = false
     /** 释放/关闭时递增，让已经在飞的批次回来时自知过期。 */
     private var batchToken = 0
-    private var workerStarted = false
-    private val worker: ExecutorService by lazy {
-        workerStarted = true
-        Executors.newSingleThreadExecutor { task -> Thread(task, "Lumen-LiveLens").apply { isDaemon = true } }
-    }
-    /**
-     * 第二条透镜线程：一批里有两组及以上录制时，较轻的一半放到这里与 [worker] 并行（2026-10-25）。
-     * 共用同一份 [Picture] 的作业永远在同一条线程上；各作业只写自己的缓冲，输出与串行逐位相同，
-     * 批次仍在两半都完成后一次性回主线程发布。只在有第二组录制时才启动。
-     */
-    private var secondWorkerStarted = false
-    private val secondWorker: ExecutorService by lazy {
-        secondWorkerStarted = true
-        Executors.newSingleThreadExecutor { task -> Thread(task, "Lumen-LiveLens-2").apply { isDaemon = true } }
-    }
+    private val worker: ExecutorService get() = sharedPool
+    private val secondWorker: ExecutorService get() = sharedPool
     private val mainHandler = Handler(Looper.getMainLooper())
 
     val hasFailed: Boolean get() = failed
@@ -711,7 +701,7 @@ internal class LiveBackdropSampler(
                 val view = entries.target(entries.orderKey(index))
                 if (view == null || !view.isAttachedToWindow) { entry.release(); entries.removeKey(entries.orderKey(index)); continue }
                 if (!view.isShown || view.coordinateView.rootView !== content.rootView) { entry.valid = false; entry.cadence.discardPending(); continue }
-                if (entry.cadence.remainingMs(now, entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS) > 0L) continue
+                if (entry.cadence.remainingMs(now, effectiveMinIntervalMs(entry)) > 0L) continue
                 val prepared = try { prepare(view, entry, contentGlobalValid) } catch (error: Throwable) {
                     rethrowIfFatal(error, allowOom = true)
                     return null
@@ -737,13 +727,45 @@ internal class LiveBackdropSampler(
         return result
     }
 
+    private fun effectiveMinIntervalMs(entry: Entry): Long =
+        LumenThermalPolicy.adjustedMinIntervalMs(
+            entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS,
+            entry.pressure
+        )
+
+    fun setQualityPressure(view: LumenSurfaceTarget, pressure: Float) {
+        val entry = entries[view] ?: return
+        entry.pressure = LumenThermalPolicy.clampPressure(pressure)
+    }
+
+    fun updateDensity(nextDensity: Float) {
+        if (!nextDensity.isFinite() || nextDensity <= 0f || nextDensity == density) return
+        density = nextDensity
+        val count = entries.orderSize
+        for (index in 0 until count) entries.orderEntry(index).release()
+        dirty = true
+    }
+
+    /** 仅释放可重建的输入备忘位图与空闲 Picture 池，保留当前屏幕正在显示的活跃纹理。 */
+    fun trimCaches() {
+        val count = entries.orderSize
+        for (index in 0 until count) {
+            val entry = entries.orderEntry(index)
+            entry.reference = null
+            entry.referenceCanvas = null
+            entry.memoBytes = 0L
+            entry.hasPublishedInput = false
+        }
+        if (!inFlight) pictures.clear()
+    }
+
     private fun schedulePendingSample(now: Long) {
         if (!isActive || inFlight) return
         var delay = if (dirty) 0L else Long.MAX_VALUE
         val count = entries.orderSize
         for (index in 0 until count) {
             val entry = entries.orderEntry(index)
-            delay = minOf(delay, entry.cadence.remainingMs(now, entry.profile?.minIntervalMs ?: ModernMaterialPolicy.LIVE_SAMPLE_MIN_INTERVAL_MS))
+            delay = minOf(delay, entry.cadence.remainingMs(now, effectiveMinIntervalMs(entry)))
         }
         if (delay != Long.MAX_VALUE) scheduleTrailingSample(delay)
     }
@@ -778,7 +800,13 @@ internal class LiveBackdropSampler(
         val marginPx = if(entry.raw!=null)ceil(entry.raw!!.haloDp*density).toInt().coerceAtLeast(1) else if (profile == null) LensRefractionPolicy.marginPx(density) else
             kotlin.math.ceil(maxOf(if (profile.refractionEnabled) LensRefractionPolicy.MARGIN_DP * profile.refractionStrength else 0f, if (profile.blurEnabled) profile.blurRadiusDp * 1.8f else 0f) * density).toInt().coerceAtLeast(1)
         val scale = if (profile == null) LensRefractionPolicy.sampleScale(width + 2 * marginPx, height + 2 * marginPx) else
-            LumenSurfacePolicy.softwareDivisor(width, height, profile.softwareScale, profile.maxSoftwarePixels, marginPx)
+            LumenSurfacePolicy.softwareDivisor(
+                width,
+                height,
+                profile.softwareScale,
+                LumenThermalPolicy.adjustedSoftwarePixelBudget(profile.maxSoftwarePixels, entry.pressure),
+                marginPx
+            )
         val margin = ((marginPx.toLong() + scale - 1) / scale).toInt().coerceAtLeast(1)
         val outWidth = ((width.toLong() + scale - 1) / scale).toInt().coerceAtLeast(1)
         val outHeight = ((height.toLong() + scale - 1) / scale).toInt().coerceAtLeast(1)
@@ -1178,12 +1206,32 @@ internal class LiveBackdropSampler(
 
     private companion object {
         const val NANOS_PER_MILLISECOND = 1_000_000L
+        const val SHARED_POOL_THREADS = 2
+        const val SHARED_POOL_QUEUE_CAPACITY = 64
+        const val SHARED_POOL_KEEP_ALIVE_SECONDS = 30L
 
         /**
          * 组录制区相对成员采样区包围盒的外扩（内容像素）。包围盒由浮点反变换得到，外扩两像素
          * 保证录制时的 quickReject 不会因舍入剔掉某个成员采样区边缘的 View。
          */
         const val CLUSTER_PAD_PX = 2
+
+        val sharedThreadIndex = AtomicInteger(1)
+        val sharedPool: ThreadPoolExecutor by lazy {
+            ThreadPoolExecutor(
+                SHARED_POOL_THREADS,
+                SHARED_POOL_THREADS,
+                SHARED_POOL_KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(SHARED_POOL_QUEUE_CAPACITY),
+                { task ->
+                    val id = sharedThreadIndex.getAndIncrement()
+                    val name = if (id == 1) "Lumen-LiveLens" else "Lumen-LiveLens-$id"
+                    Thread(task, name).apply { isDaemon = true }
+                },
+                ThreadPoolExecutor.AbortPolicy()
+            ).apply { allowCoreThreadTimeOut(true) }
+        }
 
         /** 后台线程复用的渐隐行权缓冲（每条透镜线程一份，避免逐帧分配）。 */
         val fadeRowScratch = ThreadLocal<FloatArray>()
@@ -1293,8 +1341,6 @@ internal class LiveBackdropSampler(
         trailingPosted = false
         reblurPosted = false
         releaseAll()
-        if (workerStarted) worker.shutdownNow()
-        if (secondWorkerStarted) secondWorker.shutdownNow()
         clearRoots()
         entries.clear()
         viewTargets.clear()

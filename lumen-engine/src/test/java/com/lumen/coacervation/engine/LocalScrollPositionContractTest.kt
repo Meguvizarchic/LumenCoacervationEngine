@@ -188,7 +188,7 @@ class LocalScrollPositionContractTest {
 
     @Test fun successfulCaptureGeometryChangesRefreshOnlyExistingGpuProxies() {
         val session = SourceContract.read("host/LumenSurfaceSession.kt")
-        val capture = session.after("if (current.record(recorder, options, available))").before("else { budgetRejected = true")
+        val capture = session.after("if (current.record(recorder, options, available, gpuScale))").before("else { budgetRejected = true")
         assertTrue(capture.contains("captureGeometry.update(content.width, content.height, current.recordedWidth,"))
         assertTrue(capture.contains("current.recordedHeight, current.scaleX, current.scaleY"))
         assertTrue(capture.contains("entry.group === this && entry.gpu != null"))

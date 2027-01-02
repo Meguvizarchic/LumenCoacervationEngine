@@ -54,10 +54,6 @@ internal class PrismSelectionShaderApi33 {
         shader.setInputShader("mask", next)
     }
 
-    fun setMask(mask: Bitmap, barToMask: Matrix) {
-        bindMaskShader(createMaskShader(mask, barToMask))
-    }
-
     fun clearMask() {
         maskShader = null
         shader.setInputShader("mask", placeholderMaskShader)

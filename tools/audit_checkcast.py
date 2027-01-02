@@ -22,17 +22,23 @@
 - R8 混淆包防静默漏检：扫描到类但匹配到 0 个自有类时明确告警并提示 `--mapping`。
 
 用法：
-  python audit_checkcast.py <apk> <api-versions.xml> <dexdump.exe> <minSdk> [自己的类前缀] [--mapping <mapping.txt>]
+  python audit_checkcast.py <apk|dex> <api-versions.xml> <dexdump.exe> <minSdk> [自己的类前缀] \\
+      [--mapping <mapping.txt>] [--fail-on-unexpected] [--require-method <Class.method(desc)Ret>]
   自己的类前缀默认 Lcom/lumen/coacervation/（引擎）；宿主审计自己的代码时传入自己的前缀。
 
-报告需要人工分类：出现在 `*Api29/31/33/34/37` 隔离类里、或只在 SDK 判断之后才会加载的类里的，
-是安全的；出现在普通类里、会被无条件执行的，才是缺陷（见 docs/ENGINEERING_RULES.md §2）。
+门禁模式：
+- 传入 `--fail-on-unexpected` 时按 fail-closed 执行：除显式受控的 `*Api28/29/30/31/32/33/34/35/36/37`
+  隔离类白名单（及其内部类/伴生对象/Lambda/R8 ApiModelOutline 合成类）及调用方显式传入的白名单外，
+  任何意外跨 API `casts`/`supertypes`/`signatures`/`members` 检出均直接返回非零退出码 `1`。
+- 传入 `--require-method <spec>`（如 `org.libpag.PAGFile.<init>(J)V`）时在原始 DEX 描述符上硬断言
+  该方法真实存活未被 R8 裁除/改名（对 `<init>` 同时断言宿主类未被改写为 `ABSTRACT`），缺失返回 `1`。
 来源：Bilibili Innocent Lab 2026-09-11 线上崩溃后编写并持续增强的审计脚本。
 """
 from __future__ import annotations
 
 import argparse
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 import re
 import subprocess
@@ -45,6 +51,7 @@ from pathlib import Path
 OWN_PREFIX = "Lcom/lumen/coacervation/"
 
 CLASS_RE = re.compile(r"^\s*Class descriptor\s*:\s*'([^']+)'")
+ACCESS_FLAGS_RE = re.compile(r"^\s*Access flags\s*:\s*0x[0-9a-fA-F]+\s*\(([^)]*)\)")
 SUPER_RE = re.compile(r"^\s*Superclass\s*:\s*'([^']+)'")
 INTERFACE_ITEM_RE = re.compile(r"^\s*#\d+\s*:\s*'([^']+)'")
 NAME_RE = re.compile(r"^\s*name\s*:\s*'([^']+)'")
@@ -71,6 +78,12 @@ FIELD_OP_RE = re.compile(
 
 SDK_INT_FULL_KEY = ("android/os/Build$VERSION", "SDK_INT_FULL")
 
+# 受控隔离类白名单：简单类名按 `$` 分段后任一段以 `Api28/29/30/31/32/33/34/35/36/37` 结尾
+# （覆盖 `*Api28/29/31/33/34/36/37` 及内部类、伴生、Lambda 与 R8 ApiModelOutline 合成类）。
+ISOLATED_API_CLASS_SEGMENT_RE = re.compile(
+    r"^[A-Za-z0-9_]+Api(?:28|29|30|31|32|33|34|35|36|37)$"
+)
+
 
 @dataclass(frozen=True)
 class ApiVersions:
@@ -80,6 +93,26 @@ class ApiVersions:
     parents: dict[str, tuple[str, ...]]
 
 
+@dataclass(frozen=True)
+class AuditFinding:
+    category: str
+    api_level: float
+    owner_logical: str
+    owner_raw: str
+    member_label: str
+    summary: str
+    is_minor: bool = False
+    is_sdk_int_full: bool = False
+
+
+@dataclass(frozen=True)
+class RequiredMethod:
+    class_desc: str
+    method_name: str
+    method_proto: str
+    raw_spec: str
+
+
 @dataclass
 class AuditReport:
     casts: list[str] = field(default_factory=list)
@@ -87,6 +120,9 @@ class AuditReport:
     supertypes: list[str] = field(default_factory=list)
     members: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    findings: list[AuditFinding] = field(default_factory=list)
+    verified_required_methods: list[str] = field(default_factory=list)
+    missing_required_methods: list[str] = field(default_factory=list)
     total_classes: int = 0
     matched_own_classes: int = 0
 
@@ -115,6 +151,86 @@ def format_descriptor(descriptor: str) -> str:
     else:
         name = base
     return name + ("[]" * dims)
+
+
+def parse_required_method(spec: str) -> RequiredMethod:
+    """解析必需方法规格，支持 `org.libpag.PAGFile.<init>(J)V`、`pkg.Cls#m(I)V` 或 DEX 描述符写法。"""
+    text = spec.strip()
+    paren = text.find("(")
+    if paren <= 0 or ")" not in text[paren:]:
+        raise ValueError(
+            f"无效的方法规格（需包含参数与返回签名，如 org.libpag.PAGFile.<init>(J)V）：{spec!r}"
+        )
+    proto = text[paren:]
+    head = text[:paren].rstrip(":")
+    if "#" in head:
+        cls_part, method_name = head.rsplit("#", 1)
+    elif "." in head:
+        cls_part, method_name = head.rsplit(".", 1)
+    else:
+        raise ValueError(f"无效的方法规格（缺少类名与方法名分隔符）：{spec!r}")
+    cls_part = cls_part.strip()
+    method_name = method_name.strip()
+    if not cls_part or not method_name:
+        raise ValueError(f"无效的方法规格（类名或方法名为空）：{spec!r}")
+    if cls_part.startswith("L") and cls_part.endswith(";"):
+        class_desc = cls_part
+    else:
+        class_desc = "L" + cls_part.replace(".", "/") + ";"
+    return RequiredMethod(
+        class_desc=class_desc,
+        method_name=method_name,
+        method_proto=proto,
+        raw_spec=text,
+    )
+
+
+def _matches_class_allowlist(logical_class: str, allow_classes: Collection[str]) -> bool:
+    for allowed in allow_classes:
+        if logical_class == allowed or logical_class.startswith(allowed + "$"):
+            return True
+    return False
+
+
+def is_controlled_isolated_class(
+    logical_class: str,
+    allow_classes: Collection[str] = (),
+) -> bool:
+    """判断逻辑类名是否属于显式受控的 `*ApiNN` 隔离类或显式白名单类。"""
+    if _matches_class_allowlist(logical_class, allow_classes):
+        return True
+    simple = logical_class.rsplit(".", 1)[-1]
+    return any(
+        ISOLATED_API_CLASS_SEGMENT_RE.fullmatch(segment) is not None
+        for segment in simple.split("$")
+        if segment
+    )
+
+
+def unexpected_findings(
+    report: AuditReport,
+    allow_classes: Collection[str] = (),
+    allow_member_classes: Collection[str] = (),
+) -> list[AuditFinding]:
+    """返回所有不在受控隔离白名单内的意外跨 API 检出（覆盖 casts/supertypes/signatures/members）。"""
+    seen: set[tuple[str, str]] = set()
+    unexpected: list[AuditFinding] = []
+    for finding in report.findings:
+        if is_controlled_isolated_class(finding.owner_logical, allow_classes):
+            continue
+        if (
+            finding.category == "members"
+            and not finding.is_minor
+            and not finding.is_sdk_int_full
+            and _matches_class_allowlist(finding.owner_logical, allow_member_classes)
+        ):
+            continue
+        key = (finding.category, finding.summary)
+        if key not in seen:
+            seen.add(key)
+            unexpected.append(finding)
+    unexpected.sort(key=lambda item: (item.category, item.summary))
+    return unexpected
 
 
 def load_api_versions(api_versions: Path) -> ApiVersions:
@@ -218,6 +334,10 @@ def load_mapping(mapping_path: Path) -> dict[str, str]:
     return obf_to_orig
 
 
+def _logical_class(raw_desc: str, mapping: dict[str, str]) -> str:
+    return format_descriptor(mapping.get(raw_desc, raw_desc))
+
+
 def _display_class(raw_desc: str, mapping: dict[str, str]) -> str:
     logical = mapping.get(raw_desc, raw_desc)
     pretty = format_descriptor(logical)
@@ -231,18 +351,50 @@ def _strip_dex_comment(line: str) -> str:
     return line[:idx] if idx >= 0 else line
 
 
+def _record_finding(
+    report: AuditReport,
+    category: str,
+    api_level: float,
+    klass_raw: str,
+    mapping: dict[str, str],
+    member_label: str,
+    summary: str,
+    is_minor: bool = False,
+    is_sdk_int_full: bool = False,
+) -> None:
+    getattr(report, category).append(summary)
+    report.findings.append(
+        AuditFinding(
+            category=category,
+            api_level=api_level,
+            owner_logical=_logical_class(klass_raw, mapping),
+            owner_raw=format_descriptor(klass_raw),
+            member_label=member_label,
+            summary=summary,
+            is_minor=is_minor,
+            is_sdk_int_full=is_sdk_int_full,
+        )
+    )
+
+
 def audit_dexdump_lines(
     lines: list[str] | tuple[str, ...],
     api: ApiVersions,
     min_sdk: int,
     own_prefix: str = OWN_PREFIX,
     mapping: dict[str, str] | None = None,
+    require_methods: Collection[str] = (),
 ) -> AuditReport:
     """解析单份或多份拼接的 `dexdump -d` 文本输出，返回结构化审计报告。"""
     class_map = mapping or {}
     report = AuditReport()
+    required_specs = tuple(parse_required_method(spec) for spec in require_methods)
+    required_classes = {spec.class_desc for spec in required_specs}
+    seen_required_classes: set[str] = set()
+    required_class_abstract: dict[str, bool] = {}
+    found_required_methods: set[tuple[str, str, str]] = set()
 
-    # Pass 1：扫描所有自有类，收集直接发现以及类继承/指令/签名引用，供 Pass 2 做传递分析。
+    # Pass 1：扫描所有自有类与必需存活类，收集直接发现以及类继承/指令/签名引用，供 Pass 2 做传递分析。
     own_raw_classes: set[str] = set()
     # raw_desc -> list[(relation, target_raw_desc)]
     own_relations: dict[str, list[tuple[str, str]]] = {}
@@ -253,6 +405,7 @@ def audit_dexdump_lines(
 
     klass: str | None = None
     own = False
+    is_required_class = False
     section = ""
     in_interfaces = False
     in_catches = False
@@ -268,26 +421,43 @@ def audit_dexdump_lines(
             if own:
                 report.matched_own_classes += 1
                 own_raw_classes.add(klass)
+            is_required_class = klass in required_classes
+            if is_required_class:
+                seen_required_classes.add(klass)
             section = ""
             in_interfaces = False
             in_catches = False
             member_name = None
             continue
 
-        if not own or klass is None:
+        if klass is None or (not own and not is_required_class):
             continue
 
-        super_match = SUPER_RE.match(line)
-        if super_match:
-            super_desc = super_match.group(1)
-            own_relations.setdefault(klass, []).append(("extends", super_desc))
-            level = newer(super_desc, api.class_since, min_sdk)
-            if level is not None:
-                report.supertypes.append(
-                    f"  API {format_api_level(level)}  extends {format_descriptor(super_desc)}\n"
-                    f"          ← {_display_class(klass, class_map)}"
-                )
-            continue
+        if is_required_class and not section:
+            flags_match = ACCESS_FLAGS_RE.match(line)
+            if flags_match:
+                tokens = set(flags_match.group(1).split())
+                required_class_abstract[klass] = "ABSTRACT" in tokens
+                continue
+
+        if own:
+            super_match = SUPER_RE.match(line)
+            if super_match:
+                super_desc = super_match.group(1)
+                own_relations.setdefault(klass, []).append(("extends", super_desc))
+                level = newer(super_desc, api.class_since, min_sdk)
+                if level is not None:
+                    _record_finding(
+                        report,
+                        "supertypes",
+                        level,
+                        klass,
+                        class_map,
+                        "",
+                        f"  API {format_api_level(level)}  extends {format_descriptor(super_desc)}\n"
+                        f"          ← {_display_class(klass, class_map)}",
+                    )
+                continue
 
         stripped = line.strip()
         if stripped == "Interfaces        -" or stripped.startswith("Interfaces") and stripped.endswith("-"):
@@ -310,14 +480,21 @@ def audit_dexdump_lines(
         if in_interfaces:
             iface_match = INTERFACE_ITEM_RE.match(line)
             if iface_match:
-                iface_desc = iface_match.group(1)
-                own_relations.setdefault(klass, []).append(("implements", iface_desc))
-                level = newer(iface_desc, api.class_since, min_sdk)
-                if level is not None:
-                    report.supertypes.append(
-                        f"  API {format_api_level(level)}  implements {format_descriptor(iface_desc)}\n"
-                        f"          ← {_display_class(klass, class_map)}"
-                    )
+                if own:
+                    iface_desc = iface_match.group(1)
+                    own_relations.setdefault(klass, []).append(("implements", iface_desc))
+                    level = newer(iface_desc, api.class_since, min_sdk)
+                    if level is not None:
+                        _record_finding(
+                            report,
+                            "supertypes",
+                            level,
+                            klass,
+                            class_map,
+                            "",
+                            f"  API {format_api_level(level)}  implements {format_descriptor(iface_desc)}\n"
+                            f"          ← {_display_class(klass, class_map)}",
+                        )
                 continue
             in_interfaces = False
 
@@ -330,22 +507,32 @@ def audit_dexdump_lines(
         type_match = TYPE_RE.match(line)
         if type_match and member_name:
             type_text = type_match.group(1)
-            sep = "#" if section == "methods" or type_text.startswith("(") else "."
-            label = f"{sep}{member_name}"
-            for descriptor in ANY_ANDROID_RE.findall(type_text):
-                level = newer(descriptor, api.class_since, min_sdk)
-                if level is not None:
-                    kind_note = "在签名里" if sep == "#" else "在字段类型里"
-                    report.signatures.append(
-                        f"  API {format_api_level(level)}  {format_descriptor(descriptor)}\n"
-                        f"          {kind_note} ← {_display_class(klass, class_map)}{label}"
-                    )
-            for descriptor in ANY_OBJ_DESCRIPTOR_RE.findall(type_text):
-                if not strip_array(descriptor).startswith("Landroid/"):
-                    non_android_sig_refs.append((klass, label, descriptor))
+            is_method_member = section == "methods" or type_text.startswith("(")
+            if is_required_class and is_method_member:
+                found_required_methods.add((klass, member_name, type_text))
+            if own:
+                sep = "#" if is_method_member else "."
+                label = f"{sep}{member_name}"
+                for descriptor in ANY_ANDROID_RE.findall(type_text):
+                    level = newer(descriptor, api.class_since, min_sdk)
+                    if level is not None:
+                        kind_note = "在签名里" if sep == "#" else "在字段类型里"
+                        _record_finding(
+                            report,
+                            "signatures",
+                            level,
+                            klass,
+                            class_map,
+                            label,
+                            f"  API {format_api_level(level)}  {format_descriptor(descriptor)}\n"
+                            f"          {kind_note} ← {_display_class(klass, class_map)}{label}",
+                        )
+                for descriptor in ANY_OBJ_DESCRIPTOR_RE.findall(type_text):
+                    if not strip_array(descriptor).startswith("Landroid/"):
+                        non_android_sig_refs.append((klass, label, descriptor))
             continue
 
-        if section != "methods" or not member_name:
+        if not own or section != "methods" or not member_name:
             continue
 
         catches_match = CATCHES_HEADER_RE.match(line)
@@ -363,9 +550,15 @@ def audit_dexdump_lines(
                 if strip_array(descriptor).startswith("Landroid/"):
                     level = newer(descriptor, api.class_since, min_sdk)
                     if level is not None:
-                        report.casts.append(
+                        _record_finding(
+                            report,
+                            "casts",
+                            level,
+                            klass,
+                            class_map,
+                            f"#{member_name}",
                             f"  API {format_api_level(level)}  catch {format_descriptor(descriptor)}\n"
-                            f"          ← {_display_class(klass, class_map)}#{member_name}"
+                            f"          ← {_display_class(klass, class_map)}#{member_name}",
                         )
                 else:
                     non_android_type_ops.append((klass, member_name, "catch", descriptor))
@@ -379,9 +572,15 @@ def audit_dexdump_lines(
             if strip_array(descriptor).startswith("Landroid/"):
                 level = newer(descriptor, api.class_since, min_sdk)
                 if level is not None:
-                    report.casts.append(
+                    _record_finding(
+                        report,
+                        "casts",
+                        level,
+                        klass,
+                        class_map,
+                        f"#{member_name}",
                         f"  API {format_api_level(level)}  {op} {format_descriptor(descriptor)}\n"
-                        f"          ← {_display_class(klass, class_map)}#{member_name}"
+                        f"          ← {_display_class(klass, class_map)}#{member_name}",
                     )
             else:
                 non_android_type_ops.append((klass, member_name, op, descriptor))
@@ -398,12 +597,20 @@ def audit_dexdump_lines(
             resolved = resolve_member_since(owner_desc, m_name + m_proto, True, api)
             if resolved is not None:
                 m_level, owner_level = resolved
-                if m_level > min_sdk and (is_minor_version(m_level) or m_level > owner_level):
-                    tag = " [小版本成员，需完整版本 SDK_INT_FULL 门控]" if is_minor_version(m_level) else ""
-                    report.members.append(
+                minor = is_minor_version(m_level)
+                if m_level > min_sdk and (minor or m_level > owner_level):
+                    tag = " [小版本成员，需完整版本 SDK_INT_FULL 门控]" if minor else ""
+                    _record_finding(
+                        report,
+                        "members",
+                        m_level,
+                        klass,
+                        class_map,
+                        f"#{member_name}",
                         f"  API {format_api_level(m_level)}  {op} "
                         f"{format_descriptor(owner_desc)}#{m_name}{m_proto}{tag}\n"
-                        f"          ← {_display_class(klass, class_map)}#{member_name}"
+                        f"          ← {_display_class(klass, class_map)}#{member_name}",
+                        is_minor=minor,
                     )
             continue
 
@@ -419,17 +626,26 @@ def audit_dexdump_lines(
                 f_level, owner_level = resolved
                 owner_key = strip_array(owner_desc)[1:-1]
                 is_sdk_full = (owner_key, f_name) == SDK_INT_FULL_KEY
-                if f_level > min_sdk and (is_minor_version(f_level) or is_sdk_full or f_level > owner_level):
-                    if is_minor_version(f_level):
+                minor = is_minor_version(f_level)
+                if f_level > min_sdk and (minor or is_sdk_full or f_level > owner_level):
+                    if minor:
                         tag = " [小版本成员，需完整版本 SDK_INT_FULL 门控]"
                     elif is_sdk_full:
                         tag = " [需 SDK_INT >= 36 短路门控]"
                     else:
                         tag = ""
-                    report.members.append(
+                    _record_finding(
+                        report,
+                        "members",
+                        f_level,
+                        klass,
+                        class_map,
+                        f"#{member_name}",
                         f"  API {format_api_level(f_level)}  {op} "
                         f"{format_descriptor(owner_desc)}.{f_name}{tag}\n"
-                        f"          ← {_display_class(klass, class_map)}#{member_name}"
+                        f"          ← {_display_class(klass, class_map)}#{member_name}",
+                        is_minor=minor,
+                        is_sdk_int_full=is_sdk_full,
                     )
 
     # Pass 2：传播“自有类继承/实现高于 minSdk 平台类型”的传递闭包，检出对其的 check-cast/签名引用。
@@ -453,7 +669,10 @@ def audit_dexdump_lines(
                     level, root_reason = inherited
                     prev = high_api_own.get(cls_desc)
                     if prev is None or level > prev[0]:
-                        high_api_own[cls_desc] = (level, f"{rel} {_display_class(target_desc, class_map)} ({root_reason})")
+                        high_api_own[cls_desc] = (
+                            level,
+                            f"{rel} {_display_class(target_desc, class_map)} ({root_reason})",
+                        )
                         changed = True
 
     for src_klass, src_method, op, target_desc in non_android_type_ops:
@@ -462,10 +681,16 @@ def audit_dexdump_lines(
             continue
         level, reason = high_api_own[base_target]
         dims = "[]" * (len(target_desc) - len(base_target))
-        report.casts.append(
+        _record_finding(
+            report,
+            "casts",
+            level,
+            src_klass,
+            class_map,
+            f"#{src_method}",
             f"  API {format_api_level(level)}  {op} {_display_class(base_target, class_map)}{dims}"
             f" [传递引用: {reason}]\n"
-            f"          ← {_display_class(src_klass, class_map)}#{src_method}"
+            f"          ← {_display_class(src_klass, class_map)}#{src_method}",
         )
 
     for src_klass, label, target_desc in non_android_sig_refs:
@@ -475,10 +700,39 @@ def audit_dexdump_lines(
         level, reason = high_api_own[base_target]
         dims = "[]" * (len(target_desc) - len(base_target))
         kind_note = "在签名里(传递引用)" if label.startswith("#") else "在字段类型里(传递引用)"
-        report.signatures.append(
+        _record_finding(
+            report,
+            "signatures",
+            level,
+            src_klass,
+            class_map,
+            label,
             f"  API {format_api_level(level)}  {_display_class(base_target, class_map)}{dims} [{reason}]\n"
-            f"          {kind_note} ← {_display_class(src_klass, class_map)}{label}"
+            f"          {kind_note} ← {_display_class(src_klass, class_map)}{label}",
         )
+
+    if required_specs:
+        orig_to_obf = {orig: obf for obf, orig in class_map.items()}
+        for spec in required_specs:
+            key = (spec.class_desc, spec.method_name, spec.method_proto)
+            if spec.class_desc not in seen_required_classes:
+                mapped_obf = orig_to_obf.get(spec.class_desc)
+                if mapped_obf and mapped_obf != spec.class_desc:
+                    reason = f"DEX 中不存在原始类 {format_descriptor(spec.class_desc)}（mapping 显示被改写/移除为 {format_descriptor(mapped_obf)}）"
+                else:
+                    reason = f"DEX 中不存在类 {format_descriptor(spec.class_desc)}"
+                report.missing_required_methods.append(f"{spec.raw_spec}：{reason}")
+            elif key not in found_required_methods:
+                if required_class_abstract.get(spec.class_desc, False):
+                    reason = f"类 {format_descriptor(spec.class_desc)} 已被 R8 改写为 ABSTRACT 并裁除该方法"
+                else:
+                    reason = f"类 {format_descriptor(spec.class_desc)} 存在，但未找到方法 {spec.method_name}{spec.method_proto}"
+                report.missing_required_methods.append(f"{spec.raw_spec}：{reason}")
+            elif spec.method_name == "<init>" and required_class_abstract.get(spec.class_desc, False):
+                reason = f"类 {format_descriptor(spec.class_desc)} 已被标记为 ABSTRACT，JNI 无法实例化"
+                report.missing_required_methods.append(f"{spec.raw_spec}：{reason}")
+            else:
+                report.verified_required_methods.append(spec.raw_spec)
 
     if report.total_classes > 0 and report.matched_own_classes == 0:
         if mapping is None:
@@ -503,29 +757,53 @@ def audit_apk(
     min_sdk: int,
     own_prefix: str = OWN_PREFIX,
     mapping_path: Path | None = None,
+    require_methods: Collection[str] = (),
 ) -> AuditReport:
     api = load_api_versions(api_versions)
     mapping = load_mapping(mapping_path) if mapping_path is not None else None
     all_lines: list[str] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        with zipfile.ZipFile(apk) as archive:
-            dexes = sorted(n for n in archive.namelist() if re.fullmatch(r"classes\d*\.dex", n))
-            for entry in dexes:
-                archive.extract(entry, tmp)
-                process = subprocess.run(
-                    [str(dexdump), "-d", str(Path(tmp) / entry)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-                all_lines.extend(process.stdout.splitlines())
-    return audit_dexdump_lines(all_lines, api, min_sdk, own_prefix=own_prefix, mapping=mapping)
+    if apk.suffix.lower() == ".dex":
+        process = subprocess.run(
+            [str(dexdump), "-d", str(apk)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        all_lines.extend(process.stdout.splitlines())
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(apk) as archive:
+                dexes = sorted(n for n in archive.namelist() if re.fullmatch(r"classes\d*\.dex", n))
+                for entry in dexes:
+                    archive.extract(entry, tmp)
+                    process = subprocess.run(
+                        [str(dexdump), "-d", str(Path(tmp) / entry)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+                    all_lines.extend(process.stdout.splitlines())
+    return audit_dexdump_lines(
+        all_lines,
+        api,
+        min_sdk,
+        own_prefix=own_prefix,
+        mapping=mapping,
+        require_methods=require_methods,
+    )
 
 
-def format_report(report: AuditReport, min_sdk: int) -> str:
+def format_report(
+    report: AuditReport,
+    min_sdk: int,
+    unexpected: Collection[AuditFinding] | None = None,
+) -> str:
     out: list[str] = []
     if report.warnings:
         out.append("=== 审计告警")
@@ -542,15 +820,28 @@ def format_report(report: AuditReport, min_sdk: int) -> str:
     out.extend(sorted(set(report.signatures)) or ["  （无）"])
     out.append("\n=== 成员级形态：高于 minSdk 且晚于宿主类引入的平台方法/字段（含小版本成员与 SDK_INT_FULL）")
     out.extend(sorted(set(report.members)) or ["  （无）"])
+    if unexpected is not None:
+        out.append("\n=== 意外跨 API 检出（fail-closed）")
+        if unexpected:
+            for item in unexpected:
+                out.append(f"  [{item.category}]\n{item.summary}")
+        else:
+            out.append("  （无）")
+    if report.verified_required_methods or report.missing_required_methods:
+        out.append("\n=== 必需方法存活校验（JNI/R8）")
+        for spec in report.verified_required_methods:
+            out.append(f"  OK       {spec}")
+        for missing in report.missing_required_methods:
+            out.append(f"  MISSING  {missing}")
     out.append(f"\nminSdk={min_sdk}  scanned_classes={report.total_classes}  matched_own_classes={report.matched_own_classes}")
     return "\n".join(out)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="审计 APK DEX 中引用高于 minSdk 的平台类型、接口、小版本成员及 R8 漏检。"
+        description="审计 APK/DEX 中引用高于 minSdk 的平台类型、接口、小版本成员、R8 漏检与必需 JNI 方法存活。"
     )
-    parser.add_argument("apk", type=Path, help="目标 APK 路径")
+    parser.add_argument("apk", type=Path, help="目标 APK（或 .dex）路径")
     parser.add_argument("api_versions", type=Path, help="Android SDK 的 api-versions.xml 路径")
     parser.add_argument("dexdump", type=Path, help="Android build-tools 的 dexdump 可执行文件路径")
     parser.add_argument("min_sdk", type=int, help="最低支持 API 级别（如 27）")
@@ -566,6 +857,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="可选：R8/ProGuard mapping.txt，用于审计混淆包时还原原始类名",
     )
+    parser.add_argument(
+        "--fail-on-unexpected",
+        action="store_true",
+        help="fail-closed 门禁：除受控 *Api28/29/30/31/32/33/34/35/36/37 隔离白名单外检出任何意外跨 API 引用即返回 1",
+    )
+    parser.add_argument(
+        "--allow-class",
+        action="append",
+        default=[],
+        help="可重复：额外显式允许的完整逻辑类名（用于 --fail-on-unexpected）",
+    )
+    parser.add_argument(
+        "--allow-member-class",
+        action="append",
+        default=[],
+        help="可重复：仅对普通 SDK_INT 门控的 members 检出额外允许的完整逻辑类名（绝不放行小版本成员或 SDK_INT_FULL）",
+    )
+    parser.add_argument(
+        "--require-method",
+        action="append",
+        default=[],
+        help="可重复：在原始 DEX 中硬断言存活的方法，如 org.libpag.PAGFile.<init>(J)V（缺失即返回 1）",
+    )
     return parser
 
 
@@ -578,13 +892,36 @@ def main(argv: list[str] | None = None) -> int:
         min_sdk=args.min_sdk,
         own_prefix=args.own_prefix,
         mapping_path=args.mapping,
+        require_methods=args.require_method,
     )
-    print(format_report(report, args.min_sdk))
+    if args.fail_on_unexpected and report.total_classes == 0:
+        report.warnings.append("警告：fail-closed 模式下未解析到任何 DEX 类，请检查 APK/DEX 与 dexdump 路径。")
+    unexpected = (
+        unexpected_findings(
+            report,
+            allow_classes=args.allow_class,
+            allow_member_classes=args.allow_member_class,
+        )
+        if args.fail_on_unexpected
+        else None
+    )
+    print(format_report(report, args.min_sdk, unexpected=unexpected), flush=True)
     if report.warnings:
         for w in report.warnings:
             print(w, file=sys.stderr)
         return 2
-    return 0
+    failed = False
+    if unexpected:
+        print(
+            f"错误：fail-closed 审计检出 {len(unexpected)} 处意外跨 API 引用（位于受控 *ApiNN 隔离类之外）。",
+            file=sys.stderr,
+        )
+        failed = True
+    if report.missing_required_methods:
+        for missing in report.missing_required_methods:
+            print(f"错误：必需方法缺失：{missing}", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

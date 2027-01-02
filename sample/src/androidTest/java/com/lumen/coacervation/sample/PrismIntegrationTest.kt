@@ -16,7 +16,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.View
-import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.test.core.app.ActivityScenario
@@ -212,7 +211,4 @@ class PrismIntegrationTest {
             abs(Color.blue(expected) - Color.blue(actual)) <= tolerance
         assertTrue("$message expected=${Integer.toHexString(expected)} actual=${Integer.toHexString(actual)}", ok)
     }
-
-    @Suppress("unused")
-    private fun ViewGroup.children(): List<View> = (0 until childCount).map(::getChildAt)
 }

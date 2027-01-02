@@ -114,17 +114,18 @@ LumenViewportContentSource cropped = new LumenViewportContentSource(contentRoot,
 
 ```kotlin
 // 迁移前：手动打开 WindowSession + LifecycleAdapters.bindWindow + forActivity + 手写 onStart/onStop pause/resume
-// 迁移后（Activity 须实现 LifecycleOwner；main 起自动跟随 ON_STOP/ON_START 驱动 pause/resume）
+// 迁移后（Activity 须实现 LifecycleOwner 且已附着 Window；1.6.7 起自动跟随 ON_STOP/ON_START 驱动 pause/resume 并持续同步配置）
 val surfaces = openLumenSurfaces()
 surfaces.ensure(card, LumenSurfacePresets.card(radiusDp = 18f), content)
 
-// API 37.2 内存预算分级释放（main 新增；API <37.2 安全返回 null，推荐后台 HandlerThread.looper 防 ANR）
+// API 37.2 内存预算三阶梯冷却释放（1.6.7 新增，保持 Central meguviz 1.2.0 observeProcess 兼容；
+// 同进程同 Looper 单观察器扇出；API <37.2 安全返回 null，推荐后台 HandlerThread.looper 防 ANR）
 windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surfaces) { budgetBytes ->
     hostCache.trimToBudget(budgetBytes) // 恒在主线程执行
 }
 ```
 
-- **系统 `onTrimMemory` 无需手工转发**：引擎首次拿到 `Context` 时已在 `Application` 上自动登记分级回调——`RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）仅修剪可重建缓存（`1.6.7` 新增），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，不要在 `TRIM_MEMORY_UI_HIDDEN`（20）手动调用 `LumenEngine.releaseGraphics()`。
+- **系统 `onTrimMemory` 无需手工转发**：引擎首次拿到 `Context` 时已在 `Application` 上自动登记分级回调——`RUNNING_LOW`（10）/ `BACKGROUND`（40）/ `MODERATE`（60）触发 `onTrimCaches()`（`LumenSurfaceSession.trimCaches()` 与 `ControlShadowTextureCache.onTrimCaches()`，仅释放可重建缓存且保留活跃玻璃），`RUNNING_CRITICAL`（15）/ `>= COMPLETE`（80）与 `onLowMemory` 全量释放，不要在 `TRIM_MEMORY_UI_HIDDEN`（20）手动调用 `LumenEngine.releaseGraphics()`。
 - **透明度动画不要逐帧 `update(options.copy(...))`**：改用 `setMaterialOpacity(p)` 或 `LumenMaterialOpacityScope`（逐帧只改浮点与 uniform，零分配、不重建 Shader / `RenderEffect`）。
 
 ## 2. 生命周期、线程与联合关闭顺序
@@ -134,11 +135,11 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 2. **局部会话与复合控件顺序**：
    先 `input.close()` / `fluentControl.close()` / `prismGlass.close()` / `binding.close()`，最后 `session.close()`。使用 `LumenSurfaceSession.forActivity` 时，会话关闭发生在 `super.onDestroy()` 内部，晚于宿主 `onDestroy()` 中的控件清理代码。
 3. **Meguviz 联合使用关闭顺序**：
-   - 仅使用 `Activity.openLumenSurfaces()`：无需手写 `onDestroy`，`WindowSession` 关闭时自动关闭 `LumenSurfaceSession`，`1.6.7` 起自动跟随 `ON_STOP`/`ON_START` pause/resume。
+   - 仅使用 `Activity.openLumenSurfaces()`：无需手写 `onDestroy`，`WindowSession` 关闭时自动关闭 `LumenSurfaceSession`，`1.6.7` 起自动跟随 `ON_STOP`/`ON_START` pause/resume 并持续同步配置。
    - 混用 `MeguvizUI` 的 `UiScope` 或 `MeguvizDrawable` 适配器：必须先关闭所有 UI/Drawable binding，再关闭 `WindowSession`；如还有未交给 `openLumenSurfaces()` 托管的 `LumenSurfaceSession`，显式调用 `surfaces.close()`。
 4. **线程规则**：
    - `LumenMicaImage.prepare`（`@WorkerThread`）与 `LiquidBackgroundStore.importFromUri` / `restoreAutomatic` / `decodePreview` 在后台线程执行。
-   - `WindowSession.bindLumenMemoryBudget` 在主线程调用，推荐传后台 `HandlerThread.looper` 承接系统内存观察（桥内部自动切回主线程执行释放与 `onOverBudget` 回调，关闭时自动投递回该 `looper` 反注册）。
+   - `WindowSession.bindLumenMemoryBudget` 在主线程调用，推荐传后台 `HandlerThread.looper` 承接系统内存观察（同进程同 `looper` 多窗口共享单观察器扇出；桥内部自动切回主线程执行三阶梯释放与 `onOverBudget` 回调，关闭时自动投递回该 `looper` 反注册，若后台线程已退出则保护性直接关闭）。
    - 其余渲染、会话、动效与桥接入口必须在主线程调用。
 
 ## 3. 高频错误排查表
@@ -146,12 +147,13 @@ windowSession.bindLumenMemoryBudget(looper = budgetThread.looper, session = surf
 | 现象或异常 | 根因 | 处理方式 |
 |---|---|---|
 | `checkAarMetadata` 报错要求 `compileSdk 37.2` | 消费方误用了 `1.6.0` 或 `1.6.1` | 升级所有 `lumen-*` Central 坐标到 `1.6.6`（或仓库 `1.6.7`，仅要求 `compileSdk 37`） |
-| 消费 Central `1.6.6` / 桥接 `1.6.2` 找不到 `prewarmShaders` / `staticSurfaceBackground` / `bindLumenMemoryBudget` | 这些 API 包含于 `1.6.7`（`main`），尚未发入已冻结的 Central `1.6.6` / `1.6.2` | 切源码复合构建或待 `1.6.7` 发布到 Maven Central 后使用 |
+| 消费 Central `1.6.6` / 桥接 `1.6.2` 找不到 `prewarmShaders` / `staticSurfaceBackground` / `bindLumenMemoryBudget` / `trimCaches` | 这些 API 包含于 `1.6.7`，尚未发入已冻结的 Central `1.6.6` / `1.6.2` | 切源码复合构建或待 `1.6.7` 发布到 Maven Central 后使用 |
 | Activity 退出后 LeakCanary 报 `LumenSurfaceBinding` 经 `WeakHashMap` 滞留 | 把 `Binding` 或引擎 `Drawable` 存作了 `WeakHashMap<View, *>` 的 value，形成强引用环 | 删除自建 `WeakHashMap`，改用幂等 `session.ensure(...)`；如确需外挂索引须再包 `WeakReference` |
-| 同一进程材质开关反复失效或状态错乱 | 通过 shade / relocate 引入了两份引擎，两套单例读写同一偏好文件 | 全进程只保留一份引擎依赖，禁止对引擎做包名重定位 |
+| 同一进程材质开关反复失效或状态错乱 | 通过 shade / relocate 引入了两份引擎，两套单例读写同一偏好文件 | 全进程只保留一份引擎依赖，不要对引擎做包名重定位 |
 | `alpha = 0f` 的玻璃面板用 `view.animate().alpha(1f)` 淡入变空白 | 旧版在 `alpha <= 0f` 跳过硬件 RenderNode 录制，属性动画不重录 DisplayList | 升级至 `1.6.7`（硬件画布在 `alpha <= 0f` 录制静态回退，淡入首帧自动升级实时玻璃）；旧版需在 `0 -> >0` 首帧 `invalidate()` |
 | `openLumenSurfaces()` 抛 `IllegalArgumentException` | 在裸 `android.app.Activity`（非 `LifecycleOwner`）上调用 | 改用 `AppCompatActivity`/`ComponentActivity`，或自行打开 `WindowSession` 并调用 `windowSession.openLumenSurfaces()` |
-| `openLumenSurfaces()` 抛 `IllegalStateException` | 在非主线程、已销毁 Activity 上调用，或同一 Activity 重复调用传入了不同参数 | 保持同一参数并在主线程调用；需改参数时先 `close()` 原会话 |
+| `openLumenSurfaces()` 抛 `IllegalStateException` | 在非主线程、已销毁 Activity、未附着 `Window`（`window == null`）时调用，或同一 Activity 重复调用传入了不同参数 | 在 Activity 创建窗口后的主线程以相同参数调用；需改参数时先 `close()` 原会话（`1.6.7` 异常消息会列出具体不匹配字段） |
+| 开启 AGP 9 R8 Full-Mode 后 PAG 播放崩溃或低版本 API 报 `NoClassDefFoundError` | 使用了缺少 `libpag` JNI 或 `*Api*` 消费者规则的旧版本 | 升级至 `1.6.7`（`lumen-assets-pag` 与核心/扩展模块已内置全量消费者 R8 规则并经 Release R8 DEX 门禁校验） |
 | `EditText` 文本横向滚动时焦点/按压描边跟着左移 | 自行构造的前景未补偿 `scrollX/scrollY` | 使用 `lumen.controlOutline(...)` 或 `LumenControlOutline.create(...)` / `LumenViewportForeground.wrap(...)` |
 | 悬浮栏内容节点玻璃闪烁或递归模糊 | 悬浮栏被放进了 `GlowBackdropTarget` 内部，或 `source` 包含了表面自身 | 把悬浮栏设为 `GlowBackdropTarget` 的兄弟节点，确保 `source` 不包含目标表面 |
 | 长按弹性或控件阴影被切出直角边界 | 直接宿主容器未关闭裁剪 | 在直接宿主容器设置 `clipChildren = false`、`clipToPadding = false` 并预留外扩空间 |

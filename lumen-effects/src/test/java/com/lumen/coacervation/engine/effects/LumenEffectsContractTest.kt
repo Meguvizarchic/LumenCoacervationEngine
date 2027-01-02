@@ -9,6 +9,7 @@
 package com.lumen.coacervation.engine.effects
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -49,5 +50,48 @@ class LumenEffectsContractTest {
         assertTrue(drawCompat.contains("LumenProceduralKind.ENERGY"))
         assertTrue(drawCompat.contains("paint.shader=aura"))
         assertFalse("drawCompatibility must not allocate Shaders or Paints", drawCompat.contains("RadialGradient(") || drawCompat.contains("Paint("))
+    }
+
+    @Test fun effectPresetReusesEngineInputPolicyAndReportsFieldNameWithReason() {
+        val presetSource = source("LumenEffectPreset.kt")
+        assertTrue("lumen-effects must reuse lumen-engine LumenPresetInputPolicy",
+            presetSource.contains("import com.lumen.coacervation.engine.host.LumenPresetInputPolicy") &&
+                presetSource.contains("LumenPresetInputPolicy.validate(text)"))
+        assertFalse("duplicate private validateEnvelope must stay removed",
+            presetSource.contains("private fun validateEnvelope("))
+
+        // Runtime checks: envelope validation runs before JSONObject construction and reports explicit cause.
+        val oversize = assertThrows(IllegalArgumentException::class.java) {
+            LumenEffectPreset.fromJson(" ".repeat(16_385))
+        }
+        assertTrue(oversize.message?.contains("length") == true)
+        assertTrue(oversize.message?.contains("16384") == true)
+
+        val deep = assertThrows(IllegalArgumentException::class.java) {
+            LumenEffectPreset.fromJson("{\"schema\":1,\"x\":" + "[".repeat(16) + "0" + "]".repeat(16) + "}")
+        }
+        assertTrue(deep.message?.contains("nesting depth") == true)
+
+        val trailing = assertThrows(IllegalArgumentException::class.java) {
+            LumenEffectPreset.fromJson("{\"schema\":1} extra")
+        }
+        assertTrue(trailing.message?.contains("trailing content") == true)
+
+        val unterminated = assertThrows(IllegalArgumentException::class.java) {
+            LumenEffectPreset.fromJson("{\"schema\":\"unterminated}")
+        }
+        assertTrue(unterminated.message?.contains("unterminated string") == true)
+
+        // Field-level JSON validation must include field name and expected type/range/reason (no bare require).
+        assertTrue(presetSource.contains("Field 'schema' must be 1, was \$schema"))
+        assertTrue(presetSource.contains("Field 'colorAssumption' must be 'SRGB_ARGB8888_PREMULTIPLIED', was '\$assumption'"))
+        assertTrue(presetSource.contains("Section '\$key' must be a JSON object, was \${value?.javaClass?.simpleName}"))
+        assertTrue(presetSource.contains("Field '\$key' must be Boolean, was \${value?.javaClass?.simpleName} (\$value)"))
+        assertTrue(presetSource.contains("Field '\$key' must be a finite Number, was \${value?.javaClass?.simpleName} (\$value)"))
+        assertTrue(presetSource.contains("Field '\$key' must be finite, was \$value"))
+        assertTrue(presetSource.contains("Field '\$key' must be an integer (Int/Long), was \${value?.javaClass?.simpleName} (\$value)"))
+        assertTrue(presetSource.contains("Field '\$key' out of Int range [\${Int.MIN_VALUE}..\${Int.MAX_VALUE}], was \$value"))
+        assertTrue(presetSource.contains("Field '\$key' must be String (\${T::class.java.simpleName}), was \${value?.javaClass?.simpleName} (\$value)"))
+        assertTrue(presetSource.contains("Field '\$key' has invalid \${T::class.java.simpleName} value '\$value'; expected one of"))
     }
 }

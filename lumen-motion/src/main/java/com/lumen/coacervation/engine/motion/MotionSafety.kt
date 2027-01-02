@@ -15,10 +15,6 @@ import android.view.View
 internal fun clamp01Finite(value: Float, fallback: Float = 0f): Float =
     if (value.isFinite()) value.coerceIn(0f, 1f) else fallback
 
-/** Clamps [value] into `[min, max]`, mapping non-finite inputs to [fallback]. */
-internal fun clampFinite(value: Float, min: Float, max: Float, fallback: Float = min): Float =
-    if (value.isFinite()) value.coerceIn(min, max) else fallback
-
 /** Rethrows fatal JVM/ART errors so local fault isolation never swallows OOM or VM failures. */
 @Suppress("DEPRECATION")
 internal fun rethrowIfFatalMotionError(throwable: Throwable) {

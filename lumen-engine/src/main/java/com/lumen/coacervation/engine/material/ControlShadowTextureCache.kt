@@ -45,7 +45,10 @@ internal object ControlShadowTextureCache {
      * 必须强引用：`LumenMemoryPressureHub` 以 `WeakHashMap` 保存监听器，内联 lambda 在第一次 GC
      * 后就会被回收，而 [registered] 仍为 true，`releaseGraphics()` 将永远清不到缓存。
      */
-    private val memoryListener = LumenMemoryPressureListener { clear() }
+    private val memoryListener = object : LumenMemoryPressureListener {
+        override fun onReleaseGraphics() = clear()
+        override fun onTrimCaches() = clear()
+    }
 
     /**
      * 命中或生成 [metrics] 对应的纹理。环境层模糊为 0（只留接触带）或处于失败退避期时返回 null；
