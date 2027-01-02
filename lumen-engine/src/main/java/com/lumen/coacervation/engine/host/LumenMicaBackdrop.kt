@@ -43,7 +43,12 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
 ) : AutoCloseable, LumenMaterialOpacityTarget {
     private val host = WeakReference(view)
     private val context = view.context.applicationContext ?: view.context
-    private val density = view.resources.displayMetrics.density
+    private var density = view.resources.displayMetrics.density
+    private fun refreshDensity(): Float {
+        val candidate = (host.get()?.resources ?: context.resources).displayMetrics.density
+        if (candidate.isFinite() && candidate > 0f) density = candidate
+        return density
+    }
     private val lowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
     private val original = view.background
     private val drawable = MicaBackdropDrawable()
@@ -136,6 +141,7 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
     public fun refreshPolicy() {
         if (closed) return
         checkMain()
+        refreshDensity()
         val view = host.get() ?: return
         reason = MicaPolicy.fallback(options, lowRam, LumenPowerSaveHub.isPowerSaveMode(context),
             view.isAttachedToWindow && !view.hasWindowFocus(), image != null, memoryReleased)
@@ -150,15 +156,16 @@ public class LumenMicaBackdrop @JvmOverloads constructor(
      */
     public fun layerBackground(layer: LumenMicaLayer = LumenMicaLayer.CONTENT, radiusDp: Float = 8f): Drawable {
         checkMain()
-        require(radiusDp.isFinite() && radiusDp in 0f..128f)
+        require(radiusDp.isFinite() && radiusDp in 0f..128f) { "radiusDp must be finite in [0..128], was $radiusDp" }
+        val currentDensity = refreshDensity()
         val dark = luminance(palette.background) < 0.5
         val solid = options.highContrast || options.reduceTransparency
         val color = if (solid) opaque(palette.background) else MicaPolicy.layerColor(layer, options.kind, dark)
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusDp * density
+            cornerRadius = radiusDp * currentDensity
             setColor(color)
-            if (layer == LumenMicaLayer.CARD && !solid) setStroke(maxOf(1, density.toInt()),
+            if (layer == LumenMicaLayer.CARD && !solid) setStroke(maxOf(1, currentDensity.toInt()),
                 if (dark) 0x12FFFFFF else 0x0F000000)
         }
     }

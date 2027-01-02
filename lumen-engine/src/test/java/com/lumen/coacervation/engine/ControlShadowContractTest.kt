@@ -81,8 +81,10 @@ class ControlShadowContractTest {
     @Test fun cacheBakesThePolicyProfileWithoutBlur() {
         val source = SourceContract.read("material/ControlShadowTextureCache.kt")
         // hub 以 WeakHashMap 保存监听器：内联 lambda 会在第一次 GC 后消失，而 registered 仍为 true，
-        // 此后 releaseGraphics() 永远清不到缓存，"内存告急释放"的文档承诺失效。
-        assertTrue(source.contains("private val memoryListener = LumenMemoryPressureListener"))
+        // 此后 releaseGraphics()/trimCaches() 永远清不到缓存，"内存告急释放"的文档承诺失效。
+        assertTrue(source.contains("private val memoryListener = object : LumenMemoryPressureListener"))
+        assertTrue(source.contains("override fun onReleaseGraphics() = clear()"))
+        assertTrue(source.contains("override fun onTrimCaches() = clear()"))
         assertTrue(source.after("private fun register()").contains("addListener(memoryListener)"))
         // 建图失败（含内存不足）只关闭投射层，不得冒泡到宿主 draw。
         assertTrue(source.after("fun obtain(metrics:")

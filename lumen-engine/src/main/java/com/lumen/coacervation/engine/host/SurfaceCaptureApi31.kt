@@ -52,11 +52,17 @@ internal class SurfaceCaptureApi31 : AutoCloseable {
     var pixels = 0L
         private set
 
-    fun record(source: LumenContentSource, options: LumenSurfaceSessionOptions, availablePixels: Int): Boolean {
+    fun record(
+        source: LumenContentSource,
+        options: LumenSurfaceSessionOptions,
+        availablePixels: Int,
+        gpuScaleOverride: Float = options.gpuScale
+    ): Boolean {
         val view = source.coordinateView
         if (view.width <= 0 || view.height <= 0) return false
         if (availablePixels < 1_024) return false
-        val scale = minOf(LumenSurfacePolicy.gpuScale(view.width, view.height, options.gpuScale, availablePixels),
+        val desiredScale = minOf(options.gpuScale, if (gpuScaleOverride.isFinite() && gpuScaleOverride > 0f) gpuScaleOverride else options.gpuScale)
+        val scale = minOf(LumenSurfacePolicy.gpuScale(view.width, view.height, desiredScale, availablePixels),
             options.maxGpuDimension.toFloat() / maxOf(view.width, view.height))
         val width = floor(view.width * scale).toInt().coerceAtLeast(1)
         val height = floor(view.height * scale).toInt().coerceAtLeast(1)

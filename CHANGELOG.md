@@ -8,21 +8,26 @@
 
 - **进程级着色器预热**：`LumenEngine.prewarmShaders()`（API 33+ 经 `SurfaceShaderPrewarmApi33` 在启动空闲期预编译并缓存 AGSL 着色程序，消除首帧编译卡顿；API < 33 安全空操作）。
 - **无状态静态表面与描边工厂**：`LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` 与 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`，供 RecyclerView 复用项及无 Activity 上下文视图直接创建静态卡片与描边背景，不再需要构造临时 `View(context)` 或临时 `LumenActivityDelegate`。
+- **局部会话缓存修剪、只读暂停状态与动态密度**：`LumenSurfaceSession` 新增公开 `trimCaches()`（仅释放可重建的备忘位图、空闲 `Picture` 池与已暂停或无前台消费者的离屏 GPU 缓冲，不降级运行中的前台活跃玻璃）、零分配只读属性 `isPaused`，以及配置/绘制/恢复期间自动刷新动态 `density` 并重建表面几何与采样参数（`LumenMicaBackdrop` 同步支持动态密度刷新）；公开 `LumenPresetInputPolicy` 并补齐预设 JSON 字段级错误诊断。
+- **按需进程级热压力与标准路径降载**：新增进程级按需热压力枢纽 `LumenThermalHub`（API 36+ `ThermalHeadroomBackendApi36` 经 `PowerManager.addThermalHeadroomListener` 零轮询推送，失败回退 API 29–35 `ThermalStatusBackendApi29` `addThermalStatusListener`，API 27–28 保持无压），与 `LumenSurfaceBinding.setQualityPressure(pressure)` 合并为有效压力，平滑调节标准 GPU 捕获倍率（100% → 50%）、软件采样像素上限（100% → 40%）与最小采样间隔（1× → 3×，上限 1000 ms）。
 - **Prism 棱镜玻璃内容源与后端监听**：`LumenPrismGlass` 新增接收 `LumenContentSource` 的构造重载以及 `setBackendListener(...)`。
 - **单选滑行增强**：`LumenSlidingSelection` 支持可空指示器、`onSelectSettled` 回调及 `refreshHighlights()`，并在附着期间保持 `OnPreDrawListener` 活跃以追踪程序化行变换。
-- **MeguvizAndroid 联合托管增强（`lumen-bridge-meguviz-android`）**：`Activity.openLumenSurfaces()` 自动跟随 `ON_STOP`/`ON_START` 执行 pause/resume；新增 `WindowSession.bindLumenMemoryBudget()` 对接 API 37.2 进程内存预算观察并分级驱动 `LumenMemoryPressureHub`。
+- **MeguvizAndroid 联合托管增强（`lumen-bridge-meguviz-android`）**：`Activity.openLumenSurfaces()` 自动跟随 `ON_STOP`/`ON_START` 执行 pause/resume、随 `OnConfigurationChangedProvider` 持续刷新 `WindowSession` 配置并前置校验非空 `Window`；新增 `WindowSession.bindLumenMemoryBudget()` 对接 API 37.2 进程内存预算观察并按三阶梯冷却机制驱动释放。
 
 ### 性能
 
 - **采样矩阵与热路径零分配**：`ViewSamplingMatrix` 重构为内联原始 float 缓冲并扩展 O(1) 同父/祖先快路径；位精确融合 `remapIlluminateUnpremultiplyFade` 与无分支 `ModernBackdropBlur`；消除 `LumenSurfaceLegibilityController` 渐变对象逐帧分配；共享 `LiquidRefractionBackendApi33` 着色程序并隔离跨窗口关闭。
+- **软件采样共享有界线程池**：`LiveBackdropSampler` 由逐采样器独立单线程改为进程共享有界 2 线程池（`ThreadPoolExecutor`，队列上限 `64`、核心线程 `30 s` 空闲超时回收），减少多会话场景下的线程创建与销毁开销。
+- **分级缓存裁剪覆盖控件阴影与局部采样器**：`LumenSurfaceSession` 与 `ControlShadowTextureCache` 接入 `LumenMemoryPressureListener.onTrimCaches()`，在轻度内存裁剪（trim 10/40/60）时仅释放可重建缓存与阴影纹理，保留当前前台活跃玻璃。
 - **API 32+ DisplayList 复用**：`GlowChromeGlassApi31` 在 API 32+ 复用缓存 `RenderNode` DisplayList 并追踪 `recordedHadUnderlay`；`BlurCapabilityProbeApi31` 一次性探测并缓存模糊能力。
 - **消除 120Hz 省电状态 Binder IPC**：进程级 `LumenPowerSaveHub` 替代渲染热路径高频系统省电查询，避免每帧跨进程 Binder 调用。
 
 ### 修复与加固
 
-- **内存预算回调安全修正**：`LumenMeguvizWindow.bindLumenMemoryBudget()` 改用后台 `HandlerThread` Looper 注册并在回调中读取 `observer.snapshot().processUsageBytes`（平台回调参数为 `budgetBytes` 阈值而非当前用量），同时在会话准入关闭时即时停用；`LumenMemoryPressureHub` 区分 API 34–37.2 轻度裁剪（10/40/60）与重度释放（15/>=80）。
+- **Meguviz 桥三阶梯内存预算、单观察器扇出与配置校验**：`LumenMeguvizWindow.bindLumenMemoryBudget()` 保持与 Maven Central `meguviz 1.2.0` 的 `MemoryBudgetObserver.observeProcess` 兼容，新增同进程同 `Looper` 单观察器扇出（单次事件只经 `ObserverSlot` 读一次 `snapshot()` 消除初始化竞态，多窗并发升级时至多触发一次全进程 `LumenEngine.releaseGraphics()`；后台 `HandlerThread` 已退出时安全直接关闭监听防泄漏）；轻度超限（`< 115%`）在 60 秒冷却窗口内按 `session.trimCaches()` → `session.releaseGraphics()` → `LumenEngine.releaseGraphics()` 三阶平滑递进，超过冷却期自动复位；`LumenMeguvizActivity.openLumenSurfaces()` 新增空窗前置校验（明确抛出 `IllegalStateException`）、复入参数冲突字段明示，且无论是否传入显式 `palette` 均刷新 `WindowSession` 配置并改用 `created.isPaused`。
+- **R8 Full-Mode 隔离、JNI 规则与 DEX 审计门禁**：`lumen-assets-pag/consumer-rules.pro` 补齐 `org.libpag.**`、`org.extra.relinker.**` 与 `org.extra.tools.**` JNI 保留规则；`lumen-engine`（含新增非版本接口 `RenderTargetBackdropHandle` 隔离 `RenderTargetBackdropApi37` 字段）、`lumen-motion`（含 `Lumen*` View XML 构造器保留）、`lumen-effects` 与 `lumen-compose` 全量覆盖 `*Api*` 隔离类消费者规则；`lumen-bridge-meguviz-android` 附带定向 `META-INF/proguard` `-dontwarn` 规则以兼容 `compileSdk 37.0` 宿主；`tools/audit_checkcast.py` 新增 `--fail-on-unexpected`、`--allow-member-class` 与 `--require-method`，CI 同步对 Debug APK 与 R8 Release APK（带 `mapping.txt`）执行严格跨 API 隔离与 `org.libpag.PAGFile.<init>(J)V` 存活校验。
 - **边界与生命周期加固**：修复 `RenderTargetBackdropApi37` `hasDisplayList()` 判定、帧绑定逆矩阵失效、`LiveBackdropSampler` 执行器恢复、`ParticlePool` 负 `nanoTime` 回绕、`LumenModalPresenter` 弱引用环与 Fatal `Error` 透传、`LumenMaterialOpacityScope` 重入与环路守卫、`PrismSelectionShaderApi33` 遮罩释放，以及 `alpha == 0` / 裁剪 / 脏区边界；`PanelContentClip` 保持向后兼容契约。
-- **工具链、许可与文档体系**：引擎构建工具链对齐 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`（Java/Kotlin 目标保持 `17`，`minSdk 27`，`compileSdk 37`）；新增可选 `Apache 2.0-NC` 双许可与 AGPLNC-3.0-Strict 合规检查；CI 补齐 Python 工具回归单测、`audit_checkcast.py` DEX 审计与 `-Plumen.meguviz=true` 桥接门禁；全面整理现行文档、历史归档索引 `docs/ARCHIVE.md`、KDoc 与 AI Skill。
+- **工具链、许可与文档体系**：引擎构建工具链对齐 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`（Java/Kotlin 目标保持 `17`，`minSdk 27`，`compileSdk 37`）；新增可选 `Apache 2.0-NC` 双许可与 AGPLNC-3.0-Strict 合规检查；CI 补齐 Python 工具回归单测、Debug/Release R8 DEX 审计与 `-Plumen.meguviz=true` 桥接门禁；全面整理现行文档、历史归档索引 `docs/ARCHIVE.md`、KDoc 与 AI Skill。
 
 ## [1.6.6] - 2026-12-14
 

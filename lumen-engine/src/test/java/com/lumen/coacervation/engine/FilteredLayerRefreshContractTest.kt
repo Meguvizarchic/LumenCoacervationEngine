@@ -57,7 +57,7 @@ class FilteredLayerRefreshContractTest {
 
     @Test fun sessionRedrawsGpuTargetsAfterContentOnlyRecordsOnAndroid12() {
         val session = SourceContract.read("host/LumenSurfaceSession.kt")
-        val record = session.after("if (current.record(recorder, options, available)) {").before("else { budgetRejected = true")
+        val record = session.after("if (current.record(recorder, options, available, gpuScale)) {").before("else { budgetRejected = true")
         val refresh = record.after("} else if (FilteredLayerRefresh.required()) {")
         assertTrue(refresh.contains("entry.invalidateFrame()"))
         // Targets inside a surface-excluding source must not dirty it again on every record.

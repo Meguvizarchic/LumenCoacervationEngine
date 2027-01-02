@@ -32,6 +32,7 @@ class LumenAssetsContractTest {
         assertTrue(session.contains("releasePlayer();paused=false;wanted=options.autoplay"))
         assertTrue(session.contains("catch(_:OutOfMemoryError){problem=LumenAssetFailure.BUDGET}"))
         assertTrue(session.contains("catch(_:OutOfMemoryError){releasePlayer();report(LumenAssetState.FAILED,LumenAssetFailure.BUDGET)}"))
+        assertTrue(session.contains("allowCoreThreadTimeOut(true)"))
     }
 
     @Test fun lottieDeduplicatesPauseAndRiveReleasesNativeFileOnThrowable() {

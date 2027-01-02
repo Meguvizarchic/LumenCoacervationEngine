@@ -51,9 +51,9 @@ dependencies {
 | **静态卡片 / 选框 / 描边（无采样）** | `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds`、`LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`main` 新增）；`LumenControlOutline.create` | **零会话、零临时 `View`、零 `close()`**，可直接用于列表项或无 Activity 场景 |
 | **局部顶底栏 / 卡片 / Dialog 玻璃** | `LumenSurfaceSession.forActivity(this)` + `ensure()` / `ensureSource()` + `LumenSurfacePresets` | 自动随 Activity 销毁关闭，幂等刷新自动保 `padding` 与背景归属 |
 | **首帧消除 AGSL 编译尖峰** | 启动空闲期调用 `LumenEngine.prewarmShaders()`（`main` 新增） | 提前编译 API 33+ 进程共享着色器，避开首帧 `1.5–4.5 ms` 尖峰 |
-| **与 MeguvizAndroid 联合托管** | `Activity.openLumenSurfaces()` + `WindowSession.bindLumenMemoryBudget()`（`main` 新增） | 自动销毁与 `ON_STOP`/`ON_START` pause/resume + API 37.2 分级内存释放 |
+| **与 MeguvizAndroid 联合托管** | `Activity.openLumenSurfaces()` + `WindowSession.bindLumenMemoryBudget()`（`1.6.7` 新增） | 自动销毁、`ON_STOP`/`ON_START` pause/resume 与配置刷新；API 37.2 单观察器扇出与三阶梯冷却内存释放 |
 | **全页双材质 + 悬浮栏 + 动效弹窗** | `LumenActivityDelegate` + `GlowFloatingChrome` + `LumenElasticInteraction` + `LumenModalPresenter` | 统一材质状态机、健康回退、可读性补偿与可打断动效 |
-| **自定义内容源棱镜玻璃** | `LumenPrismGlass(..., contentSource)` + `setBackendListener`（`main` 新增） | 直连 `LumenViewportContentSource`，告别代理 View 与逐帧轮询 `diagnostics()` |
+| **自定义内容源棱镜玻璃** | `LumenPrismGlass(..., contentSource)` + `setBackendListener`（`1.6.7` 新增） | 直连 `LumenViewportContentSource`，替代代理 View 与逐帧轮询 `diagnostics()` |
 | **局部 Compose 原型** | `rememberLumenComposeState` + `LumenComposeHost` + `.lumenElastic().lumenSurface(...)` | 同 Composition 共享录制，无额外 `AndroidView` |
 
 ```kotlin
@@ -73,7 +73,8 @@ scrollView.setOnScrollChangeListener { v, _, _, _, _ -> lumen.notifyScrollPositi
 | 临时 `View(context)` + `styleSelectionControl` 或新建 `LumenFluentControl` 只为取静态背景/描边 | 使用 `LumenActivityDelegate.staticSurfaceBackground` / `staticSelectionBackgrounds` / `selectionDrawables` 或 `LumenFluentControl.staticStrokeDrawable` / `staticBackgroundDrawable`（`1.6.7` 新增） |
 | 维护 `WeakHashMap<View, LumenSurfaceBinding>` 或手工 `bindings` Map 对账（`Binding` 经会话间接强引用 `View`，会形成强引用环导致内存泄漏） | 直接在刷新点调用幂等 `session.ensure(view, options, source)`，不要把 `Binding` / 引擎 `Drawable` 存作 `WeakHashMap<View, *>` 的值 |
 | 逐帧调 `binding.update(options.copy(tintOpacity = ...))` 做透明度动画 | 使用 `setMaterialOpacity(p)` / `LumenMaterialOpacityScope`（逐帧仅改浮点与 uniform，零分配、不重建 Shader） |
-| `Application.onTrimMemory` 在 `UI_HIDDEN`（20）调 `releaseGraphics()` | 交给引擎内置 API 34–37.2 分级 trim（`10/40/60` 修剪可重建缓存，`15/≥80` 全量释放，`20` 忽略）；Meguviz 宿主在 API 37.2 可配 `WindowSession.bindLumenMemoryBudget()`（`1.6.7` 新增） |
+| `Application.onTrimMemory` 在 `UI_HIDDEN`（20）调 `releaseGraphics()` | 交给引擎内置 API 34–37.2 分级 trim（`10/40/60` 调用 `trimCaches()` / `ControlShadowTextureCache.onTrimCaches()` 修剪可重建缓存且保留活跃玻璃，`15/≥80` 全量释放，`20` 忽略）；Meguviz 宿主在 API 37.2 可配 `WindowSession.bindLumenMemoryBudget()`（`1.6.7` 新增三阶梯冷却释放与单观察器扇出） |
+| 在 AGP 9 R8 Full-Mode 下手工补写 `libpag` 或高版本 `*Api*` 混淆规则 | 各模块（`lumen-engine`/`motion`/`effects`/`compose`/`assets-pag`/`bridge-meguviz-android`）在 `1.6.7` 已内置消费者 R8 规则，自动保护 `org.libpag` JNI 与各 API 隔离类 |
 
 ## 文档
 

@@ -8,6 +8,7 @@
 
 package com.lumen.coacervation.engine.effects
 
+import com.lumen.coacervation.engine.host.LumenPresetInputPolicy
 import org.json.JSONObject
 
 /** Parameter-only schema. Validation reuses the core's bounded JSON envelope, then validates every known field. */
@@ -24,11 +25,21 @@ public data class LumenEffectPreset(val options:LumenEffectOptions=LumenEffectOp
     }
     public companion object {
         public fun fromJson(text:String):LumenEffectPreset {
-            validateEnvelope(text)
+            LumenPresetInputPolicy.validate(text)
             val root=JSONObject(text)
-            require(root.int("schema",0)==1)
-            if(root.has("colorAssumption"))require(root.get("colorAssumption")=="SRGB_ARGB8888_PREMULTIPLIED")
-            fun section(key:String):JSONObject=if(root.has(key))root.get(key).also{require(it is JSONObject)}as JSONObject else JSONObject()
+            val schema=root.int("schema",0)
+            require(schema==1) { "Field 'schema' must be 1, was $schema" }
+            if(root.has("colorAssumption")) {
+                val assumption=root.get("colorAssumption")
+                require(assumption=="SRGB_ARGB8888_PREMULTIPLIED") {
+                    "Field 'colorAssumption' must be 'SRGB_ARGB8888_PREMULTIPLIED', was '$assumption'"
+                }
+            }
+            fun section(key:String):JSONObject = if(root.has(key)) {
+                val value=root.get(key)
+                require(value is JSONObject) { "Section '$key' must be a JSON object, was ${value?.javaClass?.simpleName}" }
+                value
+            } else JSONObject()
             val l=section("layer");val p=section("procedural");val f=section("film");val g=section("paper");val e=section("energy");val b=section("particles")
             val d=LumenEffectOptions();val pd=d.procedural;val fd=pd.film;val gd=pd.paper;val ed=pd.energy;val bd=d.particles
             val film=LumenFilmOptions(f.num("thicknessNm",fd.thicknessNm),f.num("iridescence",fd.iridescence),f.num("roughness",fd.roughness),f.num("angleDegrees",fd.angleDegrees),f.num("intensity",fd.intensity))
@@ -40,31 +51,42 @@ public data class LumenEffectPreset(val options:LumenEffectOptions=LumenEffectOp
         }
     }
 }
-private fun JSONObject.bool(key:String,default:Boolean):Boolean=if(!has(key))default else get(key).also{require(it is Boolean)}as Boolean
-private fun JSONObject.num(key:String,default:Float):Float=if(!has(key))default else (get(key).also{require(it is Number)}as Number).toFloat().also{require(it.isFinite())}
-private fun JSONObject.long(key:String,default:Long):Long=if(!has(key))default else (get(key).also{require(it is Int||it is Long)}as Number).toLong()
-private fun JSONObject.int(key:String,default:Int):Int=long(key,default.toLong()).also{require(it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())}.toInt()
-private inline fun <reified T:Enum<T>> JSONObject.enum(key:String,default:T):T=if(!has(key))default else enumValueOf(get(key).also{require(it is String)}as String)
-private fun validateEnvelope(text:String){
-    require(text.length in 2..16_384)
-    var depth=0;var quoted=false;var escaped=false;var started=false;var finished=false
-    for(character in text){
-        if(quoted){
-            if(escaped)escaped=false
-            else if(character=='\\')escaped=true
-            else if(character=='"')quoted=false
-            continue
-        }
-        if(depth==0){
-            if(character.isWhitespace())continue
-            require(!started&&!finished&&character=='{')
-            started=true;depth=1;continue
-        }
-        when(character){
-            '"'->quoted=true
-            '{','['->{depth++;require(depth<=16)}
-            '}',']'->{depth--;require(depth>=0);if(depth==0)finished=true}
-        }
+private fun JSONObject.bool(key:String,default:Boolean):Boolean {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Boolean) { "Field '$key' must be Boolean, was ${value?.javaClass?.simpleName} ($value)" }
+    return value
+}
+private fun JSONObject.num(key:String,default:Float):Float {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Number) { "Field '$key' must be a finite Number, was ${value?.javaClass?.simpleName} ($value)" }
+    val result=value.toFloat()
+    require(result.isFinite()) { "Field '$key' must be finite, was $value" }
+    return result
+}
+private fun JSONObject.long(key:String,default:Long):Long {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Int||value is Long) { "Field '$key' must be an integer (Int/Long), was ${value?.javaClass?.simpleName} ($value)" }
+    return (value as Number).toLong()
+}
+private fun JSONObject.int(key:String,default:Int):Int {
+    val value=long(key,default.toLong())
+    require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+        "Field '$key' out of Int range [${Int.MIN_VALUE}..${Int.MAX_VALUE}], was $value"
     }
-    require(started&&finished&&depth==0&&!quoted)
+    return value.toInt()
+}
+private inline fun <reified T:Enum<T>> JSONObject.enum(key:String,default:T):T {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is String) { "Field '$key' must be String (${T::class.java.simpleName}), was ${value?.javaClass?.simpleName} ($value)" }
+    return try {
+        enumValueOf<T>(value)
+    } catch (_:IllegalArgumentException) {
+        throw IllegalArgumentException(
+            "Field '$key' has invalid ${T::class.java.simpleName} value '$value'; expected one of ${enumValues<T>().joinToString { it.name }}"
+        )
+    }
 }

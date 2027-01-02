@@ -63,8 +63,15 @@ public data class LumenEffectPreset(
         /** Reject unknown schemas/invalid known values. No partial configuration is applied. */
         public fun fromJson(text: String): LumenEffectPreset {
             LumenPresetInputPolicy.validate(text)
-            val r=JSONObject(text);require(r.integer("schema",0)==1)
-            if(r.has("colorAssumption"))require(r.get("colorAssumption")=="SRGB_ARGB8888_PREMULTIPLIED")
+            val r=JSONObject(text)
+            val schema=r.integer("schema",0)
+            require(schema==1) { "Field 'schema' must be 1, was $schema" }
+            if(r.has("colorAssumption")) {
+                val assumption=r.get("colorAssumption")
+                require(assumption=="SRGB_ARGB8888_PREMULTIPLIED") {
+                    "Field 'colorAssumption' must be 'SRGB_ARGB8888_PREMULTIPLIED', was '$assumption'"
+                }
+            }
             val c=r.section("surface");val s=r.section("sampling")
             val g=r.section("geometry");val b=r.section("progressiveBlur")
             val p=r.section("press");val l=r.section("light")
@@ -79,9 +86,22 @@ public data class LumenEffectPreset(
                 c.bool("tintEnabled",cd.tintEnabled),c.number("tintOpacity",cd.tintOpacity),c.number("fallbackTintOpacity",cd.fallbackTintOpacity),c.bool("edgeEnabled",cd.edgeEnabled),c.number("edgeWidthDp",cd.edgeWidthDp),c.number("edgeIntensity",cd.edgeIntensity),c.bool("clipBackground",cd.clipBackground),sampling,
                 if(c.has("edgeTopColor")&&!c.isNull("edgeTopColor"))c.integer("edgeTopColor",0)else null,
                 if(c.has("edgeBottomColor")&&!c.isNull("edgeBottomColor"))c.integer("edgeBottomColor",0)else null,c.number("backdropOpacity",cd.backdropOpacity))
-            val gd=LumenSurfaceGeometryOptions();val corners=if(g.has("corners"))g.get("corners").also {require(it is JSONArray)} as JSONArray else null
-            require(corners==null||corners.length()==4)
-            fun corner(index: Int): Float {val value=corners!!.get(index);require(value is Number);return value.toFloat().also {require(it.isFinite())}}
+            val gd=LumenSurfaceGeometryOptions()
+            val corners=if(g.has("corners")) {
+                val raw=g.get("corners")
+                require(raw is JSONArray) { "Field 'geometry.corners' must be a JSONArray of 4 numbers, was ${raw?.javaClass?.simpleName}" }
+                raw
+            } else null
+            require(corners==null||corners.length()==4) {
+                "Field 'geometry.corners' must have length 4, was ${corners?.length()}"
+            }
+            fun corner(index: Int): Float {
+                val value=corners!!.get(index)
+                require(value is Number) { "Field 'geometry.corners[$index]' must be a finite Number, was ${value?.javaClass?.simpleName} ($value)" }
+                val result=value.toFloat()
+                require(result.isFinite()) { "Field 'geometry.corners[$index]' must be finite, was $value" }
+                return result
+            }
             val gc=if(corners==null)gd.corners else LumenSurfaceCorners(corner(0),corner(1),corner(2),corner(3))
             val geometry=LumenSurfaceGeometryOptions(g.bool("cornersEnabled",gd.cornersEnabled),gc,g.bool("mirrorCornersInRtl",gd.mirrorCornersInRtl),g.bool("fusionEnabled",gd.fusionEnabled),g.number("fusionRadiusDp",gd.fusionRadiusDp),g.number("antiAliasWidthDp",gd.antiAliasWidthDp),g.bool("shadowEnabled",gd.shadowEnabled),g.number("shadowRadiusDp",gd.shadowRadiusDp),g.number("shadowOpacity",gd.shadowOpacity))
             val bd=LumenProgressiveBlurOptions()
@@ -100,9 +120,48 @@ public data class LumenEffectPreset(
         }
     }
 }
-private fun JSONObject.bool(key: String,default: Boolean): Boolean {if(!has(key))return default;val value=get(key);require(value is Boolean);return value}
-private fun JSONObject.number(key: String,default: Float): Float {if(!has(key))return default;val value=get(key);require(value is Number);return value.toFloat().also {require(it.isFinite())}}
-private fun JSONObject.section(key: String): JSONObject {if(!has(key))return JSONObject();return get(key).also {require(it is JSONObject)} as JSONObject}
-private fun JSONObject.long(key: String,default: Long): Long {if(!has(key))return default;val value=get(key);require(value is Int||value is Long);return (value as Number).toLong()}
-private fun JSONObject.integer(key: String,default: Int): Int = long(key,default.toLong()).also {require(it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())}.toInt()
-private inline fun <reified T:Enum<T>> enumValue(json: JSONObject,key: String,default: T): T {if(!json.has(key))return default;val value=json.get(key);require(value is String);return enumValueOf(value)}
+private fun JSONObject.bool(key: String,default: Boolean): Boolean {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Boolean) { "Field '$key' must be Boolean, was ${value?.javaClass?.simpleName} ($value)" }
+    return value
+}
+private fun JSONObject.number(key: String,default: Float): Float {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Number) { "Field '$key' must be a finite Number, was ${value?.javaClass?.simpleName} ($value)" }
+    val result=value.toFloat()
+    require(result.isFinite()) { "Field '$key' must be finite, was $value" }
+    return result
+}
+private fun JSONObject.section(key: String): JSONObject {
+    if(!has(key)) return JSONObject()
+    val value=get(key)
+    require(value is JSONObject) { "Section '$key' must be a JSON object, was ${value?.javaClass?.simpleName}" }
+    return value
+}
+private fun JSONObject.long(key: String,default: Long): Long {
+    if(!has(key)) return default
+    val value=get(key)
+    require(value is Int||value is Long) { "Field '$key' must be an integer (Int/Long), was ${value?.javaClass?.simpleName} ($value)" }
+    return (value as Number).toLong()
+}
+private fun JSONObject.integer(key: String,default: Int): Int {
+    val value=long(key,default.toLong())
+    require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+        "Field '$key' out of Int range [${Int.MIN_VALUE}..${Int.MAX_VALUE}], was $value"
+    }
+    return value.toInt()
+}
+private inline fun <reified T:Enum<T>> enumValue(json: JSONObject,key: String,default: T): T {
+    if(!json.has(key)) return default
+    val value=json.get(key)
+    require(value is String) { "Field '$key' must be String (${T::class.java.simpleName}), was ${value?.javaClass?.simpleName} ($value)" }
+    return try {
+        enumValueOf<T>(value)
+    } catch (_: IllegalArgumentException) {
+        throw IllegalArgumentException(
+            "Field '$key' has invalid ${T::class.java.simpleName} value '$value'; expected one of ${enumValues<T>().joinToString { it.name }}"
+        )
+    }
+}

@@ -12,7 +12,7 @@ on:
       tag:
         description: '已发布的 Release tag（与该 tag 的 lumen.version 相同）'
         required: true
-        default: '1.6.1'
+        default: '1.6.7'
       group:
         description: 'Central 上已验证的命名空间（groupId）'
         required: true

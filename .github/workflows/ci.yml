@@ -34,7 +34,7 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Build, unit test, lint, publications and Sample R8
-        run: ./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug bundleReleaseAar sourceReleaseJar :sample:minifyReleaseWithR8 -Plumen.verifySampleR8=true --console=plain --daemon
+        run: ./gradlew assembleDebug testDebugUnitTest :sample:testReleaseUnitTest lintDebug bundleReleaseAar sourceReleaseJar :sample:assembleRelease -Plumen.verifySampleR8=true --console=plain --daemon
 
       - name: Verify third-party notices in distributions
         run: |
@@ -42,7 +42,7 @@ jobs:
             python3 tools/check_third_party_notices.py --aar "$module/build/outputs/aar/$module-release.aar" --sources "$module/build/intermediates/source_jar/release/release-sources.jar" || exit 1
           done
 
-      - name: DEX high-API and minor-SDK checkcast audit (minSdk 27)
+      - name: DEX high-API, minor-SDK and R8 JNI audit (minSdk 27)
         run: |
           set -euo pipefail
           API_XML=""
@@ -56,12 +56,41 @@ jobs:
             fi
           done
           DEXDUMP="$ANDROID_HOME/build-tools/37.0.0/dexdump"
+          MAPPING_TXT=""
+          for candidate in \
+            "sample/build/outputs/mapping/release/mapping.txt" \
+            "sample/build/intermediates/mapping/release/minifyReleaseWithR8/mapping.txt"; do
+            if [ -f "$candidate" ]; then
+              MAPPING_TXT="$candidate"
+              break
+            fi
+          done
           test -n "$API_XML"
           test -x "$DEXDUMP"
+          test -n "$MAPPING_TXT"
           mkdir -p build/reports
           python3 tools/audit_checkcast.py \
             sample/build/outputs/apk/debug/sample-debug.apk \
-            "$API_XML" "$DEXDUMP" 27 | tee build/reports/audit-checkcast.txt
+            "$API_XML" "$DEXDUMP" 27 \
+            --fail-on-unexpected \
+            --allow-member-class com.lumen.coacervation.engine.host.LumenFluentControl \
+            --allow-member-class 'com.lumen.coacervation.engine.host.LumenSurfaceSession$SurfaceDrawable' \
+            --allow-member-class com.lumen.coacervation.engine.background.LiquidBackgroundStore \
+            --allow-member-class com.lumen.coacervation.engine.liquid.LiquidBackdropSource \
+            --allow-member-class com.lumen.coacervation.engine.motion.modal.LumenModalPresenter \
+            --allow-member-class com.lumen.coacervation.engine.motion.modal.ModalTitleMotion \
+            --allow-member-class com.lumen.coacervation.engine.motion.modal.ModalBackdropBlur \
+            --allow-member-class com.lumen.coacervation.engine.motion.morph.ContainerMorphController \
+            --allow-member-class com.lumen.coacervation.sample.SliderSandboxActivity \
+            --require-method 'org.libpag.PAGFile.<init>(J)V' \
+            | tee build/reports/audit-checkcast.txt
+          python3 tools/audit_checkcast.py \
+            sample/build/outputs/apk/release/sample-release.apk \
+            "$API_XML" "$DEXDUMP" 27 \
+            --mapping "$MAPPING_TXT" \
+            --fail-on-unexpected \
+            --require-method 'org.libpag.PAGFile.<init>(J)V' \
+            | tee build/reports/audit-checkcast-release-r8.txt
 
       - name: Upload reports
         if: failure()

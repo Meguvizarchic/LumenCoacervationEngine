@@ -39,13 +39,13 @@ surfaces.ensure(card, LumenSurfacePresets.card(), content)
 | 情况 | 行为 |
 |---|---|
 | 同一 Activity 再次调用（例如写在 `onResume`） | 返回同一个未关闭的会话，不会叠出第二个 |
-| 再次调用但参数不同 | 抛 `IllegalStateException`，不会悄悄忽略新参数 |
+| 再次调用但参数不同 | 抛 `IllegalStateException`，并明确列出不匹配项（`palette` / `options`），不会悄悄忽略新参数 |
 | 宿主先 `close()` 了会话 | 下一次调用重新打开；`1.6.7` 下后续生命周期回调会自动关闭关联的只读观察 `WindowSession` |
-| 不传 `palette` | 取当前深浅色的 `LumenPalette.neutral`；Activity 自己处理 `uiMode` 变化（不重建）时自动跟随 |
-| 传了 `palette` | 原样使用，不被改写 |
-| 非主线程、Activity 已销毁 | 抛 `IllegalStateException` |
+| 不传 `palette` | 取当前深浅色的 `LumenPalette.neutral`；Activity 实现 `OnConfigurationChangedProvider` 时自动同步 `uiMode` 变化并刷新 `WindowSession` 配置 |
+| 传了 `palette` | 配色原样使用、不被改写；`1.6.7` 在 Activity 实现 `OnConfigurationChangedProvider` 时仍会同步调用 `meguviz.refreshConfiguration()`，确保 DPI / 折叠屏 / 方向变更后 `ResourceScope` 保持新鲜 |
+| 非主线程、Activity 已销毁、或尚未附着 `Window`（`window == null`） | 抛 `IllegalStateException`（`1.6.7` 新增空窗前置校验，提示在 Activity 窗口创建后再调用） |
 | Activity 不是 `LifecycleOwner`（裸 `android.app.Activity`） | 抛 `IllegalArgumentException`，提示改用 ComponentActivity 或下面的窗口会话写法 |
-| Activity `ON_STOP` / `ON_START`（`1.6.7` 新增） | `Activity.openLumenSurfaces()` 通过 `SessionVisibilityCoordinator` 自动驱动 `session.pause()` / `session.resume()`；仅恢复由本观察者暂停的会话，不会覆写宿主手工 `pause()` |
+| Activity `ON_STOP` / `ON_START`（`1.6.7` 新增） | `Activity.openLumenSurfaces()` 通过 `SessionVisibilityCoordinator`（读取零分配 `session.isPaused`）自动驱动 `session.pause()` / `session.resume()`；仅恢复由本观察者暂停的会话，不会覆写宿主手工 `pause()` |
 | Activity 销毁 | Meguviz 关闭窗口会话，Lumen 会话随之关闭 |
 
 宿主已经自己管理 `WindowSession` 时，在它上面开会话：
@@ -60,24 +60,29 @@ val surfaces = window.openLumenSurfaces()   // Java：LumenMeguvizWindow.openLum
 
 ## API 37.2 内存预算联动（`bindLumenMemoryBudget`，`1.6.7` 新增）
 
-在已有的 `WindowSession` 上挂载 Android 17.2（API 37.2）进程内存预算观察器（`MemoryBudgetObserver.observeProcess`），随窗口会话关闭自动反注册，也可提前调用返回的 `Registration.close()` 解除：
+在已有的 `WindowSession` 上挂载 Android 17.2（API 37.2）进程内存预算观察器（保持与 Maven Central `meguviz 1.2.0` 的 `MemoryBudgetObserver.observeProcess` 兼容），随窗口会话关闭自动反注册，也可提前调用返回的 `Registration.close()` 解除：
 
 ```kotlin
 // 推荐传入后台 HandlerThread.looper，避免系统内存回收期持锁回调阻塞主线程引发 ANR
 val budgetReg = windowSession.bindLumenMemoryBudget(
     looper = budgetThread.looper, // 可省略，默认为 Looper.getMainLooper()
-    session = surfaces            // 传入当前窗口局部会话以启用两级释放
+    session = surfaces            // 传入当前窗口局部会话以启用三阶梯冷却释放
 ) { budgetBytes ->
     // 恒在窗口所有者主线程回调；budgetBytes 为平台触发上限
     hostCache.trimToBudget(budgetBytes)
 }
 ```
 
-- **全版本安全**：API `< 37.2` 或系统无 `MemoryBudgetManager` 时直接返回 `null`（零额外分配、零异常），宿主无需手写 `@RequiresApi(37)` 门禁。
-- **线程封闭约束**：入口必须在窗口所有者主线程调用；若传入后台 `HandlerThread.looper`，回调先在该 `looper` 线程调用 `observer.snapshot()`，再经窗口 `dispatcher().post(...)` 切回主线程执行分级释放与 `onOverBudget(budgetBytes)` 回调；关闭时通过 `Handler(looper).post { active.close() }` 投递回原 `looper` 线程反注册，满足 `MemoryBudgetObserver` 的线程封闭要求。
-- **两级释放语义**：平台 `OnOverBudgetListener.onOverBudget(long)` 传入触发阈值 `budgetBytes`，本桥从 `snapshot()` 读取真实 `processUsageBytes` / `packageUsageBytes` 与预算分母比对：
-  - 传入局部 `session` 且**首次轻度超限**（进程与包占用均 `< 预算 × 1.15`）时，先调用 `session.releaseGraphics()` 仅释放当前窗口图形资源，避免一窗超限误伤其他窗口；
-  - **重度超限（`≥ 115%`）**、缺少有效用量或预算分母、连续再次超限或未传 `session` 时，升级为 `LumenEngine.releaseGraphics()` 释放全进程图形资源。
+- **全版本安全与 R8 兼容**：API `< 37.2` 或系统无 `MemoryBudgetManager` 时直接返回 `null`（零额外分配、零异常），宿主无需手写 `@RequiresApi(37)` 门禁。模块内置 `META-INF/proguard/lumen-bridge-meguviz-android.pro`，定向配置 `android.app.MemoryBudgetManager` 与 `MemoryBudgetManager$OnOverBudgetListener` 的 `-dontwarn`，使 `compileSdk 37`（`37.0`）消费工程开启 R8 时无需额外规则即可通过。
+- **同进程同 `Looper` 单观察器扇出**：同一进程、同一 `looper` 下的多个托管窗口共享唯一一个 `MemoryBudgetObserver.observeProcess` 句柄与缓存的 `Handler(looper)`。单次超限事件经 `ObserverSlot`（消除注册到发布窗口间的首回调竞态，并在同步重入时避免自锁）仅读取一次 `snapshot()` 后向各活跃窗口扇出；多窗同时升级时全进程 `LumenEngine.releaseGraphics()` 至多触发一次；全部窗口解除后自动关闭并清空共享映射。
+- **线程封闭与退场保护**：入口必须在窗口所有者主线程调用；若传入后台 `HandlerThread.looper`，回调先在该 `looper` 线程读取 `snapshot()`，再经窗口 `dispatcher().post(...)` 切回主线程执行分级释放与 `onOverBudget(budgetBytes)` 回调；关闭时通过缓存的 `Handler(looper).post` 投递回观察线程反注册，若 `post` 返回 `false`（后台 `HandlerThread` 已退出）则保护性直接调用 `close()`，避免系统监听滞留泄漏。
+- **三阶梯分级释放与 60 秒冷却复位**：平台 `OnOverBudgetListener.onOverBudget(long)` 传入触发阈值 `budgetBytes`，本桥从 `snapshot()` 读取真实 `processUsageBytes` / `packageUsageBytes` 与预算分母比对：
+  - 传入局部 `session` 且**轻度超限**（进程与包占用均 `< 预算 × 1.15`）时，在 **60 秒冷却窗口**内平滑三级递进：
+    1. 一阶：调用 `session.trimCaches()`，仅修剪可重建缓存（备忘位图、空闲 `Picture` 池与非活跃 GPU 缓冲），保留前台活跃玻璃；
+    2. 二阶：调用 `session.releaseGraphics()`，仅释放当前窗口局部会话图形资源，避免一窗超限影响其他窗口；
+    3. 三阶：升级为 `LumenEngine.releaseGraphics()`，释放全进程图形资源。
+  - 距上次超限超过 60 秒冷却窗口后自动复位回一阶，避免早先偶发轻度超限长期粘滞升级；
+  - **重度超限（`≥ 115%`）**、缺少有效用量或预算分母、局部会话已关闭或未传 `session` 时，直接走 `LumenEngine.releaseGraphics()`。
 
 ## 源码构建与本地联调
 

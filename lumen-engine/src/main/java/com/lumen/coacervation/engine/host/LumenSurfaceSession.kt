@@ -53,6 +53,9 @@ import com.lumen.coacervation.engine.geometry.LumenSurfaceField
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureHub
 import com.lumen.coacervation.engine.runtime.LumenMemoryPressureListener
+import com.lumen.coacervation.engine.runtime.LumenThermalHub
+import com.lumen.coacervation.engine.runtime.LumenThermalListener
+import com.lumen.coacervation.engine.runtime.LumenThermalPolicy
 import com.lumen.coacervation.engine.runtime.LumenGraphicsCounters
 import com.lumen.coacervation.engine.runtime.LumenSourceTimeline
 import com.lumen.coacervation.engine.runtime.LumenSourceObservation
@@ -79,10 +82,11 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     options: LumenSurfaceSessionOptions = LumenSurfaceSessionOptions()
 ) : AutoCloseable {
     private val appContext = context.applicationContext ?: context
+    private val densityContext = WeakReference(context)
     private val blurCapable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         BlurCapabilityProbeApi31.isBlurSupported(appContext)
     } else false
-    private val density = context.resources.displayMetrics.density
+    private var density = context.resources.displayMetrics.density
     private val main = Handler(Looper.getMainLooper())
     private var palette = palette
     private var options = options
@@ -104,6 +108,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public val isClosed: Boolean get() = closed
     internal val hasSurfaceCapacity: Boolean get() = !closed && entries.size < options.maxSurfaces
     private var paused = false
+    /** 低开销只读暂停态，供桥接层在 `ON_STOP` 等生命周期路径避免分配完整 [diagnostics] 快照。 */
+    public val isPaused: Boolean get() = paused
     private var memoryReleased = false
     private var paletteGeneration = 0L
     private var gpuDraws = 0L
@@ -120,15 +126,30 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     }
     private var listener: LumenSurfaceListener? = null
     private var trimRegistered = false
-    private val memoryListener = LumenMemoryPressureListener { releaseGraphics() }
+    private var thermalRegistered = false
+    private val thermalListener = LumenThermalListener {
+        if (!closed && !paused) {
+            for (i in 0 until entries.size) {
+                val entry = entries[i]
+                entry.group?.sampler?.setQualityPressure(entry.target, effectivePressure(entry))
+                entry.invalidateFrame()
+            }
+        }
+    }
+    private val memoryListener = object : LumenMemoryPressureListener {
+        override fun onReleaseGraphics() = releaseGraphics()
+        override fun onTrimCaches() = trimCaches()
+    }
+    private var trim: ComponentCallbacks2? = null
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    private val trim = object : ComponentCallbacks2 {
-        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    private fun getOrCreateTrim(): ComponentCallbacks2 = trim ?: object : ComponentCallbacks2 {
+        override fun onConfigurationChanged(newConfig: Configuration) { refreshDensity() }
         override fun onLowMemory() = releaseGraphics()
         override fun onTrimMemory(level: Int) {
             if (LumenMemoryPressureHub.shouldRelease(level)) releaseGraphics()
+            else if (LumenMemoryPressureHub.shouldTrimCaches(level)) trimCaches()
         }
-    }
+    }.also { trim = it }
 
     init {
         checkMain()
@@ -502,6 +523,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public fun updatePalette(value: LumenPalette) {
         if (closed) return
         checkMain()
+        refreshDensity()
         if (palette == value) return
         palette = value; paletteGeneration++
         entries.forEach { it.rebuild() }
@@ -511,6 +533,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public fun updateOptions(value: LumenSurfaceSessionOptions) {
         if (closed) return
         checkMain()
+        refreshDensity()
         if (options == value) return
         require(value.maxSurfaces >= entries.size) { "Detach surfaces before lowering their count limit" }
         unregisterTrim(); options = value
@@ -597,6 +620,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public fun pause() {
         if (closed || paused) return
         checkMain(); paused = true
+        unregisterThermal()
         recordingScrolls.clear()
         groups.forEach { it.sampler.suspend(); it.releaseGpu() }
         entries.forEach { it.releaseGpu(); it.resetState(LumenSurfaceFailure.PAUSED); it.invalidateFrame() }
@@ -606,8 +630,26 @@ public class LumenSurfaceSession @JvmOverloads constructor(
     public fun resume() {
         if (closed) return
         checkMain(); paused = false; memoryReleased = false
+        refreshDensity()
+        registerThermal()
         groups.forEach { it.sampler.resume(); it.dirty = true }
         entries.forEach { it.resetState(); it.invalidateFrame() }
+    }
+
+    /**
+     * 仅释放非活动或可重建的缓存（备忘位图、已暂停或无前台消费者的离屏缓冲），
+     * **绝不**置 `memoryReleased = true`，也不降级正在运行的前台活跃玻璃；关闭后为空操作。
+     */
+    public fun trimCaches() {
+        if (closed) return
+        checkMain()
+        for (i in 0 until groups.size) {
+            val group = groups[i]
+            group.sampler.trimCaches()
+            if (paused || !group.hasActiveForegroundConsumer()) {
+                group.releaseGpu()
+            }
+        }
     }
 
     /** Drop graphics only. Explicit resume/content change may restore them; failures stay sticky. */
@@ -716,10 +758,18 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         }
     }
     internal fun clearTransient(id: Long) {if(closed)return;checkMain();entryOf(id)?.let {it.frame.clearTransient();it.invalidateFrame()}}
+    private fun effectivePressure(entry: Entry): Float =
+        LumenThermalPolicy.effectivePressure(LumenThermalHub.currentPressure, entry.pressureHint)
+
     internal fun qualityHint(id: Long,pressure: Float) {
         if(closed)return
-        checkMain();require(pressure.isFinite()&&pressure in 0f..1f)
-        entryOf(id)?.let { if (it.pressureHint == pressure) return; it.pressureHint=pressure;it.invalidateFrame() }
+        checkMain();require(pressure.isFinite()&&pressure in 0f..1f) { "qualityHint pressure must be finite in [0..1], was $pressure" }
+        entryOf(id)?.let {
+            if (it.pressureHint == pressure) return
+            it.pressureHint=pressure
+            it.group?.sampler?.setQualityPressure(it.target, effectivePressure(it))
+            it.invalidateFrame()
+        }
     }
     internal fun isBound(id: Long): Boolean {if(closed)return false;checkMain();return entryOf(id)!=null}
 
@@ -889,15 +939,54 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         if (!entry.installsBackground) entry.target.invalidate()
     }
 
+    private fun currentDensity(): Float {
+        val candidate = (densityContext.get()?.resources ?: appContext.resources).displayMetrics.density
+        return if (candidate.isFinite() && candidate > 0f) candidate else density
+    }
+
+    internal fun refreshDensity(): Boolean {
+        val next = currentDensity()
+        if (next == density) return false
+        density = next
+        geometryEpoch++
+        for (i in 0 until groups.size) groups[i].updateDensity(next)
+        for (i in 0 until entries.size) {
+            val entry = entries[i]
+            entry.drawable.configure()
+            entry.rebuild()
+        }
+        return true
+    }
+
+    private fun registerThermal() {
+        if (!closed && !paused && entries.isNotEmpty() && !thermalRegistered) {
+            LumenThermalHub.addListener(appContext, thermalListener)
+            thermalRegistered = true
+        }
+    }
+
+    private fun unregisterThermal() {
+        if (thermalRegistered) {
+            LumenThermalHub.removeListener(thermalListener)
+            thermalRegistered = false
+        }
+    }
+
     private fun registerTrim() {
         // LumenMemoryPressureHub 已在 Application 上登记进程级系统 trim 回调时不再重复注册。
         if (options.registerMemoryCallbacks && entries.isNotEmpty() && !trimRegistered &&
             !LumenMemoryPressureHub.hasSystemCallbacks) {
-            appContext.registerComponentCallbacks(trim); trimRegistered = true
+            appContext.registerComponentCallbacks(getOrCreateTrim()); trimRegistered = true
         }
+        registerThermal()
     }
     private fun unregisterTrim() {
-        if (trimRegistered) { appContext.unregisterComponentCallbacks(trim); trimRegistered = false }
+        if (trimRegistered) {
+            val trim = this.trim
+            if (trim != null) appContext.unregisterComponentCallbacks(trim)
+            trimRegistered = false
+        }
+        if (entries.isEmpty()) unregisterThermal()
     }
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "Local surface APIs require the main thread" }
 
@@ -907,7 +996,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         closed = true; listener = null
         while (entries.isNotEmpty()) remove(entries.last())
         recordingScrolls.clear()
-        unregisterTrim(); LumenMemoryPressureHub.removeListener(memoryListener)
+        unregisterTrim(); unregisterThermal(); LumenMemoryPressureHub.removeListener(memoryListener)
         activityCloser?.let { (appContext as? Application)?.unregisterActivityLifecycleCallbacks(it) }
         activityCloser = null
     }
@@ -1026,6 +1115,25 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             graphics.timingEnabled=entries.any {it.group===this&&it.enhancements.debug.timingEnabled}
         }
         fun replaceSampler() { retiredSoftware += sampler.recordings; sampler.close(); sampler = makeSampler(); dirty = true }
+        fun updateDensity(nextDensity: Float) {
+            sampler.updateDensity(nextDensity)
+            dirty = true
+        }
+        fun hasActiveForegroundConsumer(): Boolean {
+            val content = source.coordinateView
+            if (!options.enabled || !content.isAttachedToWindow) return false
+            if (options.autoPauseWhenHidden && !content.isShown) return false
+            if (options.pauseWhenWindowUnfocused && !content.hasWindowFocus()) return false
+            for (i in 0 until entries.size) {
+                val entry = entries[i]
+                if (entry.group !== this) continue
+                val c = entry.appearance
+                if (!c.enabled || !c.sampling.enabled || c.material == LumenSurfaceMaterial.STATIC ||
+                    c.sampling.backend == LumenSurfaceBackend.STATIC || c.opacity == 0f || !entry.needsBackdrop()) continue
+                if (entry.target.isAttachedToWindow && entry.target.isShown && entry.target.alpha > 0f) return true
+            }
+            return false
+        }
         private fun observe() {
             if (closed) return
             val view = source.coordinateView
@@ -1147,6 +1255,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         }
         override fun onPreDraw(): Boolean {
             if (closed) return true
+            refreshDensity()
             // 新的一帧：祖先关系与源全局矩阵的缓存全部作废（本回调在 layout 与滚动分发之后、draw 之前）。
             geometryEpoch++
             val content = source.coordinateView
@@ -1186,6 +1295,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
             if (autoSuspended) { sampler.resume(); autoSuspended = false; dirty = true }
             if (failed) return true
             var interval = Long.MAX_VALUE
+            var gpuScale = options.gpuScale
             var wanted = false
             for (i in 0 until entries.size) {
                 val entry = entries[i]
@@ -1209,7 +1319,10 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                 }
                 if (entry.nativeActive) entry.leaveNative()
                 if (LumenSurfacePolicy.gpuAllowed(Build.VERSION.SDK_INT, entry.config.sampling.backend, true, entry.gpuFailed, blurCapable)) {
-                    wanted = true; interval = minOf(interval, entry.config.sampling.minIntervalMs)
+                    val pressure = effectivePressure(entry)
+                    wanted = true
+                    interval = minOf(interval, LumenThermalPolicy.adjustedMinIntervalMs(entry.config.sampling.minIntervalMs, pressure))
+                    gpuScale = minOf(gpuScale, LumenThermalPolicy.adjustedGpuScale(options.gpuScale, pressure))
                 }
             }
             if (!wanted) { releaseGpu(); return true }
@@ -1227,7 +1340,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                     val available = (options.maxGpuContentPixels - total + current.pixels).coerceAtLeast(0L).toInt()
                     timeline.requested(now)
                     val measuredStart=if(graphics.timingEnabled)System.nanoTime()else 0L
-                    if (current.record(recorder, options, available)) {
+                    if (current.record(recorder, options, available, gpuScale)) {
                         budgetRejected = false; dirty = false; lastRecording = now; recordings++
                         graphics.contentRecorded(if(measuredStart!=0L)System.nanoTime()-measuredStart else 0L)
                         timeline.completed(timeline.epoch,timeline.contentVersion,now,System.nanoTime())
@@ -1361,7 +1474,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
         var nativeActive = false
         var nativeFailed = false
         var nativeDraws = 0L
-        var nativeBackdrop: RenderTargetBackdropApi37? = null
+        var nativeBackdrop: RenderTargetBackdropHandle? = null
         private val nativeWindowPosition = IntArray(2)
         private val nativeRootPosition = IntArray(2)
 
@@ -1818,7 +1931,8 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                     val content = group.source.coordinateView
                     if (options.pauseWhenWindowUnfocused && !content.hasWindowFocus()) reason = LumenSurfaceFailure.PAUSED
                     else if(entry.enhanced()&&!entry.nodeCompatible()) {
-                        val detail=entry.quality.update(entry.pressureHint,if(entry.frame.manualClock)entry.frame.frameNanos else System.nanoTime(),entry.enhancements.quality)
+                        val effectiveP = effectivePressure(entry)
+                        val detail=entry.quality.update(effectiveP,if(entry.frame.manualClock)entry.frame.frameNanos else System.nanoTime(),entry.enhancements.quality)
                         entry.applyDetail(detail)
                         val q=entry.enhancements.quality
                         val execution=bounds.width().toLong()*bounds.height()
@@ -1826,6 +1940,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                             maxOf(bounds.width(),bounds.height())>options.maxGpuDimension||entry.enhancements.progressiveBlur.enabled&&bounds.height()/density>entry.enhancements.progressiveBlur.maxBandHeightDp)reason=LumenSurfaceFailure.BUDGET_EXCEEDED
                         else if(LumenSurfacePolicy.softwareAllowed(c.sampling)) {
                             group.sampler.registerRaw(entry.target,entry.rawSampling,entry.rawProfile)
+                            group.sampler.setQualityPressure(entry.target, effectiveP)
                             if(group.sampler.readRaw(entry.target,rawSnapshot)){
                                 val clear=rawSnapshot.clear!!
                                 val weak=rawSnapshot.weak?:clear
@@ -1939,6 +2054,7 @@ public class LumenSurfaceSession @JvmOverloads constructor(
                         }
                         if (backend != LumenSurfaceBackend.GPU && LumenSurfacePolicy.softwareAllowed(c.sampling)) {
                             group.sampler.register(entry.target, c.sampling, preserveBackdropColors = entry.preserveBackdropColors)
+                            group.sampler.setQualityPressure(entry.target, effectivePressure(entry))
                             // Settled: resample once at the real radius; once that sample is on screen it stays opaque
                             // (radius weight) instead of cross-fading the full-radius blur.
                             val wantedScale = entry.softwareBlurScale()

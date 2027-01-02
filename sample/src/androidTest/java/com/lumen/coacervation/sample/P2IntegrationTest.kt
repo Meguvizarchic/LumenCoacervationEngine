@@ -92,7 +92,16 @@ class P2IntegrationTest {
         val options=LumenEffectOptions(procedural=LumenProceduralOptions(enabled=true,kind=LumenProceduralKind.PAPER),particles=LumenParticleOptions(enabled=true),seed=712)
         val preset=LumenEffectPreset(options);assertEquals(preset,LumenEffectPreset.fromJson(preset.toJson()))
         val json=org.json.JSONObject(preset.toJson());json.getJSONObject("particles").put("maximumParticles","128")
-        assertThrows(IllegalArgumentException::class.java){LumenEffectPreset.fromJson(json.toString())}
+        val typeError=assertThrows(IllegalArgumentException::class.java){LumenEffectPreset.fromJson(json.toString())}
+        assertTrue(typeError.message?.contains("maximumParticles") == true)
+        assertTrue(typeError.message?.contains("integer") == true)
+        val badSchema=org.json.JSONObject(preset.toJson()).put("schema",2)
+        val schemaError=assertThrows(IllegalArgumentException::class.java){LumenEffectPreset.fromJson(badSchema.toString())}
+        assertTrue(schemaError.message?.contains("schema") == true)
+        val badEnum=org.json.JSONObject(preset.toJson()).apply{getJSONObject("procedural").put("kind","UNKNOWN_KIND")}
+        val enumError=assertThrows(IllegalArgumentException::class.java){LumenEffectPreset.fromJson(badEnum.toString())}
+        assertTrue(enumError.message?.contains("kind") == true)
+        assertTrue(enumError.message?.contains("UNKNOWN_KIND") == true)
     }
     @Test fun preservedParticlesFreezeDuringPauseAndResumeWithTheirRemainingLifetime(){
         ActivityScenario.launch(P2SandboxActivity::class.java).use{s->ready(s);s.onActivity{a->
